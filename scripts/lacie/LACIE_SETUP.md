@@ -105,3 +105,14 @@ sync && udisksctl unmount -b /dev/<your-lacie-partition>
 - **Restoring onto a new computer:**
   1. Clone/copy Meridian, install Node.js 22+, and copy your chosen `meridian-backup-*.sqlite` to `MERIDIAN_DB_PATH` (as `meridian.sqlite`) and `meridian-key.backup` to `MERIDIAN_KEY_PATH` (as `.meridian-key`, `chmod 600` on macOS/Linux).
   2. Re-run the Step 1 setup script (or `npm install && npm run build && npm start`).
+
+---
+
+## Updating Meridian
+
+### macOS (1-Click Updater)
+Double-click **`scripts/lacie/update-macos.command`** (you can make a Desktop shortcut via **Right-click → Make Alias**):
+- Triggers a pre-update LaCie backup snapshot (`drive-now`).
+- Pulls updates via `git` (if cloned) or opens GitHub's latest ZIP download in your browser and safely syncs files into your folder.
+- Preserves `.env`, `node_modules`, `data/`, your live SQLite database, vault key, and LaCie backups untouched.
+- Runs `npm install && npm run build`, restarts `com.meridian.finance`, and verifies `/api/health`.

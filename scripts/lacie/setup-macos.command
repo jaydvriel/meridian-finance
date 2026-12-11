@@ -366,28 +366,47 @@ fi
 TAILSCALE_URL=""
 TAILSCALE_MSG=""
 if [[ -n "$TAILSCALE_BIN" ]]; then
-  if "$TAILSCALE_BIN" serve --bg "$PORT_VAL" >/dev/null 2>&1; then
-    TS_DNS="$("$TAILSCALE_BIN" status --json 2>/dev/null | "$NODE_BIN" -e '
-      let s = "";
-      process.stdin.on("data", (d) => { s += d; });
-      process.stdin.on("end", () => {
-        try {
-          const j = JSON.parse(s);
-          const dns = j && j.Self && typeof j.Self.DNSName === "string" ? j.Self.DNSName.replace(/\.$/, "") : "";
-          process.stdout.write(dns);
-        } catch {}
-      });
-    ' || true)"
-    if [[ -n "$TS_DNS" ]]; then
-      TAILSCALE_URL="https://${TS_DNS}"
+  if "$TAILSCALE_BIN" status >/dev/null 2>&1; then
+    ALREADY_SERVING=0
+    if "$TAILSCALE_BIN" serve status 2>/dev/null | grep -Eq "(127\.0\.0\.1|localhost):${PORT_VAL}|:${PORT_VAL}"; then
+      ALREADY_SERVING=1
+    fi
+
+    SERVE_OK=0
+    if [[ "$ALREADY_SERVING" -eq 1 ]]; then
+      SERVE_OK=1
     else
-      TAILSCALE_MSG="Tailscale Serve enabled on port ${PORT_VAL}. Run 'tailscale serve status' to view your https://...ts.net URL."
+      echo "Configuring Tailscale Serve on port ${PORT_VAL} (if Tailscale prints an Enable link below, open it in your browser, or press Ctrl+C to skip)..."
+      if "$TAILSCALE_BIN" serve --bg "$PORT_VAL"; then
+        SERVE_OK=1
+      fi
+    fi
+
+    if [[ "$SERVE_OK" -eq 1 ]]; then
+      TS_DNS="$("$TAILSCALE_BIN" status --json 2>/dev/null | "$NODE_BIN" -e '
+        let s = "";
+        process.stdin.on("data", (d) => { s += d; });
+        process.stdin.on("end", () => {
+          try {
+            const j = JSON.parse(s);
+            const dns = j && j.Self && typeof j.Self.DNSName === "string" ? j.Self.DNSName.replace(/\.$/, "") : "";
+            process.stdout.write(dns);
+          } catch {}
+        });
+      ' || true)"
+      if [[ -n "$TS_DNS" ]]; then
+        TAILSCALE_URL="https://${TS_DNS}"
+      else
+        TAILSCALE_MSG="Tailscale Serve enabled on port ${PORT_VAL}. Run 'tailscale serve status' to view your https://...ts.net URL."
+      fi
+    else
+      TAILSCALE_MSG="Tailscale CLI found, but 'tailscale serve --bg ${PORT_VAL}' did not succeed. Run: $TAILSCALE_BIN serve --bg ${PORT_VAL}"
     fi
   else
-    TAILSCALE_MSG="Tailscale CLI found, but 'tailscale serve --bg ${PORT_VAL}' did not succeed. Ensure the Tailscale app is signed in, then run: tailscale serve --bg ${PORT_VAL}"
+    TAILSCALE_MSG="Tailscale is installed, but not signed in/connected yet. Sign in from the menu bar, then run: $TAILSCALE_BIN serve --bg ${PORT_VAL}"
   fi
 else
-  TAILSCALE_MSG="Tailscale CLI not found. To access privately from your phone anywhere ($0/mo):
+  TAILSCALE_MSG="Tailscale CLI not found. To access privately from your phone anywhere (\$0/mo):
   1. Install Tailscale from https://tailscale.com/download/mac and sign in.
   2. Run: tailscale serve --bg ${PORT_VAL}"
 fi
