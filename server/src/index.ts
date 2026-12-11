@@ -2,6 +2,7 @@ import os from 'node:os';
 import { openDatabase } from './db/connection.js';
 import { createApp } from './app.js';
 import { getAuthMode } from './middleware/pinAuth.js';
+import { getDriveBackupStatus, startAutoBackupScheduler } from './services/autoBackup.js';
 
 function isTailscaleIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
@@ -43,6 +44,7 @@ const host =
 
 const db = openDatabase();
 const app = createApp(db);
+const autoBackup = startAutoBackupScheduler(db);
 
 const server = app.listen(port, host, () => {
   const authMode = getAuthMode();
@@ -57,11 +59,25 @@ const server = app.listen(port, host, () => {
   } else {
     console.log(`Meridian server listening on http://${host}:${port} (authMode=${authMode})`);
   }
+
+  const backupStatus = getDriveBackupStatus();
+  if (backupStatus.configured) {
+    console.log(
+      `  AutoBackup: ${backupStatus.backupDir} (${backupStatus.driveMounted ? 'mounted' : 'drive not mounted'}, keep=${backupStatus.keepCount})`,
+    );
+  }
 });
 
 function shutdown(signal: string): void {
   console.log(`Received ${signal}, shutting down Meridian server...`);
+  autoBackup.stop();
+  server.closeIdleConnections?.();
   server.close(() => {
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+    } catch {
+      // Ignore WAL checkpoint error on shutdown
+    }
     try {
       db.close();
     } catch {

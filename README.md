@@ -56,7 +56,10 @@ Access Meridian from your phone over an encrypted WireGuard tunnel without openi
      Tailscale gives you a private `https://<machine-name>.<tailnet>.ts.net` URL that only your devices can open.
 
 3. **Optional PIN or Cloud Password:**
-   - In **Settings → Local Security**, you can enable a local PIN, or set `MERIDIAN_AUTH_MODE=cloud` in `.env` to require a 10+ character password.
+   - In **Settings & Backup → Local Security (PIN Lock)**, you can enable a local PIN, or set `MERIDIAN_AUTH_MODE=cloud` in `.env` to require a 10+ character password.
+
+4. **Turnkey LaCie External Drive Setup + Auto-Boot + Daily Snapshots:**
+   - Want Meridian to auto-start on boot and back up daily to a **LaCie external drive** (with automatic APFS/NTFS Native Mode vs. exFAT Safe Hybrid Mode and one-click Safe Eject)? Follow the **[LaCie External Drive Setup Guide](scripts/lacie/LACIE_SETUP.md)** (`scripts/lacie/setup-macos.command`, `setup-windows.bat`, or `setup-linux.sh`).
 
 ---
 
@@ -124,23 +127,23 @@ Data persists in the `meridian_data` Docker volume mounted at `/data`. Put Caddy
 
 ### Android (Chrome)
 1. Open your Meridian **HTTPS** URL in **Chrome**.
-2. Tap the **Install App** button in Meridian's **Settings → Phone App & Remote Access**, or tap Chrome's **⋮** menu → **Install app** / **Add to Home screen**.
+2. Tap the **Install App** button in Meridian's **Settings & Backup → Phone App & Remote Access**, or tap Chrome's **⋮** menu → **Install app** / **Add to Home screen**.
 3. Confirm **Install** to launch Meridian full-screen from your home screen.
 
 ---
 
 ## 5. Connecting Banks, Brokerages & Imports
 
-Go to **Settings → Financial Connections & Imports** (or **Accounts / Transactions**):
+Go to **Accounts & Sync → Live Sync / Statement Importer**:
 
 - **CSV / OFX Statement Import (No API Keys Required):**
   - Supports **National Bank of Canada (NBC)** CSV & OFX (`nbc_csv`, `nbc_ofx`), **National Bank Direct Brokerage (NBDB)** CSV (`nbdb_csv`), and generic CSV (`generic_csv`).
   - Previews rows, applies categorization rules, and detects duplicates before committing.
 - **Plaid (Canadian & US Banking / Credit Cards):**
-  - Enter your Plaid `client_id`, `secret`, and environment (`sandbox`, `development`, or `production`) in **Settings → Financial Connections** (or set `PLAID_ENV` in `.env`).
+  - Enter your Plaid `client_id`, `secret`, and environment (`sandbox`, `development`, or `production`) in **Accounts & Sync → Live Sync** (or set `PLAID_ENV` in `.env`).
   - Credentials and access tokens are encrypted at rest with **AES-256-GCM** using your vault key (`MERIDIAN_VAULT_KEY` or `.meridian-key`).
 - **SnapTrade (Brokerages like Wealthsimple, Questrade, NBDB, IBKR):**
-  - Enter your SnapTrade `clientId` and `consumerKey` in **Settings → Financial Connections** to launch the SnapTrade brokerage connection portal and sync holdings/activities.
+  - Enter your SnapTrade `clientId` and `consumerKey` in **Accounts & Sync → Live Sync** to launch the SnapTrade brokerage connection portal and sync holdings/activities.
 
 ---
 
@@ -158,6 +161,8 @@ Go to **Settings → Financial Connections & Imports** (or **Accounts / Transact
 | `MERIDIAN_DB_PATH` | `./data/meridian.sqlite` | SQLite database file path (`/data/meridian.sqlite` in Docker) |
 | `MERIDIAN_KEY_PATH` | `./data/.meridian-key` | Vault key file path (`/data/.meridian-key` in Docker) |
 | `MERIDIAN_VAULT_KEY` | *(unset)* | Optional 64-hex / 32-byte base64 / passphrase master vault key |
+| `MERIDIAN_BACKUP_DIR` | *(unset)* | Optional external drive (LaCie) directory for daily atomic SQLite snapshots & key backup |
+| `MERIDIAN_BACKUP_KEEP` | `14` | Number of daily external-drive SQLite snapshots to keep (`1`–`90`) |
 | `PLAID_ENV` | `sandbox` | Default Plaid environment (`sandbox`, `development`, `production`) |
 
 ---

@@ -26,6 +26,7 @@ import { createAuthRateLimiter } from '../middleware/rateLimit.js';
 import { isHttpsRequest } from '../middleware/securityHeaders.js';
 import { createSessionToken, hashPin, verifyPin } from '../security/vault.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
+import { getDriveBackupStatus, runDriveBackupNow } from '../services/autoBackup.js';
 import type {
   Account,
   BackupPayload,
@@ -47,6 +48,8 @@ import type {
 import type {
   BackupImportResponse,
   DemoResetResponse,
+  DriveBackupRunResponse,
+  DriveBackupStatusResponse,
   LogoutResponse,
   PinActionResponse,
   SystemStatusResponse,
@@ -1642,6 +1645,16 @@ export function createSystemRouter(db: DatabaseSync): Router {
       }
     });
     stream.pipe(res);
+  });
+
+  router.get('/backup/drive-status', (_req, res) => {
+    const status: DriveBackupStatusResponse = getDriveBackupStatus();
+    res.json(status);
+  });
+
+  router.post('/backup/drive-now', (_req, res) => {
+    const result: DriveBackupRunResponse = runDriveBackupNow(db);
+    res.json(result);
   });
 
   return router;

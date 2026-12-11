@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  HardDrive,
   KeyRound,
   Lock,
   LockOpen,
@@ -17,7 +18,11 @@ import {
   Sun,
   Upload,
 } from 'lucide-react';
-import type { BackupImportResponse, DemoResetResponse } from '@shared/types/api';
+import type {
+  BackupImportResponse,
+  DemoResetResponse,
+  DriveBackupStatusResponse,
+} from '@shared/types/api';
 import type { BackupPayload, ThemeMode, Workspace } from '@shared/types/finance';
 import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
@@ -44,6 +49,19 @@ function formatFxSource(source: string | undefined): string {
   }
 }
 
+function formatBackupTimestamp(iso: string | null | undefined): string {
+  if (!iso) return 'Never';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return new Intl.DateTimeFormat('en-CA', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date);
+}
+
 type RemoteGuideTab = 'tailscale' | 'cloud';
 
 export function SettingsPage() {
@@ -57,6 +75,7 @@ export function SettingsPage() {
     authMode,
     passwordManagedByEnv,
     canDisableLock,
+    refreshKey,
     switchWorkspace,
     toggleTheme,
     togglePrivacyBlur,
@@ -104,6 +123,32 @@ export function SettingsPage() {
   // Backup Export & Restore State
   const [exportWorkspace, setExportWorkspace] = useState<Workspace>(workspace);
   const [exportingJson, setExportingJson] = useState(false);
+
+  // External Drive Auto-Backup (LaCie) State
+  const [driveBackupStatus, setDriveBackupStatus] = useState<DriveBackupStatusResponse | null>(
+    null,
+  );
+  const [loadingDriveBackup, setLoadingDriveBackup] = useState(true);
+  const [runningDriveBackup, setRunningDriveBackup] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setLoadingDriveBackup(true);
+    api.system
+      .driveBackupStatus()
+      .then((status) => {
+        if (active) setDriveBackupStatus(status);
+      })
+      .catch(() => {
+        // Ignore if session is locked or unavailable
+      })
+      .finally(() => {
+        if (active) setLoadingDriveBackup(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [refreshKey]);
 
   const backupFileRef = useRef<HTMLInputElement | null>(null);
   const [parsedBackup, setParsedBackup] = useState<BackupPayload | null>(null);
@@ -347,6 +392,32 @@ export function SettingsPage() {
       setConfirmRestoreModalOpen(true);
     } else {
       void executeBackupRestore();
+    }
+  };
+
+  const handleRunDriveBackup = async () => {
+    setRunningDriveBackup(true);
+    try {
+      const res = await api.system.runDriveBackup();
+      setDriveBackupStatus(res.status);
+      if (res.ok) {
+        notify(
+          `Saved SQLite snapshot ${res.fileName ?? ''} to external drive`,
+          'success',
+        );
+      } else if (res.reason === 'DRIVE_NOT_MOUNTED') {
+        notify('External backup drive is currently unplugged or unavailable.', 'warning');
+      } else if (res.reason === 'NOT_CONFIGURED') {
+        notify('MERIDIAN_BACKUP_DIR is not configured on the server.', 'info');
+      } else if (res.reason === 'IN_MEMORY_DB') {
+        notify('External drive backup is unavailable for in-memory databases.', 'warning');
+      } else {
+        notify(res.reason ? `Drive backup skipped (${res.reason})` : 'Drive backup skipped', 'warning');
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to run external drive backup', 'error');
+    } finally {
+      setRunningDriveBackup(false);
     }
   };
 
@@ -1196,6 +1267,105 @@ export function SettingsPage() {
                   holdings.
                 </div>
               ) : null}
+            </div>
+
+            <hr className="section-divider" />
+
+            {/* External Drive Auto-Backup (LaCie) */}
+            <div className="stack-sm">
+              <div className="row-between row-wrap">
+                <div className="row-sm">
+                  <HardDrive size={15} className="text-secondary" />
+                  <span className="micro-label">External Drive Auto-Backup (LaCie)</span>
+                </div>
+                <StatusBadge
+                  tone={
+                    !driveBackupStatus?.configured
+                      ? 'neutral'
+                      : driveBackupStatus.driveMounted
+                        ? 'positive'
+                        : 'warning'
+                  }
+                  dot
+                  label={
+                    !driveBackupStatus?.configured
+                      ? 'Not Configured'
+                      : driveBackupStatus.driveMounted
+                        ? 'Drive Connected'
+                        : 'Drive Unplugged'
+                  }
+                />
+              </div>
+
+              <div className="subtle-panel stack-sm">
+                {loadingDriveBackup && !driveBackupStatus ? (
+                  <span className="text-secondary" style={{ fontSize: '0.8125rem' }}>
+                    Checking external drive backup status…
+                  </span>
+                ) : (
+                  <div className="list-rows" style={{ fontSize: '0.8125rem' }}>
+                    <div className="list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <span className="text-secondary">Backup Directory</span>
+                      {driveBackupStatus?.backupDir ? (
+                        <code className="settings-inline-code">{driveBackupStatus.backupDir}</code>
+                      ) : (
+                        <span className="text-muted">Not configured</span>
+                      )}
+                    </div>
+                    <div className="list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <span className="text-secondary">Snapshots Stored</span>
+                      <span className="tabular-nums" style={{ fontWeight: 600 }}>
+                        {driveBackupStatus?.backupCount ?? 0} / {driveBackupStatus?.keepCount ?? 14}{' '}
+                        kept
+                      </span>
+                    </div>
+                    <div className="list-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+                      <span className="text-secondary">Last Backup</span>
+                      <span className="tabular-nums">
+                        {formatBackupTimestamp(driveBackupStatus?.lastBackupAt)}
+                        {driveBackupStatus?.lastBackupFile ? (
+                          <span
+                            className="text-muted font-mono"
+                            style={{ marginLeft: 8, fontSize: '0.74rem' }}
+                          >
+                            ({driveBackupStatus.lastBackupFile})
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="row-between row-wrap">
+                  <span className="field-hint">
+                    {!driveBackupStatus?.configured ? (
+                      <>
+                        Set <code className="settings-inline-code">MERIDIAN_BACKUP_DIR</code> or run{' '}
+                        <code className="settings-inline-code">scripts/lacie/</code> to enable daily
+                        atomic snapshots.
+                      </>
+                    ) : driveBackupStatus.driveMounted ? (
+                      'Daily atomic VACUUM INTO snapshots + encrypted vault key backup active.'
+                    ) : (
+                      'Plug in your LaCie drive to run or resume scheduled atomic snapshots.'
+                    )}
+                  </span>
+
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleRunDriveBackup()}
+                    disabled={
+                      runningDriveBackup ||
+                      !driveBackupStatus?.configured ||
+                      !driveBackupStatus.driveMounted
+                    }
+                  >
+                    <HardDrive size={14} />
+                    <span>{runningDriveBackup ? 'Backing up…' : 'Backup to Drive Now'}</span>
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
         </section>

@@ -110,6 +110,26 @@ export interface BackupImportResponse {
   };
 }
 
+export interface DriveBackupStatusResponse {
+  configured: boolean;
+  backupDir: string | null;
+  driveMounted: boolean;
+  lastBackupAt: string | null;
+  lastBackupFile: string | null;
+  backupCount: number;
+  keepCount: number;
+}
+
+export interface DriveBackupRunResponse {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  fileName?: string;
+  sizeBytes?: number;
+  createdAt?: string;
+  status: DriveBackupStatusResponse;
+}
+
 // ---------------------------------------------------------------------------
 // /api/dashboard
 // ---------------------------------------------------------------------------

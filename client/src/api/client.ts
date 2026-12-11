@@ -22,6 +22,8 @@ import type {
   DashboardResponse,
   DemoResetResponse,
   DisablePinRequest,
+  DriveBackupRunResponse,
+  DriveBackupStatusResponse,
   HoldingResponse,
   ImportConfirmRequest,
   ImportConfirmResponse,
@@ -209,6 +211,12 @@ export const api = {
         body: JSON.stringify(req),
       }),
     sqliteBackupUrl: () => '/api/system/backup/sqlite',
+    driveBackupStatus: () =>
+      request<DriveBackupStatusResponse>('/api/system/backup/drive-status'),
+    runDriveBackup: () =>
+      request<DriveBackupRunResponse>('/api/system/backup/drive-now', {
+        method: 'POST',
+      }),
   },
 
   dashboard: {
