@@ -7,6 +7,8 @@ import {
   Eye,
   EyeOff,
   LayoutDashboard,
+  Lock,
+  LogOut,
   Menu,
   Moon,
   PieChart,
@@ -23,18 +25,27 @@ import { SegmentedControl, type SegmentedOption } from './ui';
 interface NavEntry {
   to: string;
   label: string;
+  shortLabel?: string;
   end?: boolean;
   icon: typeof LayoutDashboard;
 }
 
 const NAV_ITEMS: NavEntry[] = [
-  { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
-  { to: '/accounts', label: 'Accounts & Sync', icon: Building2 },
-  { to: '/budget', label: 'Budget & Salary', icon: PieChart },
+  { to: '/', label: 'Overview', shortLabel: 'Overview', end: true, icon: LayoutDashboard },
+  { to: '/accounts', label: 'Accounts & Sync', shortLabel: 'Accounts', icon: Building2 },
+  { to: '/budget', label: 'Budget & Salary', shortLabel: 'Budget', icon: PieChart },
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
-  { to: '/investments', label: 'Investments', icon: TrendingUp },
-  { to: '/planner', label: 'Planning Lab', icon: Compass },
+  { to: '/investments', label: 'Investments', shortLabel: 'Invest', icon: TrendingUp },
+  { to: '/planner', label: 'Planning Lab', shortLabel: 'Planner', icon: Compass },
   { to: '/settings', label: 'Settings & Backup', icon: Settings },
+];
+
+const MOBILE_BOTTOM_TABS: NavEntry[] = [
+  { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
+  { to: '/accounts', label: 'Accounts', icon: Building2 },
+  { to: '/budget', label: 'Budget', icon: PieChart },
+  { to: '/investments', label: 'Invest', icon: TrendingUp },
+  { to: '/planner', label: 'Planner', icon: Compass },
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -44,13 +55,16 @@ export function Layout({ children }: { children: ReactNode }) {
     privacyBlur,
     fxRate,
     pinEnabled,
+    authMode,
     switchWorkspace,
     toggleTheme,
     togglePrivacyBlur,
+    logout,
   } = useApp();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const location = useLocation();
+  const canLockOrSignOut = pinEnabled || authMode === 'cloud';
 
   // Close mobile drawer on route navigation
   useEffect(() => {
@@ -136,9 +150,26 @@ export function Layout({ children }: { children: ReactNode }) {
             />
             <span>
               {workspace === 'demo' ? 'Demo dataset active' : 'Local SQLite vault'}
-              {pinEnabled ? ' · PIN protected' : ''}
+              {authMode === 'cloud'
+                ? ' · Cloud auth'
+                : pinEnabled
+                  ? ' · PIN protected'
+                  : ''}
             </span>
           </div>
+
+          {canLockOrSignOut ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm sidebar-lock-btn"
+              onClick={() => {
+                void logout();
+              }}
+            >
+              {authMode === 'cloud' ? <LogOut size={14} /> : <Lock size={14} />}
+              <span>{authMode === 'cloud' ? 'Sign Out' : 'Lock Vault'}</span>
+            </button>
+          ) : null}
         </div>
       </aside>
 
@@ -186,8 +217,9 @@ export function Layout({ children }: { children: ReactNode }) {
 
             <Link
               to="/accounts?tab=import"
-              className="btn btn-secondary btn-sm"
+              className="btn btn-secondary btn-sm topbar-import-btn"
               title="Import statements or sync institutions"
+              aria-label="Import statements or sync institutions"
             >
               <Upload size={14} />
               <span className="topbar-import-label">Import / Sync</span>
@@ -217,11 +249,46 @@ export function Layout({ children }: { children: ReactNode }) {
             >
               {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
             </button>
+
+            {canLockOrSignOut ? (
+              <button
+                type="button"
+                className="topbar-icon-btn"
+                onClick={() => {
+                  void logout();
+                }}
+                aria-label={authMode === 'cloud' ? 'Sign out' : 'Lock vault'}
+                title={authMode === 'cloud' ? 'Sign out' : 'Lock vault'}
+              >
+                {authMode === 'cloud' ? <LogOut size={16} /> : <Lock size={16} />}
+              </button>
+            ) : null}
           </div>
         </header>
 
         <main className="app-content">{children}</main>
       </div>
+
+      <nav className="mobile-bottom-nav" aria-label="Mobile quick navigation">
+        {MOBILE_BOTTOM_TABS.map((tab) => {
+          const Icon = tab.icon;
+          return (
+            <NavLink
+              key={tab.to}
+              to={tab.to}
+              end={tab.end}
+              className={({ isActive }) =>
+                `mobile-bottom-nav-item ${isActive ? 'active' : ''}`
+              }
+            >
+              <span className="mobile-bottom-nav-icon-wrap" aria-hidden="true">
+                <Icon size={19} strokeWidth={1.9} />
+              </span>
+              <span>{tab.label}</span>
+            </NavLink>
+          );
+        })}
+      </nav>
     </div>
   );
 }

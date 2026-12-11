@@ -42,6 +42,10 @@ export interface SystemStatusResponse {
   privacyBlur: boolean;
   pinEnabled: boolean;
   pinLocked: boolean;
+  authMode: 'local' | 'cloud';
+  authBootstrapRequired: boolean;
+  passwordManagedByEnv: boolean;
+  canDisableLock: boolean;
   fxRate: number;
   fxSource: string;
   fxOverride: number | null;
@@ -71,6 +75,11 @@ export interface DisablePinRequest {
 }
 
 export interface PinActionResponse {
+  ok: boolean;
+  status: SystemStatusResponse;
+}
+
+export interface LogoutResponse {
   ok: boolean;
   status: SystemStatusResponse;
 }

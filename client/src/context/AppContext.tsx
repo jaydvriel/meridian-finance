@@ -38,6 +38,10 @@ export interface AppContextValue {
   fxRate: number;
   pinEnabled: boolean;
   pinLocked: boolean;
+  authMode: 'local' | 'cloud';
+  authBootstrapRequired: boolean;
+  passwordManagedByEnv: boolean;
+  canDisableLock: boolean;
   loading: boolean;
   refreshKey: number;
   toasts: ToastItem[];
@@ -46,6 +50,7 @@ export interface AppContextValue {
   togglePrivacyBlur: () => Promise<void>;
   refreshAll: () => Promise<void>;
   unlockPin: (pin: string) => Promise<boolean>;
+  logout: () => Promise<void>;
   notify: (input: NotifyInput, tone?: ToastTone) => string;
   dismissToast: (id: string) => void;
 }
@@ -81,6 +86,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [fxRate, setFxRate] = useState<number>(1.385);
   const [pinEnabled, setPinEnabled] = useState<boolean>(false);
   const [pinLocked, setPinLocked] = useState<boolean>(false);
+  const [authMode, setAuthMode] = useState<'local' | 'cloud'>('local');
+  const [authBootstrapRequired, setAuthBootstrapRequired] = useState<boolean>(false);
+  const [passwordManagedByEnv, setPasswordManagedByEnv] = useState<boolean>(false);
+  const [canDisableLock, setCanDisableLock] = useState<boolean>(true);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -133,6 +142,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setFxRate(status.fxRate || 1.385);
     setPinEnabled(status.pinEnabled);
     setPinLocked(status.pinLocked);
+    setAuthMode(status.authMode);
+    setAuthBootstrapRequired(status.authBootstrapRequired);
+    setPasswordManagedByEnv(status.passwordManagedByEnv);
+    setCanDisableLock(status.canDisableLock);
     try {
       localStorage.setItem(THEME_STORAGE_KEY, status.theme);
       localStorage.setItem(BLUR_STORAGE_KEY, String(status.privacyBlur));
@@ -141,9 +154,13 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Sync theme attribute to <html>
+  // Sync theme attribute and browser theme-color meta tag
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
+    const metaTheme = document.getElementById('meridian-theme-color');
+    if (metaTheme) {
+      metaTheme.setAttribute('content', theme === 'dark' ? '#111514' : '#F6F3EC');
+    }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
@@ -164,10 +181,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Subscribe to global 401 PIN_LOCKED API events
   useEffect(() => {
     return onPinLocked(() => {
-      setPinEnabled(true);
       setPinLocked(true);
+      void api.system
+        .status()
+        .then(applyStatus)
+        .catch(() => {
+          setPinEnabled(true);
+        });
     });
-  }, []);
+  }, [applyStatus]);
 
   // Cleanup toast timers on unmount
   useEffect(() => {
@@ -269,7 +291,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setRefreshKey((k) => k + 1);
         return true;
       } catch (err) {
-        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 400)) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 401 || err.status === 403 || err.status === 400)
+        ) {
           return false;
         }
         throw err;
@@ -277,6 +302,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
     },
     [applyStatus],
   );
+
+  const logout = useCallback(async () => {
+    try {
+      const res = await api.system.logout();
+      applyStatus(res.status);
+      notify(
+        res.status.authMode === 'cloud' ? 'Signed out of Meridian' : 'Local vault locked',
+        'info',
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to lock session';
+      notify(message, 'error');
+    }
+  }, [applyStatus, notify]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -287,6 +326,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       fxRate,
       pinEnabled,
       pinLocked,
+      authMode,
+      authBootstrapRequired,
+      passwordManagedByEnv,
+      canDisableLock,
       loading,
       refreshKey,
       toasts,
@@ -295,6 +338,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       togglePrivacyBlur,
       refreshAll,
       unlockPin,
+      logout,
       notify,
       dismissToast,
     }),
@@ -306,6 +350,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       fxRate,
       pinEnabled,
       pinLocked,
+      authMode,
+      authBootstrapRequired,
+      passwordManagedByEnv,
+      canDisableLock,
       loading,
       refreshKey,
       toasts,
@@ -314,6 +362,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       togglePrivacyBlur,
       refreshAll,
       unlockPin,
+      logout,
       notify,
       dismissToast,
     ],

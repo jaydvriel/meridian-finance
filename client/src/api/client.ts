@@ -28,6 +28,7 @@ import type {
   ImportPreviewRequest,
   ImportPreviewResponse,
   InvestmentsOverviewResponse,
+  LogoutResponse,
   PatchPreferencesRequest,
   PinActionResponse,
   PlaidExchangeRequest,
@@ -191,6 +192,10 @@ export const api = {
       request<PinActionResponse>('/api/system/pin/disable', {
         method: 'POST',
         body: JSON.stringify(req),
+      }),
+    logout: () =>
+      request<LogoutResponse>('/api/system/auth/logout', {
+        method: 'POST',
       }),
     resetDemo: () =>
       request<DemoResetResponse>('/api/system/demo/reset', {

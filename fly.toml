@@ -1,0 +1,33 @@
+app = "meridian-finance"
+primary_region = "yyz"
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  NODE_ENV = "production"
+  PORT = "3001"
+  MERIDIAN_HOST = "0.0.0.0"
+  MERIDIAN_DB_PATH = "/data/meridian.sqlite"
+  MERIDIAN_KEY_PATH = "/data/.meridian-key"
+  MERIDIAN_AUTH_MODE = "cloud"
+  MERIDIAN_TRUST_PROXY = "true"
+
+[mounts]
+  source = "meridian_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 3001
+  force_https = true
+  auto_stop_machines = "stop"
+  auto_start_machines = true
+  min_machines_running = 0
+  processes = ["app"]
+
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "10s"
+    method = "GET"
+    path = "/api/health"

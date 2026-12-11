@@ -1,0 +1,22 @@
+services:
+  meridian:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "${PORT:-3001}:3001"
+    volumes:
+      - meridian_data:/data
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: "3001"
+      MERIDIAN_HOST: "0.0.0.0"
+      MERIDIAN_DB_PATH: "/data/meridian.sqlite"
+      MERIDIAN_KEY_PATH: "/data/.meridian-key"
+      MERIDIAN_AUTH_MODE: "${MERIDIAN_AUTH_MODE:-cloud}"
+    restart: unless-stopped
+
+volumes:
+  meridian_data:

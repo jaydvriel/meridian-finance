@@ -527,7 +527,9 @@
 /* Data Tables */
 .table-wrap {
   width: 100%;
+  max-width: 100%;
   overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .data-table {
@@ -888,5 +890,71 @@
   }
   50% {
     opacity: 1;
+  }
+}
+
+/* Mobile & Touch Polish */
+@media (max-width: 959px) {
+  .toast-host {
+    right: 16px;
+    bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+    width: min(380px, calc(100vw - 32px));
+  }
+}
+
+@media (max-width: 640px) {
+  /* Prevent iOS Safari automatic zoom on input focus */
+  input.input,
+  select.select,
+  textarea.textarea,
+  input.input-sm,
+  select.select-sm {
+    font-size: 16px;
+  }
+
+  input.input-sm,
+  select.select-sm {
+    height: 36px;
+  }
+
+  .page-header {
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+
+  .page-actions {
+    width: 100%;
+    justify-content: flex-start;
+  }
+
+  .segmented-control {
+    max-width: 100%;
+    flex-wrap: wrap;
+    border-radius: var(--radius-md);
+  }
+
+  .app-topbar .segmented-control {
+    flex-wrap: nowrap;
+    border-radius: var(--radius-pill);
+  }
+
+  .card-header {
+    flex-wrap: wrap;
+    padding: 16px 16px 12px;
+    gap: var(--space-3);
+  }
+
+  .card-body {
+    padding: 16px;
+  }
+
+  .modal-backdrop {
+    padding: var(--space-3);
+  }
+
+  .modal-dialog {
+    max-height: calc(100dvh - 24px - env(safe-area-inset-top, 0px));
   }
 }

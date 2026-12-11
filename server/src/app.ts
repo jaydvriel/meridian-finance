@@ -5,7 +5,8 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import type { DatabaseSync } from 'node:sqlite';
 import { ZodError } from 'zod';
 import { ensureSeeded } from './db/seedDemo.js';
-import { attachCookiesMiddleware, pinAuth } from './middleware/pinAuth.js';
+import { attachCookiesMiddleware, getAuthMode, pinAuth } from './middleware/pinAuth.js';
+import { isHttpsRequest, securityHeadersMiddleware } from './middleware/securityHeaders.js';
 import { createAccountsRouter } from './routes/accounts.js';
 import { createBudgetRouter } from './routes/budget.js';
 import { createConnectionsRouter } from './routes/connections.js';
@@ -30,16 +31,56 @@ function resolveClientDistDir(): string | null {
   return null;
 }
 
+function parseAllowedOrigins(raw: string | undefined): Set<string> | null {
+  if (!raw || raw.trim() === '') {
+    return null;
+  }
+  const entries = raw
+    .split(',')
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
+    .filter((origin) => origin.length > 0);
+  return entries.length > 0 ? new Set(entries) : null;
+}
+
 export function createApp(db: DatabaseSync): express.Express {
   ensureSeeded(db);
 
   const app = express();
   app.disable('x-powered-by');
 
+  if (
+    process.env.MERIDIAN_TRUST_PROXY === 'true' ||
+    getAuthMode() === 'cloud' ||
+    process.env.NODE_ENV === 'production'
+  ) {
+    app.set('trust proxy', 1);
+  }
+
+  app.use(securityHeadersMiddleware);
+
   app.use(
-    cors({
-      origin: true,
-      credentials: true,
+    cors<Request>((req, callback) => {
+      const allowedOrigins = parseAllowedOrigins(process.env.MERIDIAN_ALLOWED_ORIGINS);
+      if (!allowedOrigins) {
+        callback(null, { origin: true, credentials: true });
+        return;
+      }
+
+      const requestOrigin = req.headers.origin;
+      if (!requestOrigin) {
+        callback(null, { origin: true, credentials: true });
+        return;
+      }
+
+      const normalizedOrigin = requestOrigin.trim().replace(/\/+$/, '');
+      const host = req.headers.host;
+      const proto = isHttpsRequest(req) ? 'https' : 'http';
+      const isSameOrigin = Boolean(host && normalizedOrigin === `${proto}://${host}`);
+
+      callback(null, {
+        origin: isSameOrigin || allowedOrigins.has(normalizedOrigin),
+        credentials: true,
+      });
     }),
   );
   app.use(express.json({ limit: '15mb' }));
@@ -69,7 +110,16 @@ export function createApp(db: DatabaseSync): express.Express {
   const clientDistDir = resolveClientDistDir();
   if (clientDistDir) {
     const indexHtmlPath = path.join(clientDistDir, 'index.html');
-    app.use(express.static(clientDistDir));
+    app.use(
+      express.static(clientDistDir, {
+        setHeaders: (res, filePath) => {
+          const base = path.basename(filePath);
+          if (base === 'sw.js' || base === 'manifest.webmanifest') {
+            res.setHeader('Cache-Control', 'no-cache');
+          }
+        },
+      }),
+    );
     app.use((req, res, next) => {
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         next();

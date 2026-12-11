@@ -15,9 +15,15 @@ import {
 import { resetDemoWorkspace } from '../db/seedDemo.js';
 import {
   SESSION_COOKIE_NAME,
+  getAuthMode,
+  getEffectiveAuthHash,
   getStoredPinHash,
+  isAuthBootstrapRequired,
+  isPasswordManagedByEnv,
   isRequestPinUnlocked,
 } from '../middleware/pinAuth.js';
+import { createAuthRateLimiter } from '../middleware/rateLimit.js';
+import { isHttpsRequest } from '../middleware/securityHeaders.js';
 import { createSessionToken, hashPin, verifyPin } from '../security/vault.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
 import type {
@@ -41,6 +47,7 @@ import type {
 import type {
   BackupImportResponse,
   DemoResetResponse,
+  LogoutResponse,
   PinActionResponse,
   SystemStatusResponse,
 } from '@shared/types/api';
@@ -94,10 +101,14 @@ export function buildSystemStatus(
   const activeWorkspace: Workspace = readSetting(db, 'active_workspace') === 'live' ? 'live' : 'demo';
   const theme: ThemeMode = readSetting(db, 'theme') === 'dark' ? 'dark' : 'light';
   const privacyBlur = readSetting(db, 'privacy_blur') === '1';
-  const pinEnabled = getStoredPinHash(db) !== null;
+  const authMode = getAuthMode();
+  const passwordManagedByEnv = isPasswordManagedByEnv();
+  const authBootstrapRequired = isAuthBootstrapRequired(db);
+  const canDisableLock = authMode === 'local' && !passwordManagedByEnv;
+  const pinEnabled = getEffectiveAuthHash(db) !== null;
   const pinUnlocked =
     overridePinUnlocked !== undefined ? overridePinUnlocked : isRequestPinUnlocked(req, db);
-  const pinLocked = pinEnabled && !pinUnlocked;
+  const pinLocked = (pinEnabled || authMode === 'cloud') && !pinUnlocked;
   const fx = getEffectiveFxRate(db);
 
   return {
@@ -106,26 +117,32 @@ export function buildSystemStatus(
     privacyBlur,
     pinEnabled,
     pinLocked,
+    authMode,
+    authBootstrapRequired,
+    passwordManagedByEnv,
+    canDisableLock,
     fxRate: fx.rate,
     fxSource: fx.source,
     fxOverride: fx.override,
   };
 }
 
-function setSessionCookie(res: Response, token: string): void {
+function setSessionCookie(req: Request, res: Response, token: string): void {
   res.cookie(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
+    secure: isHttpsRequest(req),
     maxAge: 12 * 60 * 60 * 1000,
   });
 }
 
-function clearSessionCookie(res: Response): void {
+function clearSessionCookie(req: Request, res: Response): void {
   res.clearCookie(SESSION_COOKIE_NAME, {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
+    secure: isHttpsRequest(req),
   });
 }
 
@@ -745,6 +762,7 @@ function pickSafeRowId(
 
 export function createSystemRouter(db: DatabaseSync): Router {
   const router = Router();
+  const authRateLimiter = createAuthRateLimiter();
 
   router.get('/status', (req, res) => {
     res.json(buildSystemStatus(db, req));
@@ -781,24 +799,49 @@ export function createSystemRouter(db: DatabaseSync): Router {
   });
 
   router.post('/pin/set', (req, res) => {
+    const authMode = getAuthMode();
+    if (isPasswordManagedByEnv()) {
+      throw new HttpError(
+        400,
+        'ENV_PASSWORD_LOCKED',
+        'Password is managed by environment configuration and cannot be changed via the API',
+      );
+    }
+
     const body = z
       .object({
-        pin: z.string().min(4, 'PIN must be at least 4 characters').max(64),
+        pin: z.string().max(128),
         currentPin: z.string().optional(),
       })
       .parse(req.body);
 
-    const existingHash = getStoredPinHash(db);
+    const trimmedLen = body.pin.trim().length;
+    if (authMode === 'cloud') {
+      if (trimmedLen < 10) {
+        throw new HttpError(400, 'WEAK_PASSWORD', 'Cloud password must be at least 10 characters');
+      }
+    } else if (trimmedLen < 4) {
+      throw new HttpError(400, 'VALIDATION_ERROR', 'PIN must be at least 4 characters');
+    }
+
+    const existingHash = getEffectiveAuthHash(db);
     if (existingHash) {
       if (!body.currentPin || !verifyPin(body.currentPin, existingHash)) {
-        throw new HttpError(401, 'INVALID_PIN', 'Current PIN is required and must match');
+        throw new HttpError(
+          401,
+          'INVALID_PIN',
+          authMode === 'cloud'
+            ? 'Current password is required and must match'
+            : 'Current PIN is required and must match',
+        );
       }
     }
 
     const newHash = hashPin(body.pin);
     upsertSetting(db, 'pin_hash', newHash);
+    authRateLimiter.reset(req);
     const token = createSessionToken();
-    setSessionCookie(res, token);
+    setSessionCookie(req, res, token);
 
     const payload: PinActionResponse = {
       ok: true,
@@ -808,18 +851,34 @@ export function createSystemRouter(db: DatabaseSync): Router {
   });
 
   router.post('/pin/unlock', (req, res) => {
+    if (!authRateLimiter.check(req, res)) {
+      return;
+    }
+
     const body = z.object({ pin: z.string().min(1) }).parse(req.body);
-    const existingHash = getStoredPinHash(db);
+    const existingHash = getEffectiveAuthHash(db);
     if (!existingHash) {
-      throw new HttpError(400, 'PIN_NOT_ENABLED', 'PIN lock is not currently enabled');
+      throw new HttpError(
+        400,
+        isAuthBootstrapRequired(db) ? 'AUTH_BOOTSTRAP_REQUIRED' : 'PIN_NOT_ENABLED',
+        isAuthBootstrapRequired(db)
+          ? 'Initial cloud password must be set before signing in'
+          : 'PIN lock is not currently enabled',
+      );
     }
 
     if (!verifyPin(body.pin, existingHash)) {
-      throw new HttpError(401, 'INVALID_PIN', 'Incorrect PIN');
+      authRateLimiter.recordFailure(req);
+      throw new HttpError(
+        401,
+        'INVALID_PIN',
+        getAuthMode() === 'cloud' ? 'Incorrect password' : 'Incorrect PIN',
+      );
     }
 
+    authRateLimiter.reset(req);
     const token = createSessionToken();
-    setSessionCookie(res, token);
+    setSessionCookie(req, res, token);
 
     const payload: PinActionResponse = {
       ok: true,
@@ -829,6 +888,14 @@ export function createSystemRouter(db: DatabaseSync): Router {
   });
 
   router.post('/pin/disable', (req, res) => {
+    if (getAuthMode() === 'cloud' || isPasswordManagedByEnv()) {
+      throw new HttpError(
+        400,
+        'CLOUD_AUTH_REQUIRED',
+        'Password authentication cannot be disabled in cloud mode or when managed by environment configuration',
+      );
+    }
+
     const body = z.object({ pin: z.string().min(1) }).parse(req.body);
     const existingHash = getStoredPinHash(db);
     if (!existingHash) {
@@ -840,11 +907,20 @@ export function createSystemRouter(db: DatabaseSync): Router {
     }
 
     db.prepare(`DELETE FROM app_settings WHERE key = 'pin_hash'`).run();
-    clearSessionCookie(res);
+    clearSessionCookie(req, res);
 
     const payload: PinActionResponse = {
       ok: true,
       status: buildSystemStatus(db, req, true),
+    };
+    res.json(payload);
+  });
+
+  router.post('/auth/logout', (req, res) => {
+    clearSessionCookie(req, res);
+    const payload: LogoutResponse = {
+      ok: true,
+      status: buildSystemStatus(db, req, false),
     };
     res.json(payload);
   });

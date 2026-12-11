@@ -5,6 +5,7 @@ import './styles/global.css';
 import './styles/layout.css';
 import './styles/components.css';
 import { App } from './App';
+import { registerServiceWorker } from './utils/pwa';
 
 const rootEl = document.getElementById('root');
 if (!rootEl) {
@@ -16,3 +17,5 @@ createRoot(rootEl).render(
     <App />
   </StrictMode>,
 );
+
+registerServiceWorker();

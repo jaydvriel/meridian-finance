@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
+  CheckCircle2,
+  Cloud,
   Database,
   Download,
   Eye,
@@ -7,9 +9,11 @@ import {
   KeyRound,
   Lock,
   LockOpen,
+  LogOut,
   Moon,
   RotateCcw,
   ShieldCheck,
+  Smartphone,
   Sun,
   Upload,
 } from 'lucide-react';
@@ -24,6 +28,7 @@ import {
   type SegmentedOption,
 } from '../components/ui';
 import { formatDate } from '../utils/format';
+import { usePwaInstall } from '../utils/pwa';
 import './SettingsPage.css';
 
 function formatFxSource(source: string | undefined): string {
@@ -39,6 +44,8 @@ function formatFxSource(source: string | undefined): string {
   }
 }
 
+type RemoteGuideTab = 'tailscale' | 'cloud';
+
 export function SettingsPage() {
   const {
     systemStatus,
@@ -47,12 +54,26 @@ export function SettingsPage() {
     privacyBlur,
     fxRate,
     pinEnabled,
+    authMode,
+    passwordManagedByEnv,
+    canDisableLock,
     switchWorkspace,
     toggleTheme,
     togglePrivacyBlur,
     refreshAll,
+    logout,
     notify,
   } = useApp();
+
+  const { isStandalone, isIos, canPromptInstall, promptInstall } = usePwaInstall();
+  const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
+    authMode === 'cloud' ? 'cloud' : 'tailscale',
+  );
+  const [installingPwa, setInstallingPwa] = useState(false);
+
+  useEffect(() => {
+    setRemoteGuide(authMode === 'cloud' ? 'cloud' : 'tailscale');
+  }, [authMode]);
 
   // Demo Reset State
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -71,7 +92,7 @@ export function SettingsPage() {
     }
   }, [systemStatus?.fxOverride]);
 
-  // PIN Security State
+  // PIN / Cloud Password Security State
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [currentPinForChange, setCurrentPinForChange] = useState('');
@@ -98,6 +119,24 @@ export function SettingsPage() {
     setExportWorkspace(workspace);
     setRestoreTargetWs(workspace);
   }, [workspace]);
+
+  const isCloudAuth = authMode === 'cloud';
+  const minCredentialLength = isCloudAuth ? 10 : 4;
+  const canLockOrSignOut = pinEnabled || isCloudAuth;
+
+  const handleInstallPwa = async () => {
+    setInstallingPwa(true);
+    try {
+      const accepted = await promptInstall();
+      if (accepted) {
+        notify('Meridian installed to your home screen', 'success');
+      } else {
+        notify('Install dismissed — you can also install from your browser menu', 'info');
+      }
+    } finally {
+      setInstallingPwa(false);
+    }
+  };
 
   const handleResetDemo = async () => {
     setResettingDemo(true);
@@ -155,15 +194,27 @@ export function SettingsPage() {
     setPinError(null);
 
     if (pinEnabled && !currentPinForChange.trim()) {
-      setPinError('Enter your current PIN to set a new PIN.');
+      setPinError(
+        isCloudAuth
+          ? 'Enter your current password to set a new password.'
+          : 'Enter your current PIN to set a new PIN.',
+      );
       return;
     }
-    if (newPin.trim().length < 4) {
-      setPinError('PIN must be at least 4 characters.');
+    if (newPin.trim().length < minCredentialLength) {
+      setPinError(
+        isCloudAuth
+          ? 'Cloud password must be at least 10 characters.'
+          : 'PIN must be at least 4 characters.',
+      );
       return;
     }
     if (newPin !== confirmPin) {
-      setPinError('New PIN and confirmation do not match.');
+      setPinError(
+        isCloudAuth
+          ? 'New password and confirmation do not match.'
+          : 'New PIN and confirmation do not match.',
+      );
       return;
     }
 
@@ -176,10 +227,17 @@ export function SettingsPage() {
       setNewPin('');
       setConfirmPin('');
       setCurrentPinForChange('');
-      notify(pinEnabled ? 'Local vault PIN updated' : 'Local vault PIN lock enabled', 'success');
+      notify(
+        isCloudAuth
+          ? 'Cloud owner password updated'
+          : pinEnabled
+            ? 'Local vault PIN updated'
+            : 'Local vault PIN lock enabled',
+        'success',
+      );
       await refreshAll();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to update PIN';
+      const msg = err instanceof Error ? err.message : 'Unable to update security credential';
       setPinError(msg);
       notify(msg, 'error');
     } finally {
@@ -297,19 +355,287 @@ export function SettingsPage() {
     { value: 'dark', label: 'Dark Slate' },
   ];
 
+  const remoteGuideOptions: SegmentedOption<RemoteGuideTab>[] = [
+    { value: 'tailscale', label: 'Tailscale ($0/mo)' },
+    { value: 'cloud', label: '24/7 Cloud (Fly / Railway)' },
+  ];
+
   return (
     <div className="stack-lg">
       <div className="page-header">
         <div className="page-header-copy">
           <h1 className="page-title">Settings &amp; Backup</h1>
           <p className="page-subtitle">
-            Workspace isolation, appearance, USD/CAD FX override, local PIN lock, and portable
+            Workspace isolation, Phone PWA &amp; remote access, appearance, security, and portable
             backups.
           </p>
         </div>
       </div>
 
       <div className="grid-2">
+        {/* Phone App & Remote Access Card */}
+        <section className="card settings-card-wide">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Phone App &amp; Remote Access</h2>
+              <p className="card-subtitle">
+                Install Meridian as an app on iPhone or Android and access your ledger securely away
+                from home
+              </p>
+            </div>
+            <StatusBadge
+              tone={isStandalone ? 'positive' : canPromptInstall ? 'benchmark' : 'neutral'}
+              dot
+              label={
+                isStandalone
+                  ? 'Installed as Phone App'
+                  : canPromptInstall
+                    ? 'Install Available'
+                    : 'Browser Session'
+              }
+            />
+          </div>
+
+          <div className="card-body stack-md">
+            <div className="settings-remote-status-grid">
+              <div className="settings-info-tile">
+                <div className="stack-xs">
+                  <div className="settings-info-tile-head">
+                    <span className="settings-info-tile-title">
+                      <Smartphone size={15} className="text-secondary" />
+                      <span>Mobile App Status</span>
+                    </span>
+                    <StatusBadge
+                      tone={isStandalone ? 'positive' : 'neutral'}
+                      dot
+                      label={isStandalone ? 'Installed as Phone App' : 'Web Browser'}
+                    />
+                  </div>
+                  <p className="settings-info-tile-desc">
+                    {isStandalone
+                      ? 'Running in standalone Home Screen mode with full-screen navigation and safe-area framing.'
+                      : canPromptInstall
+                        ? 'Your browser supports 1-click Home Screen installation for Meridian.'
+                        : 'Add Meridian to your iPhone or Android Home Screen over HTTPS for an app-like experience.'}
+                  </p>
+                </div>
+
+                {isStandalone ? (
+                  <div className="row-sm text-positive" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                    <CheckCircle2 size={15} />
+                    <span>Installed and active on this device</span>
+                  </div>
+                ) : canPromptInstall ? (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void handleInstallPwa()}
+                      disabled={installingPwa}
+                    >
+                      <Download size={14} />
+                      <span>{installingPwa ? 'Installing…' : 'Install App'}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+
+              <div className="settings-info-tile">
+                <div className="stack-xs">
+                  <div className="settings-info-tile-head">
+                    <span className="settings-info-tile-title">
+                      {isCloudAuth ? (
+                        <Cloud size={15} className="text-secondary" />
+                      ) : (
+                        <ShieldCheck size={15} className="text-secondary" />
+                      )}
+                      <span>Remote Security Mode</span>
+                    </span>
+                    <StatusBadge
+                      tone={isCloudAuth || pinEnabled ? 'positive' : 'warning'}
+                      dot
+                      label={isCloudAuth ? '24/7 Cloud Password Mode' : 'Local / Tailscale Mode'}
+                    />
+                  </div>
+                  <p className="settings-info-tile-desc">
+                    {isCloudAuth
+                      ? 'Mandatory owner password + Secure HttpOnly cookie + rate limiting on every session.'
+                      : pinEnabled
+                        ? 'Local PIN lock is protecting your API routes across localhost, LAN, and Tailscale.'
+                        : 'Local PIN lock is currently off. Set a PIN below before opening Meridian on LAN or Tailscale.'}
+                  </p>
+                </div>
+
+                {canLockOrSignOut ? (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void logout()}
+                    >
+                      {isCloudAuth ? <LogOut size={14} /> : <Lock size={14} />}
+                      <span>{isCloudAuth ? 'Sign Out Now' : 'Lock Vault Now'}</span>
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+
+            {!isStandalone ? (
+              <div className="settings-install-grid">
+                <div className="settings-info-tile">
+                  <div className="settings-info-tile-head">
+                    <span className="settings-info-tile-title">iPhone / iPad (Safari)</span>
+                    {isIos ? <StatusBadge tone="benchmark" label="This Device" /> : null}
+                  </div>
+                  <ol className="settings-steps-list">
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">1</span>
+                      <span>Open your Tailscale HTTPS or Cloud URL in Safari.</span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">2</span>
+                      <span>Tap the Share button at the bottom or top bar.</span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">3</span>
+                      <span>
+                        Choose <strong>Add to Home Screen</strong> and tap <strong>Add</strong>.
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+
+                <div className="settings-info-tile">
+                  <div className="settings-info-tile-head">
+                    <span className="settings-info-tile-title">Android (Chrome)</span>
+                    {!isIos && canPromptInstall ? (
+                      <StatusBadge tone="benchmark" label="1-Click Ready" />
+                    ) : null}
+                  </div>
+                  <ol className="settings-steps-list">
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">1</span>
+                      <span>Open your Tailscale HTTPS or Cloud URL in Chrome.</span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">2</span>
+                      <span>
+                        Tap <strong>Install App</strong> above or open Chrome&apos;s{' '}
+                        <strong>⋮</strong> menu.
+                      </span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">3</span>
+                      <span>
+                        Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+              </div>
+            ) : null}
+
+            <hr className="section-divider" />
+
+            <div className="stack-sm">
+              <div className="row-between row-wrap">
+                <span className="micro-label">Remote Access Setup Guide</span>
+                <SegmentedControl
+                  size="sm"
+                  ariaLabel="Remote access setup guide"
+                  options={remoteGuideOptions}
+                  value={remoteGuide}
+                  onChange={setRemoteGuide}
+                />
+              </div>
+
+              {remoteGuide === 'tailscale' ? (
+                <div className="settings-guide-box">
+                  <div className="row-between row-wrap">
+                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                      Tailscale Private Access ($0/mo)
+                    </span>
+                    <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+                      SQLite stays on your own computer
+                    </span>
+                  </div>
+                  <ol className="settings-steps-list">
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">1</span>
+                      <span>
+                        Set a Local PIN below, then run{' '}
+                        <code className="settings-inline-code">npm run start:lan</code> on your
+                        computer.
+                      </span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">2</span>
+                      <span>
+                        Install <strong>Tailscale</strong> on your computer and on your phone,
+                        signed into the same account.
+                      </span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">3</span>
+                      <span>
+                        Expose HTTPS via{' '}
+                        <code className="settings-inline-code">
+                          tailscale serve https / http://127.0.0.1:3001
+                        </code>{' '}
+                        and open your private{' '}
+                        <code className="settings-inline-code">
+                          https://&lt;machine&gt;.&lt;tailnet&gt;.ts.net
+                        </code>{' '}
+                        URL on your phone.
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+              ) : (
+                <div className="settings-guide-box">
+                  <div className="row-between row-wrap">
+                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                      24/7 Cloud Hosting (Fly.io / Railway)
+                    </span>
+                    <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+                      Always-on HTTPS access (~$3–$7/mo)
+                    </span>
+                  </div>
+                  <ol className="settings-steps-list">
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">1</span>
+                      <span>
+                        Deploy the included <code className="settings-inline-code">Dockerfile</code>{' '}
+                        using <code className="settings-inline-code">fly launch</code> (with{' '}
+                        <code className="settings-inline-code">fly.toml</code> +{' '}
+                        <code className="settings-inline-code">/data</code> volume) or Railway (
+                        <code className="settings-inline-code">railway.json</code>).
+                      </span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">2</span>
+                      <span>
+                        Keep <code className="settings-inline-code">MERIDIAN_AUTH_MODE=cloud</code>{' '}
+                        enabled (and optionally set{' '}
+                        <code className="settings-inline-code">MERIDIAN_PASSWORD</code> or create
+                        your 10+ char owner password on first visit).
+                      </span>
+                    </li>
+                    <li className="settings-step-item">
+                      <span className="settings-step-num">3</span>
+                      <span>
+                        Open your HTTPS cloud URL on iPhone or Android, sign in, and install
+                        Meridian to your Home Screen.
+                      </span>
+                    </li>
+                  </ol>
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
         {/* Workspace Mode Card */}
         <section className="card">
           <div className="card-header">
@@ -493,145 +819,216 @@ export function SettingsPage() {
           </div>
         </section>
 
-        {/* Local Security (PIN Lock) Card */}
+        {/* Local / Cloud Security Card */}
         <section className="card">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Local Security (PIN Lock)</h2>
+              <h2 className="card-title">
+                {isCloudAuth ? 'Cloud Security (Password Lock)' : 'Local Security (PIN Lock)'}
+              </h2>
               <p className="card-subtitle">
-                Scrypt-hashed local PIN gating every API route via HttpOnly session cookie
+                {passwordManagedByEnv
+                  ? 'Owner password managed via host environment variables'
+                  : isCloudAuth
+                    ? 'Scrypt-hashed mandatory password (min 10 chars) gating every API route via Secure HttpOnly cookie'
+                    : 'Scrypt-hashed local PIN gating every API route via HttpOnly session cookie'}
               </p>
             </div>
             <StatusBadge
-              tone={pinEnabled ? 'positive' : 'neutral'}
+              tone={passwordManagedByEnv || isCloudAuth || pinEnabled ? 'positive' : 'neutral'}
               dot
-              label={pinEnabled ? 'PIN Enabled' : 'PIN Disabled'}
+              label={
+                passwordManagedByEnv
+                  ? 'Env-Managed'
+                  : isCloudAuth
+                    ? 'Cloud Mode Active'
+                    : pinEnabled
+                      ? 'PIN Enabled'
+                      : 'PIN Disabled'
+              }
             />
           </div>
 
           <div className="card-body stack-md">
-            <form onSubmit={handleSetOrChangePin} className="stack-sm">
-              <div className="row-sm">
-                <Lock size={15} className="text-secondary" />
-                <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
-                  {pinEnabled ? 'Change Local PIN' : 'Enable Local PIN Lock'}
-                </span>
-              </div>
-
-              {pinEnabled ? (
-                <div className="field">
-                  <label htmlFor="pin-current" className="field-label">
-                    Current PIN
-                  </label>
-                  <input
-                    id="pin-current"
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="current-password"
-                    className="input font-mono"
-                    value={currentPinForChange}
-                    onChange={(e) => {
-                      setCurrentPinForChange(e.target.value);
-                      if (pinError) setPinError(null);
-                    }}
-                    placeholder="Enter current PIN"
-                  />
-                </div>
-              ) : null}
-
-              <div className="grid-2">
-                <div className="field">
-                  <label htmlFor="pin-new" className="field-label">
-                    {pinEnabled ? 'New PIN' : 'PIN (min 4 characters)'}
-                  </label>
-                  <input
-                    id="pin-new"
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    className="input font-mono"
-                    value={newPin}
-                    onChange={(e) => {
-                      setNewPin(e.target.value);
-                      if (pinError) setPinError(null);
-                    }}
-                    placeholder="••••"
-                  />
+            {passwordManagedByEnv ? (
+              <div className="stack-md">
+                <div className="settings-callout">
+                  <strong>Environment-Managed Password:</strong> Authentication is enforced using{' '}
+                  <code className="settings-inline-code">MERIDIAN_PASSWORD</code> or{' '}
+                  <code className="settings-inline-code">MERIDIAN_PASSWORD_HASH</code> on the host
+                  server. To rotate or remove this password, update your host environment secret or{' '}
+                  <code className="settings-inline-code">.env</code> file and restart Meridian.
                 </div>
 
-                <div className="field">
-                  <label htmlFor="pin-confirm" className="field-label">
-                    Confirm PIN
-                  </label>
-                  <input
-                    id="pin-confirm"
-                    type="password"
-                    inputMode="numeric"
-                    autoComplete="new-password"
-                    className="input font-mono"
-                    value={confirmPin}
-                    onChange={(e) => {
-                      setConfirmPin(e.target.value);
-                      if (pinError) setPinError(null);
-                    }}
-                    placeholder="••••"
-                  />
-                </div>
-              </div>
-
-              {pinError ? (
-                <span className="field-error" role="alert">
-                  {pinError}
-                </span>
-              ) : null}
-
-              <div className="row-between row-wrap">
-                <span className="field-hint">Minimum 4 characters. Stored hashed via scrypt.</span>
-                <button type="submit" className="btn btn-primary btn-sm" disabled={savingPin}>
-                  <ShieldCheck size={14} />
-                  <span>
-                    {savingPin ? 'Saving…' : pinEnabled ? 'Update PIN' : 'Set PIN Lock'}
+                <div className="row-between row-wrap">
+                  <span className="field-hint">
+                    Sign out anytime to lock this browser session immediately.
                   </span>
-                </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void logout()}
+                  >
+                    <LogOut size={14} />
+                    <span>Sign Out</span>
+                  </button>
+                </div>
               </div>
-            </form>
-
-            {pinEnabled ? (
+            ) : (
               <>
-                <hr className="section-divider" />
-
-                <form onSubmit={handleDisablePin} className="stack-sm">
+                <form onSubmit={handleSetOrChangePin} className="stack-sm">
                   <div className="row-sm">
-                    <LockOpen size={15} className="text-secondary" />
-                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>Disable PIN Lock</span>
+                    <Lock size={15} className="text-secondary" />
+                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                      {isCloudAuth
+                        ? 'Change Cloud Password'
+                        : pinEnabled
+                          ? 'Change Local PIN'
+                          : 'Enable Local PIN Lock'}
+                    </span>
                   </div>
 
-                  <div className="row row-wrap">
-                    <input
-                      type="password"
-                      inputMode="numeric"
-                      className="input input-sm font-mono"
-                      style={{ flex: 1, minWidth: 160 }}
-                      value={disablePinInput}
-                      onChange={(e) => {
-                        setDisablePinInput(e.target.value);
-                        if (pinError) setPinError(null);
-                      }}
-                      placeholder="Current PIN to disable"
-                      aria-label="Current PIN to disable lock"
-                    />
-                    <button
-                      type="submit"
-                      className="btn btn-danger btn-sm"
-                      disabled={disablingPin}
-                    >
-                      <KeyRound size={14} />
-                      <span>{disablingPin ? 'Disabling…' : 'Disable PIN'}</span>
+                  {pinEnabled ? (
+                    <div className="field">
+                      <label htmlFor="pin-current" className="field-label">
+                        {isCloudAuth ? 'Current Password' : 'Current PIN'}
+                      </label>
+                      <input
+                        id="pin-current"
+                        type="password"
+                        inputMode={isCloudAuth ? 'text' : 'numeric'}
+                        autoComplete="current-password"
+                        className={isCloudAuth ? 'input' : 'input font-mono'}
+                        value={currentPinForChange}
+                        onChange={(e) => {
+                          setCurrentPinForChange(e.target.value);
+                          if (pinError) setPinError(null);
+                        }}
+                        placeholder={isCloudAuth ? 'Enter current password' : 'Enter current PIN'}
+                      />
+                    </div>
+                  ) : null}
+
+                  <div className="grid-2">
+                    <div className="field">
+                      <label htmlFor="pin-new" className="field-label">
+                        {isCloudAuth
+                          ? 'New Password (min 10 chars)'
+                          : pinEnabled
+                            ? 'New PIN'
+                            : 'PIN (min 4 characters)'}
+                      </label>
+                      <input
+                        id="pin-new"
+                        type="password"
+                        inputMode={isCloudAuth ? 'text' : 'numeric'}
+                        autoComplete="new-password"
+                        className={isCloudAuth ? 'input' : 'input font-mono'}
+                        value={newPin}
+                        onChange={(e) => {
+                          setNewPin(e.target.value);
+                          if (pinError) setPinError(null);
+                        }}
+                        placeholder={isCloudAuth ? 'Min 10 characters' : '••••'}
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="pin-confirm" className="field-label">
+                        {isCloudAuth ? 'Confirm Password' : 'Confirm PIN'}
+                      </label>
+                      <input
+                        id="pin-confirm"
+                        type="password"
+                        inputMode={isCloudAuth ? 'text' : 'numeric'}
+                        autoComplete="new-password"
+                        className={isCloudAuth ? 'input' : 'input font-mono'}
+                        value={confirmPin}
+                        onChange={(e) => {
+                          setConfirmPin(e.target.value);
+                          if (pinError) setPinError(null);
+                        }}
+                        placeholder={isCloudAuth ? 'Re-enter password' : '••••'}
+                      />
+                    </div>
+                  </div>
+
+                  {pinError ? (
+                    <span className="field-error" role="alert">
+                      {pinError}
+                    </span>
+                  ) : null}
+
+                  <div className="row-between row-wrap">
+                    <span className="field-hint">
+                      {isCloudAuth
+                        ? 'Minimum 10 characters. Stored hashed via scrypt.'
+                        : 'Minimum 4 characters. Stored hashed via scrypt.'}
+                    </span>
+                    <button type="submit" className="btn btn-primary btn-sm" disabled={savingPin}>
+                      <ShieldCheck size={14} />
+                      <span>
+                        {savingPin
+                          ? 'Saving…'
+                          : isCloudAuth
+                            ? 'Update Password'
+                            : pinEnabled
+                              ? 'Update PIN'
+                              : 'Set PIN Lock'}
+                      </span>
                     </button>
                   </div>
                 </form>
+
+                {pinEnabled && canDisableLock ? (
+                  <>
+                    <hr className="section-divider" />
+
+                    <form onSubmit={handleDisablePin} className="stack-sm">
+                      <div className="row-sm">
+                        <LockOpen size={15} className="text-secondary" />
+                        <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                          Disable PIN Lock
+                        </span>
+                      </div>
+
+                      <div className="row row-wrap">
+                        <input
+                          type="password"
+                          inputMode="numeric"
+                          className="input input-sm font-mono"
+                          style={{ flex: 1, minWidth: 160 }}
+                          value={disablePinInput}
+                          onChange={(e) => {
+                            setDisablePinInput(e.target.value);
+                            if (pinError) setPinError(null);
+                          }}
+                          placeholder="Current PIN to disable"
+                          aria-label="Current PIN to disable lock"
+                        />
+                        <button
+                          type="submit"
+                          className="btn btn-danger btn-sm"
+                          disabled={disablingPin}
+                        >
+                          <KeyRound size={14} />
+                          <span>{disablingPin ? 'Disabling…' : 'Disable PIN'}</span>
+                        </button>
+                      </div>
+                    </form>
+                  </>
+                ) : !canDisableLock ? (
+                  <>
+                    <hr className="section-divider" />
+                    <div className="settings-callout">
+                      <strong>Cloud Mode Lock Required:</strong> Disabling authentication is
+                      unavailable while <code className="settings-inline-code">MERIDIAN_AUTH_MODE=cloud</code>{' '}
+                      is active so your personal financial ledger stays protected online.
+                    </div>
+                  </>
+                ) : null}
               </>
-            ) : null}
+            )}
           </div>
         </section>
 

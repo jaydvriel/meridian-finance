@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Meridian icon">
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="#14634B" />
+  <rect
+    x="10"
+    y="10"
+    width="492"
+    height="492"
+    rx="102"
+    fill="none"
+    stroke="#F6F3EC"
+    stroke-opacity="0.14"
+    stroke-width="3"
+  />
+
+  <!-- Outer meridian dial ring -->
+  <circle
+    cx="256"
+    cy="256"
+    r="152"
+    fill="none"
+    stroke="#F6F3EC"
+    stroke-width="18"
+  />
+
+  <!-- Subtle cardinal ticks -->
+  <g stroke="#F6F3EC" stroke-width="14" stroke-linecap="round">
+    <line x1="256" y1="74" x2="256" y2="104" />
+    <line x1="256" y1="408" x2="256" y2="438" />
+    <line x1="74" y1="256" x2="104" y2="256" />
+    <line x1="408" y1="256" x2="438" y2="256" />
+  </g>
+
+  <!-- Minimalist meridian compass needle (tilted 28deg for editorial balance) -->
+  <g transform="rotate(28 256 256)">
+    <!-- North half (solid warm ivory) -->
+    <polygon points="256,128 296,256 216,256" fill="#F6F3EC" />
+    <!-- South half (translucent ivory + crisp outline) -->
+    <polygon
+      points="256,384 296,256 216,256"
+      fill="#F6F3EC"
+      fill-opacity="0.28"
+      stroke="#F6F3EC"
+      stroke-width="10"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Precision pivot hub -->
+  <circle cx="256" cy="256" r="18" fill="#14634B" stroke="#F6F3EC" stroke-width="8" />
+</svg>

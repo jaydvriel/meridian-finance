@@ -1,5 +1,38 @@
+import os from 'node:os';
 import { openDatabase } from './db/connection.js';
 import { createApp } from './app.js';
+import { getAuthMode } from './middleware/pinAuth.js';
+
+function isTailscaleIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number);
+  return parts.length === 4 && parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127;
+}
+
+function getNetworkIpv4Addresses(): Array<{ ip: string; kind: 'Tailscale' | 'LAN' }> {
+  const interfaces = os.networkInterfaces();
+  const seen = new Set<string>();
+  const results: Array<{ ip: string; kind: 'Tailscale' | 'LAN' }> = [];
+
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const iface of entries) {
+      const isIpv4 = iface.family === 'IPv4' || String(iface.family) === '4';
+      if (!isIpv4 || iface.internal || !iface.address || iface.address === '127.0.0.1') {
+        continue;
+      }
+      if (seen.has(iface.address)) {
+        continue;
+      }
+      seen.add(iface.address);
+      results.push({
+        ip: iface.address,
+        kind: isTailscaleIpv4(iface.address) ? 'Tailscale' : 'LAN',
+      });
+    }
+  }
+
+  return results;
+}
 
 const parsedPort = Number(process.env.PORT ?? 3001);
 const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3001;
@@ -12,7 +45,18 @@ const db = openDatabase();
 const app = createApp(db);
 
 const server = app.listen(port, host, () => {
-  console.log(`Meridian server listening on http://${host}:${port}`);
+  const authMode = getAuthMode();
+  if (host === '0.0.0.0' || host === '::') {
+    console.log(`Meridian server listening on all interfaces (authMode=${authMode}):`);
+    console.log(`  Local:     http://localhost:${port}`);
+    const addresses = getNetworkIpv4Addresses();
+    for (const addr of addresses) {
+      const label = addr.kind === 'Tailscale' ? 'Tailscale' : 'LAN      ';
+      console.log(`  ${label}: http://${addr.ip}:${port}`);
+    }
+  } else {
+    console.log(`Meridian server listening on http://${host}:${port} (authMode=${authMode})`);
+  }
 });
 
 function shutdown(signal: string): void {
