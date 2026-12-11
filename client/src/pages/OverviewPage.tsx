@@ -727,6 +727,7 @@ export function OverviewPage() {
                           fill={`url(#${gradientPrefix}-assets)`}
                           dot={false}
                           activeDot={{ r: 4 }}
+                          isAnimationActive={false}
                         />
 
                         <Area
@@ -739,6 +740,7 @@ export function OverviewPage() {
                           strokeDasharray="4 3"
                           dot={false}
                           activeDot={{ r: 4 }}
+                          isAnimationActive={false}
                         />
 
                         <Area
@@ -750,6 +752,7 @@ export function OverviewPage() {
                           fill={`url(#${gradientPrefix}-nw)`}
                           dot={false}
                           activeDot={{ r: 5 }}
+                          isAnimationActive={false}
                         />
                       </AreaChart>
                     </ResponsiveContainer>

@@ -1199,6 +1199,7 @@ export function InvestmentsPage() {
                               fill="url(#meridianPortfolioFill)"
                               dot={data.performanceSeries.length <= 2}
                               activeDot={{ r: 4, fill: 'var(--chart-1)', stroke: 'var(--bg-surface)', strokeWidth: 2 }}
+                              isAnimationActive={false}
                             />
                             <Area
                               type="stepAfter"
@@ -1210,6 +1211,7 @@ export function InvestmentsPage() {
                               fill="none"
                               dot={data.performanceSeries.length <= 2}
                               activeDot={{ r: 3.5, fill: 'var(--chart-2)' }}
+                              isAnimationActive={false}
                             />
                           </AreaChart>
                         ) : (
@@ -1250,6 +1252,7 @@ export function InvestmentsPage() {
                               strokeWidth={2.35}
                               dot={data.performanceSeries.length <= 2}
                               activeDot={{ r: 4, fill: 'var(--chart-1)' }}
+                              isAnimationActive={false}
                             />
                             {showSp500 ? (
                               <Line
@@ -1261,6 +1264,7 @@ export function InvestmentsPage() {
                                 dot={data.performanceSeries.length <= 2}
                                 connectNulls
                                 activeDot={{ r: 3.5, fill: 'var(--chart-2)' }}
+                                isAnimationActive={false}
                               />
                             ) : null}
                             {showTsx ? (
@@ -1274,6 +1278,7 @@ export function InvestmentsPage() {
                                 dot={data.performanceSeries.length <= 2}
                                 connectNulls
                                 activeDot={{ r: 3.5, fill: 'var(--chart-3)' }}
+                                isAnimationActive={false}
                               />
                             ) : null}
                           </LineChart>
@@ -1327,6 +1332,7 @@ export function InvestmentsPage() {
                             paddingAngle={2}
                             stroke="var(--bg-surface)"
                             strokeWidth={2}
+                            isAnimationActive={false}
                           >
                             {allocationSlices.map((slice, idx) => (
                               <Cell key={slice.key} fill={getChartColor(idx)} />
@@ -2063,6 +2069,7 @@ export function InvestmentsPage() {
                             fill="var(--chart-1)"
                             radius={[5, 5, 0, 0]}
                             maxBarSize={38}
+                            isAnimationActive={false}
                           />
                         </BarChart>
                       </ResponsiveContainer>
