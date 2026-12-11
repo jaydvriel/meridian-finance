@@ -1,0 +1,43 @@
+name: Deploy to Fly.io
+
+on:
+  workflow_dispatch:
+    inputs:
+      app_name:
+        description: "Fly.io app name (must be globally unique on fly.dev)"
+        required: false
+        default: "meridian-jaydvriel"
+
+jobs:
+  deploy:
+    name: Build and Deploy to Fly.io
+    runs-on: ubuntu-latest
+    concurrency: fly-deploy
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check FLY_API_TOKEN secret
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+        run: |
+          if [ -z "${FLY_API_TOKEN}" ]; then
+            echo "::error::Missing FLY_API_TOKEN secret. Create one in Fly.io Dashboard -> Tokens and add it under GitHub Repo Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Setup flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: Ensure Fly app exists & deploy single auto-sleeping machine
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          INPUT_APP_NAME: ${{ inputs.app_name }}
+        run: |
+          APP_NAME="${INPUT_APP_NAME:-meridian-jaydvriel}"
+          if ! echo "$APP_NAME" | grep -Eq '^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$'; then
+            echo "::error::Invalid Fly app name '$APP_NAME'. Use lowercase letters, numbers, and hyphens only."
+            exit 1
+          fi
+          flyctl status --app "$APP_NAME" >/dev/null 2>&1 || flyctl apps create "$APP_NAME" --org personal
+          flyctl deploy --app "$APP_NAME" --remote-only --ha=false --yes
