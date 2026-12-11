@@ -1,0 +1,407 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
+import {
+  getEffectiveFxRate,
+  refreshMarketQuotesAndBenchmarks,
+} from '../services/marketDataService.js';
+import {
+  loadWorkspaceAccountsAndSummary,
+  mapHoldingRow,
+  round2,
+} from './accounts.js';
+import { HttpError, resolveWorkspace } from './system.js';
+import {
+  computeAllocations,
+  computeDividendSummary,
+  computePerformanceSeries,
+  computeRebalancePlan,
+  toCad,
+} from '@shared/analytics/portfolio';
+import type {
+  BenchmarkPoint,
+  Currency,
+  InvestmentActivity,
+  PortfolioSnapshot,
+  TimeRange,
+  Workspace,
+} from '@shared/types/finance';
+import type { HoldingResponse, InvestmentsOverviewResponse } from '@shared/types/api';
+
+function mapActivityRow(row: Record<string, unknown>): InvestmentActivity {
+  return {
+    id: String(row.id),
+    workspace: row.workspace as Workspace,
+    accountId: String(row.account_id),
+    date: String(row.date),
+    type: row.type as InvestmentActivity['type'],
+    symbol: row.symbol ? String(row.symbol) : null,
+    description: String(row.description),
+    quantity: row.quantity === null || row.quantity === undefined ? null : Number(row.quantity),
+    price: row.price === null || row.price === undefined ? null : Number(row.price),
+    amount: Number(row.amount),
+    currency: row.currency as Currency,
+    fees: Number(row.fees),
+    externalActivityId: row.external_activity_id ? String(row.external_activity_id) : null,
+    source: row.source as InvestmentActivity['source'],
+    createdAt: String(row.created_at),
+  };
+}
+
+function mapSnapshotRow(row: Record<string, unknown>): PortfolioSnapshot {
+  return {
+    id: String(row.id),
+    workspace: row.workspace as Workspace,
+    date: String(row.date),
+    totalValueCad: Number(row.total_value_cad),
+    contributionsCad: Number(row.contributions_cad),
+    cashCad: Number(row.cash_cad),
+    fxRate: Number(row.fx_rate),
+  };
+}
+
+const rangeSchema = z.enum(['1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
+
+const createHoldingSchema = z.object({
+  accountId: z.string().min(1),
+  symbol: z.string().trim().min(1, 'Symbol is required').max(32),
+  name: z.string().trim().min(1, 'Name is required').max(200),
+  quantity: z.number().finite().min(0),
+  avgCost: z.number().finite().min(0),
+  currency: z.enum(['CAD', 'USD']),
+  assetClass: z.enum(['equity', 'fixed_income', 'cash_equiv', 'reit', 'crypto', 'other']),
+  sector: z.string().trim().min(1).max(120),
+  geography: z.enum(['Canada', 'US', 'International', 'Global']),
+  targetWeight: z.number().finite().min(0).max(100).optional().default(0),
+  annualDividendPerShare: z.number().finite().min(0).optional().default(0),
+});
+
+const updateHoldingSchema = createHoldingSchema.partial();
+
+const rebalanceSchema = z.object({
+  contributionCad: z.number().finite().min(0),
+  allowSells: z.boolean().optional().default(false),
+  accountId: z.string().min(1).nullable().optional(),
+});
+
+const updateTargetWeightsSchema = z.object({
+  weights: z
+    .array(
+      z
+        .object({
+          symbol: z.string().trim().min(1).optional(),
+          holdingId: z.string().trim().min(1).optional(),
+          targetWeight: z.number().finite().min(0).max(100),
+        })
+        .refine((item) => Boolean(item.holdingId || item.symbol), {
+          message: 'Each target weight entry requires holdingId or symbol',
+        }),
+    )
+    .min(1),
+});
+
+export function createInvestmentsRouter(db: DatabaseSync): Router {
+  const router = Router();
+
+  router.get('/', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const range: TimeRange = rangeSchema.parse(req.query.range ?? '1Y');
+    const fxRate = getEffectiveFxRate(db).rate;
+
+    const {
+      accountsSummary,
+      enrichedHoldings,
+      quotes,
+      accountsById,
+    } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
+
+    const investmentAccounts = accountsSummary.filter(
+      (a) => a.accountClass === 'investment' && !a.isHidden,
+    );
+    const visibleHoldings = enrichedHoldings.filter((h) => !accountsById[h.accountId]?.isHidden);
+
+    const totalMarketValueCad = round2(
+      visibleHoldings.reduce((sum, h) => sum + h.marketValueCad, 0),
+    );
+    const totalCashCad = round2(
+      investmentAccounts.reduce((sum, a) => sum + a.cashBalanceCad, 0),
+    );
+    const totalPortfolioCad = round2(totalMarketValueCad + totalCashCad);
+    const totalCostBasisCad = round2(
+      visibleHoldings.reduce((sum, h) => sum + h.costBasisCad, 0),
+    );
+    const unrealizedGainCad = round2(totalMarketValueCad - totalCostBasisCad);
+    const unrealizedGainPct =
+      totalCostBasisCad > 0 ? round2((unrealizedGainCad / totalCostBasisCad) * 100) : 0;
+
+    const dayChangeCad = round2(
+      visibleHoldings.reduce(
+        (sum, h) => sum + toCad((h.currentPrice - h.previousClose) * h.quantity, h.currency, fxRate),
+        0,
+      ),
+    );
+    const prevMarketValueCad = totalMarketValueCad - dayChangeCad;
+    const dayChangePct =
+      prevMarketValueCad > 0 ? round2((dayChangeCad / prevMarketValueCad) * 100) : 0;
+
+    const activities = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT * FROM investment_activities WHERE workspace = ? ORDER BY date DESC, created_at DESC, id DESC`,
+        )
+        .all(workspace) as Record<string, unknown>[],
+    ).map(mapActivityRow);
+
+    const dividendSummary = computeDividendSummary(activities, visibleHoldings, fxRate);
+    const allocations = computeAllocations(visibleHoldings, investmentAccounts, fxRate);
+
+    const snapshots = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM portfolio_snapshots WHERE workspace = ? ORDER BY date ASC`)
+        .all(workspace) as Record<string, unknown>[],
+    ).map(mapSnapshotRow);
+
+    const sp500History = normalizeRows<{ symbol: string; date: string; close: number }>(
+      db
+        .prepare(
+          `SELECT symbol, date, close FROM benchmark_history WHERE symbol = '^GSPC' ORDER BY date ASC`,
+        )
+        .all() as Record<string, unknown>[],
+    ) as BenchmarkPoint[];
+
+    const tsxHistory = normalizeRows<{ symbol: string; date: string; close: number }>(
+      db
+        .prepare(
+          `SELECT symbol, date, close FROM benchmark_history WHERE symbol = '^GSPTSE' ORDER BY date ASC`,
+        )
+        .all() as Record<string, unknown>[],
+    ) as BenchmarkPoint[];
+
+    const performanceSeries = computePerformanceSeries(
+      snapshots,
+      sp500History,
+      tsxHistory,
+      range,
+    );
+
+    const response: InvestmentsOverviewResponse = {
+      range,
+      fxRate,
+      totalMarketValueCad,
+      totalCashCad,
+      totalPortfolioCad,
+      totalCostBasisCad,
+      unrealizedGainCad,
+      unrealizedGainPct,
+      dayChangeCad,
+      dayChangePct,
+      estimatedAnnualDividendCad: dividendSummary.estimatedAnnualDividendCad,
+      portfolioYieldPct: dividendSummary.portfolioYieldPct,
+      holdings: visibleHoldings,
+      investmentAccounts,
+      activities,
+      performanceSeries,
+      allocationByAccountType: allocations.byAccountType,
+      allocationByAssetClass: allocations.byAssetClass,
+      allocationByCurrency: allocations.byCurrency,
+      allocationBySector: allocations.bySector,
+      quotes,
+    };
+
+    res.json(response);
+  });
+
+  router.post('/holdings', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = createHoldingSchema.parse(req.body);
+
+    const acc = db
+      .prepare(`SELECT id FROM accounts WHERE id = ? AND workspace = ?`)
+      .get(body.accountId, workspace);
+    if (!acc) {
+      throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Target account not found in workspace');
+    }
+
+    const id = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const symbol = body.symbol.trim().toUpperCase();
+
+    db.prepare(
+      `INSERT INTO holdings (
+         id, workspace, account_id, symbol, name, quantity, avg_cost, currency,
+         asset_class, sector, geography, target_weight, annual_dividend_per_share,
+         source, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'manual', ?, ?)`,
+    ).run(
+      id,
+      workspace,
+      body.accountId,
+      symbol,
+      body.name,
+      body.quantity,
+      body.avgCost,
+      body.currency,
+      body.assetClass,
+      body.sector,
+      body.geography,
+      body.targetWeight,
+      body.annualDividendPerShare,
+      nowIso,
+      nowIso,
+    );
+
+    const holding = mapHoldingRow(
+      normalizeRow(db.prepare(`SELECT * FROM holdings WHERE id = ?`).get(id) as Record<string, unknown>)!,
+    );
+    const response: HoldingResponse = { holding };
+    res.status(201).json(response);
+  });
+
+  router.patch('/holdings/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const body = updateHoldingSchema.parse(req.body);
+
+    const existingRow = normalizeRow<Record<string, unknown>>(
+      db.prepare(`SELECT * FROM holdings WHERE id = ? AND workspace = ?`).get(id, workspace) as
+        | Record<string, unknown>
+        | undefined,
+    );
+    if (!existingRow) {
+      throw new HttpError(404, 'HOLDING_NOT_FOUND', 'Holding not found');
+    }
+    const existing = mapHoldingRow(existingRow);
+
+    if (body.accountId && body.accountId !== existing.accountId) {
+      const acc = db
+        .prepare(`SELECT id FROM accounts WHERE id = ? AND workspace = ?`)
+        .get(body.accountId, workspace);
+      if (!acc) {
+        throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Target account not found in workspace');
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `UPDATE holdings
+       SET account_id = ?,
+           symbol = ?,
+           name = ?,
+           quantity = ?,
+           avg_cost = ?,
+           currency = ?,
+           asset_class = ?,
+           sector = ?,
+           geography = ?,
+           target_weight = ?,
+           annual_dividend_per_share = ?,
+           updated_at = ?
+       WHERE id = ? AND workspace = ?`,
+    ).run(
+      body.accountId ?? existing.accountId,
+      body.symbol ? body.symbol.trim().toUpperCase() : existing.symbol,
+      body.name ?? existing.name,
+      body.quantity ?? existing.quantity,
+      body.avgCost ?? existing.avgCost,
+      body.currency ?? existing.currency,
+      body.assetClass ?? existing.assetClass,
+      body.sector ?? existing.sector,
+      body.geography ?? existing.geography,
+      body.targetWeight ?? existing.targetWeight,
+      body.annualDividendPerShare ?? existing.annualDividendPerShare,
+      nowIso,
+      id,
+      workspace,
+    );
+
+    const holding = mapHoldingRow(
+      normalizeRow(db.prepare(`SELECT * FROM holdings WHERE id = ?`).get(id) as Record<string, unknown>)!,
+    );
+    const response: HoldingResponse = { holding };
+    res.json(response);
+  });
+
+  router.delete('/holdings/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+
+    const result = db
+      .prepare(`DELETE FROM holdings WHERE id = ? AND workspace = ?`)
+      .run(id, workspace);
+    if (result.changes === 0) {
+      throw new HttpError(404, 'HOLDING_NOT_FOUND', 'Holding not found');
+    }
+
+    res.json({ ok: true, id });
+  });
+
+  router.post('/refresh-quotes', async (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const result = await refreshMarketQuotesAndBenchmarks(db, workspace);
+    res.json(result);
+  });
+
+  router.post('/rebalance/calculate', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = rebalanceSchema.parse(req.body);
+    const fxRate = getEffectiveFxRate(db).rate;
+
+    const { enrichedHoldings, quotesBySymbol, accountsById } = loadWorkspaceAccountsAndSummary(
+      db,
+      workspace,
+      fxRate,
+    );
+
+    const filteredHoldings = enrichedHoldings.filter((h) => {
+      if (accountsById[h.accountId]?.isHidden) {
+        return false;
+      }
+      if (body.accountId && h.accountId !== body.accountId) {
+        return false;
+      }
+      return true;
+    });
+
+    const plan = computeRebalancePlan(
+      filteredHoldings,
+      quotesBySymbol,
+      body.contributionCad,
+      body.allowSells,
+      fxRate,
+    );
+    res.json(plan);
+  });
+
+  router.put('/target-weights', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = updateTargetWeightsSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+
+    const updated = runInTransaction(db, () => {
+      const byIdStmt = db.prepare(
+        `UPDATE holdings SET target_weight = ?, updated_at = ? WHERE id = ? AND workspace = ?`,
+      );
+      const bySymbolStmt = db.prepare(
+        `UPDATE holdings SET target_weight = ?, updated_at = ? WHERE UPPER(symbol) = UPPER(?) AND workspace = ?`,
+      );
+
+      let count = 0;
+      for (const entry of body.weights) {
+        if (entry.holdingId) {
+          const result = byIdStmt.run(entry.targetWeight, nowIso, entry.holdingId, workspace);
+          count += Number(result.changes);
+        } else if (entry.symbol) {
+          const result = bySymbolStmt.run(entry.targetWeight, nowIso, entry.symbol, workspace);
+          count += Number(result.changes);
+        }
+      }
+      return count;
+    });
+
+    res.json({ ok: true, updated });
+  });
+
+  return router;
+}

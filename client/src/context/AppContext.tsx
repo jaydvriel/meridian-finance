@@ -1,0 +1,331 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
+import type { SystemStatusResponse } from '@shared/types/api';
+import type { ThemeMode, Workspace } from '@shared/types/finance';
+import { ApiError, api, onPinLocked } from '../api/client';
+
+export type ToastTone = 'success' | 'error' | 'warning' | 'info';
+
+export interface ToastItem {
+  id: string;
+  title?: string;
+  message: string;
+  tone: ToastTone;
+}
+
+export type NotifyInput =
+  | string
+  | {
+      title?: string;
+      message: string;
+      tone?: ToastTone;
+      durationMs?: number;
+    };
+
+export interface AppContextValue {
+  systemStatus: SystemStatusResponse | null;
+  workspace: Workspace;
+  theme: ThemeMode;
+  privacyBlur: boolean;
+  fxRate: number;
+  pinEnabled: boolean;
+  pinLocked: boolean;
+  loading: boolean;
+  refreshKey: number;
+  toasts: ToastItem[];
+  switchWorkspace: (workspace: Workspace) => Promise<void>;
+  toggleTheme: () => Promise<void>;
+  togglePrivacyBlur: () => Promise<void>;
+  refreshAll: () => Promise<void>;
+  unlockPin: (pin: string) => Promise<boolean>;
+  notify: (input: NotifyInput, tone?: ToastTone) => string;
+  dismissToast: (id: string) => void;
+}
+
+const AppContext = createContext<AppContextValue | null>(null);
+
+const THEME_STORAGE_KEY = 'meridian-theme';
+const BLUR_STORAGE_KEY = 'meridian-privacy-blur';
+
+function readInitialTheme(): ThemeMode {
+  try {
+    const stored = localStorage.getItem(THEME_STORAGE_KEY);
+    if (stored === 'dark' || stored === 'light') return stored;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'light';
+}
+
+function readInitialPrivacyBlur(): boolean {
+  try {
+    return localStorage.getItem(BLUR_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [systemStatus, setSystemStatus] = useState<SystemStatusResponse | null>(null);
+  const [workspace, setWorkspace] = useState<Workspace>('demo');
+  const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [privacyBlur, setPrivacyBlur] = useState<boolean>(readInitialPrivacyBlur);
+  const [fxRate, setFxRate] = useState<number>(1.385);
+  const [pinEnabled, setPinEnabled] = useState<boolean>(false);
+  const [pinLocked, setPinLocked] = useState<boolean>(false);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [refreshKey, setRefreshKey] = useState<number>(0);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const toastTimersRef = useRef<Map<string, number>>(new Map());
+
+  const dismissToast = useCallback((id: string) => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const notify = useCallback(
+    (input: NotifyInput, fallbackTone: ToastTone = 'info'): string => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const item: ToastItem =
+        typeof input === 'string'
+          ? { id, message: input, tone: fallbackTone }
+          : {
+              id,
+              title: input.title,
+              message: input.message,
+              tone: input.tone ?? fallbackTone,
+            };
+      const durationMs =
+        typeof input === 'object' && input.durationMs !== undefined ? input.durationMs : 4200;
+
+      setToasts((prev) => [...prev.slice(-4), item]);
+
+      if (durationMs > 0) {
+        const timer = window.setTimeout(() => {
+          toastTimersRef.current.delete(id);
+          setToasts((prev) => prev.filter((t) => t.id !== id));
+        }, durationMs);
+        toastTimersRef.current.set(id, timer);
+      }
+
+      return id;
+    },
+    [],
+  );
+
+  const applyStatus = useCallback((status: SystemStatusResponse) => {
+    setSystemStatus(status);
+    setWorkspace(status.activeWorkspace);
+    setTheme(status.theme);
+    setPrivacyBlur(status.privacyBlur);
+    setFxRate(status.fxRate || 1.385);
+    setPinEnabled(status.pinEnabled);
+    setPinLocked(status.pinLocked);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, status.theme);
+      localStorage.setItem(BLUR_STORAGE_KEY, String(status.privacyBlur));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  // Sync theme attribute to <html>
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  // Sync privacy blur class to <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('privacy-blur-active', privacyBlur);
+    try {
+      localStorage.setItem(BLUR_STORAGE_KEY, String(privacyBlur));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [privacyBlur]);
+
+  // Subscribe to global 401 PIN_LOCKED API events
+  useEffect(() => {
+    return onPinLocked(() => {
+      setPinEnabled(true);
+      setPinLocked(true);
+    });
+  }, []);
+
+  // Cleanup toast timers on unmount
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const status = await api.system.status();
+      applyStatus(status);
+      setRefreshKey((k) => k + 1);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'PIN_LOCKED') {
+        setPinLocked(true);
+      } else {
+        setRefreshKey((k) => k + 1);
+      }
+    }
+  }, [applyStatus]);
+
+  // Initial status fetch
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const status = await api.system.status();
+        if (active) applyStatus(status);
+      } catch (err) {
+        if (active && err instanceof ApiError && err.code === 'PIN_LOCKED') {
+          setPinLocked(true);
+          setPinEnabled(true);
+        }
+      } finally {
+        if (active) setLoading(false);
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, [applyStatus]);
+
+  const switchWorkspace = useCallback(
+    async (nextWorkspace: Workspace) => {
+      if (nextWorkspace === workspace) return;
+      try {
+        const status = await api.system.switchWorkspace({ workspace: nextWorkspace });
+        applyStatus(status);
+        setRefreshKey((k) => k + 1);
+        notify(
+          nextWorkspace === 'demo'
+            ? 'Switched to Demo Mode (sample NBC & NBDB data)'
+            : 'Switched to My Real Data',
+          'info',
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Unable to switch workspace';
+        notify(message, 'error');
+      }
+    },
+    [applyStatus, notify, workspace],
+  );
+
+  const toggleTheme = useCallback(async () => {
+    const nextTheme: ThemeMode = theme === 'light' ? 'dark' : 'light';
+    setTheme(nextTheme);
+    if (pinLocked) return;
+    try {
+      const status = await api.system.patchPreferences({ theme: nextTheme });
+      applyStatus(status);
+    } catch {
+      // Keep optimistic theme locally even if offline/locked
+    }
+  }, [applyStatus, pinLocked, theme]);
+
+  const togglePrivacyBlur = useCallback(async () => {
+    const nextBlur = !privacyBlur;
+    setPrivacyBlur(nextBlur);
+    if (pinLocked) return;
+    try {
+      const status = await api.system.patchPreferences({ privacyBlur: nextBlur });
+      applyStatus(status);
+    } catch {
+      // Keep optimistic blur locally
+    }
+  }, [applyStatus, pinLocked, privacyBlur]);
+
+  const unlockPin = useCallback(
+    async (pin: string): Promise<boolean> => {
+      try {
+        const res = await api.system.unlockPin({ pin });
+        applyStatus(res.status);
+        setPinLocked(false);
+        setRefreshKey((k) => k + 1);
+        return true;
+      } catch (err) {
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 400)) {
+          return false;
+        }
+        throw err;
+      }
+    },
+    [applyStatus],
+  );
+
+  const value = useMemo<AppContextValue>(
+    () => ({
+      systemStatus,
+      workspace,
+      theme,
+      privacyBlur,
+      fxRate,
+      pinEnabled,
+      pinLocked,
+      loading,
+      refreshKey,
+      toasts,
+      switchWorkspace,
+      toggleTheme,
+      togglePrivacyBlur,
+      refreshAll,
+      unlockPin,
+      notify,
+      dismissToast,
+    }),
+    [
+      systemStatus,
+      workspace,
+      theme,
+      privacyBlur,
+      fxRate,
+      pinEnabled,
+      pinLocked,
+      loading,
+      refreshKey,
+      toasts,
+      switchWorkspace,
+      toggleTheme,
+      togglePrivacyBlur,
+      refreshAll,
+      unlockPin,
+      notify,
+      dismissToast,
+    ],
+  );
+
+  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+}
+
+export function useApp(): AppContextValue {
+  const ctx = useContext(AppContext);
+  if (!ctx) {
+    throw new Error('useApp must be used inside <AppProvider>');
+  }
+  return ctx;
+}

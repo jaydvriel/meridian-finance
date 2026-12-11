@@ -1,0 +1,510 @@
+import crypto from 'node:crypto';
+import express from 'express';
+import request from 'supertest';
+import type { DatabaseSync } from 'node:sqlite';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openDatabase } from '../server/src/db/connection.js';
+import { ensureSeeded } from '../server/src/db/seedDemo.js';
+import { createConnectionsRouter } from '../server/src/routes/connections.js';
+import {
+  getEffectiveFxRate,
+  refreshMarketQuotesAndBenchmarks,
+} from '../server/src/services/marketDataService.js';
+import {
+  createLinkToken,
+  exchangePublicToken,
+  getCredentialsStatus,
+  saveApiCredentials,
+  syncPlaidConnection,
+} from '../server/src/services/plaidService.js';
+import {
+  createSnapTradePortalUrl,
+  signSnapTradeRequest,
+  syncSnapTradeAccount,
+} from '../server/src/services/snaptradeService.js';
+
+describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () => {
+  let db: DatabaseSync;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    db = openDatabase(':memory:');
+    ensureSeeded(db);
+    db.prepare(`UPDATE app_settings SET value = 'live' WHERE key = 'active_workspace'`).run();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+    db.close();
+  });
+
+  it('stores encrypted API credentials in app_settings and never exposes raw secrets', () => {
+    const status = saveApiCredentials(db, {
+      plaidClientId: 'plaid_client_12345678',
+      plaidSecret: 'super_secret_plaid_key',
+      plaidEnv: 'sandbox',
+      snaptradeClientId: 'SNAP-CLIENT-9999',
+      snaptradeConsumerKey: 'super_secret_consumer_key',
+    });
+
+    expect(status.plaidConfigured).toBe(true);
+    expect(status.plaidEnv).toBe('sandbox');
+    expect(status.plaidClientIdMasked).toBe('pla••••5678');
+    expect(status.snaptradeConfigured).toBe(true);
+    expect(status.snaptradeClientIdMasked).toBe('SNA••••9999');
+    expect(JSON.stringify(status)).not.toContain('super_secret_plaid_key');
+    expect(JSON.stringify(status)).not.toContain('super_secret_consumer_key');
+
+    const rawRow = db
+      .prepare(`SELECT value FROM app_settings WHERE key = 'api_credentials_encrypted'`)
+      .get() as { value: string };
+    expect(rawRow.value.startsWith('v1:')).toBe(true);
+    expect(rawRow.value).not.toContain('super_secret_plaid_key');
+    expect(rawRow.value).not.toContain('super_secret_consumer_key');
+
+    const statusAgain = getCredentialsStatus(db);
+    expect(statusAgain.plaidConfigured).toBe(true);
+    expect(statusAgain.snaptradeConfigured).toBe(true);
+  });
+
+  it('handles Plaid connect/update link tokens (NO products in update mode), duplicate institution guard, cursor sync, and ITEM_LOGIN_REQUIRED', async () => {
+    saveApiCredentials(db, {
+      plaidClientId: 'client-abc',
+      plaidSecret: 'secret-xyz',
+      plaidEnv: 'sandbox',
+    });
+
+    const recordedCalls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let syncStep = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      recordedCalls.push({ url, body });
+
+      if (url.endsWith('/link/token/create')) {
+        return new Response(
+          JSON.stringify({
+            link_token: body.access_token ? 'link-sandbox-update-1' : 'link-sandbox-connect-1',
+            expiration: '2026-12-12T00:00:00Z',
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/item/public_token/exchange')) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'access-sandbox-nbc-token',
+            item_id: 'item-nbc-001',
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/accounts/get')) {
+        if (syncStep === 1) {
+          return new Response(
+            JSON.stringify({
+              error_type: 'ITEM_ERROR',
+              error_code: 'ITEM_LOGIN_REQUIRED',
+              error_message: 'National Bank 2FA verification required',
+            }),
+            { status: 400 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            accounts: [
+              {
+                account_id: 'plaid-acc-chq',
+                name: 'NBC Chequing',
+                mask: '4821',
+                type: 'depository',
+                subtype: 'checking',
+                balances: { current: 4200.5, iso_currency_code: 'CAD' },
+              },
+              {
+                account_id: 'plaid-acc-mc',
+                name: 'NBC World Elite Mastercard',
+                mask: '9044',
+                type: 'credit',
+                subtype: 'credit card',
+                balances: { current: 850.25, limit: 12000, iso_currency_code: 'CAD' },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/transactions/sync')) {
+        if (!body.cursor) {
+          return new Response(
+            JSON.stringify({
+              added: [
+                {
+                  transaction_id: 'ptx-1',
+                  account_id: 'plaid-acc-chq',
+                  amount: 112.4,
+                  iso_currency_code: 'CAD',
+                  date: '2026-12-10',
+                  name: 'IGA EXTRA MARCHE RACHEL',
+                  merchant_name: 'IGA',
+                  pending: false,
+                },
+              ],
+              modified: [],
+              removed: [],
+              next_cursor: 'cursor-page-2',
+              has_more: true,
+            }),
+            { status: 200 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            added: [
+              {
+                transaction_id: 'ptx-2',
+                account_id: 'plaid-acc-chq',
+                amount: -2258.16,
+                iso_currency_code: 'CAD',
+                date: '2026-12-04',
+                name: 'PAIE EMPLOYEUR TECH MONTREAL',
+                pending: false,
+              },
+            ],
+            modified: [],
+            removed: [],
+            next_cursor: 'cursor-final-2',
+            has_more: false,
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response(JSON.stringify({ error_message: 'Unexpected route' }), { status: 404 });
+    }) as typeof fetch;
+
+    // 1. Connect-mode Link Token includes `products`
+    const connectToken = await createLinkToken(db, { workspace: 'live', mode: 'connect' });
+    expect(connectToken.linkToken).toBe('link-sandbox-connect-1');
+    expect(connectToken.mode).toBe('connect');
+    expect(recordedCalls[0].body.products).toEqual(['transactions']);
+    expect(recordedCalls[0].body.access_token).toBeUndefined();
+
+    // 2. Exchange Public Token + Paginated Sync
+    const synced = await exchangePublicToken(db, {
+      workspace: 'live',
+      publicToken: 'public-sandbox-abc',
+      institutionId: 'ins_nbc_ca',
+      institutionName: 'National Bank of Canada',
+    });
+    expect(synced.connection.status).toBe('connected');
+    expect(synced.accountsSynced).toBe(2);
+    expect(synced.transactionsSynced).toBe(2);
+
+    // Check account signs (credit card stored negative, chequing positive)
+    const mcAcc = db
+      .prepare(`SELECT balance, account_class FROM accounts WHERE workspace = 'live' AND external_account_id = 'plaid-acc-mc'`)
+      .get() as { balance: number; account_class: string };
+    expect(mcAcc.account_class).toBe('credit');
+    expect(mcAcc.balance).toBe(-850.25);
+
+    // Check transaction signs & rule categorization
+    const txs = db
+      .prepare(`SELECT external_tx_id, amount, category, bucket FROM transactions WHERE workspace = 'live' ORDER BY date DESC`)
+      .all() as Array<{ external_tx_id: string; amount: number; category: string; bucket: string }>;
+    expect(txs).toHaveLength(2);
+    expect(txs[0]).toMatchObject({ external_tx_id: 'ptx-1', amount: -112.4, category: 'Groceries', bucket: 'needs' });
+    expect(txs[1]).toMatchObject({ external_tx_id: 'ptx-2', amount: 2258.16, category: 'Payroll', bucket: 'income' });
+
+    // 3. Duplicate institution_id blocked BEFORE calling Plaid exchange
+    await expect(
+      exchangePublicToken(db, {
+        workspace: 'live',
+        publicToken: 'public-sandbox-dup',
+        institutionId: 'ins_nbc_ca',
+        institutionName: 'National Bank of Canada',
+      }),
+    ).rejects.toThrow(/already exists/i);
+
+    // 4. ITEM_LOGIN_REQUIRED sets connection status = 'needs_reauth'
+    syncStep = 1;
+    const reauthSync = await syncPlaidConnection(db, synced.connection.id);
+    expect(reauthSync.connection.status).toBe('needs_reauth');
+
+    // 5. Update-mode Link Token sends decrypted `access_token` WITHOUT `products`
+    const callsBeforeUpdate = recordedCalls.length;
+    const updateToken = await createLinkToken(db, {
+      workspace: 'live',
+      mode: 'update',
+      connectionId: synced.connection.id,
+    });
+    expect(updateToken.linkToken).toBe('link-sandbox-update-1');
+    expect(updateToken.mode).toBe('update');
+    const updatePayload = recordedCalls[callsBeforeUpdate].body;
+    expect(updatePayload.access_token).toBe('access-sandbox-nbc-token');
+    expect('products' in updatePayload).toBe(false);
+  });
+
+  it('computes SnapTrade HMAC-SHA256 signature accurately and syncs accounts, holdings (preserving target_weight), and activities', async () => {
+    const consumerKey = 'my-secret-consumer-key';
+    const sig = signSnapTradeRequest(
+      consumerKey,
+      '/api/v1/snapTrade/login',
+      'clientId=SNAP123&timestamp=1700000000',
+      { broker: 'NATIONAL-BANK-DIRECT-BROKERAGE', connectionType: 'read' },
+    );
+
+    const expectedCanonical = JSON.stringify({
+      content: { broker: 'NATIONAL-BANK-DIRECT-BROKERAGE', connectionType: 'read' },
+      path: '/api/v1/snapTrade/login',
+      query: 'clientId=SNAP123&timestamp=1700000000',
+    });
+    const expectedSig = crypto
+      .createHmac('sha256', encodeURI(consumerKey))
+      .update(expectedCanonical, 'utf8')
+      .digest('base64');
+    expect(sig).toBe(expectedSig);
+
+    saveApiCredentials(db, {
+      snaptradeClientId: 'SNAP123',
+      snaptradeConsumerKey: consumerKey,
+    });
+
+    // Seed an existing live NBDB account & holding with custom target_weight = 45 to verify preservation!
+    const now = '2026-12-11T17:00:00.000Z';
+    db.prepare(`
+      INSERT INTO accounts
+        (id, workspace, connection_id, external_account_id, institution, name, mask, account_class, subtype, currency, balance, is_hidden, source, created_at, updated_at)
+      VALUES ('live-nbdb-tfsa', 'live', NULL, 'snap-acc-tfsa', 'National Bank Direct Brokerage', 'NBDB TFSA', '6101', 'investment', 'tfsa', 'CAD', 100, 0, 'snaptrade', ?, ?)
+    `).run(now, now);
+    db.prepare(`
+      INSERT INTO holdings
+        (id, workspace, account_id, symbol, name, quantity, avg_cost, currency, asset_class, sector, geography, target_weight, annual_dividend_per_share, source, created_at, updated_at)
+      VALUES ('live-hold-xeqt', 'live', 'live-nbdb-tfsa', 'XEQT.TO', 'iShares Core Equity ETF', 100, 30.0, 'CAD', 'equity', 'Broad Market ETF', 'Global', 45, 0.68, 'snaptrade', ?, ?)
+    `).run(now, now);
+
+    const seenHeaders: Array<{ url: string; signature: string | null; body: unknown }> = [];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      seenHeaders.push({ url, signature: headers.get('Signature'), body });
+
+      if (url.includes('/api/v1/snapTrade/registerUser')) {
+        return new Response(
+          JSON.stringify({ userId: body.userId, userSecret: 'user-sec-abc' }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v1/snapTrade/login')) {
+        return new Response(
+          JSON.stringify({ redirectURI: 'https://app.snaptrade.com/connect/portal?token=xyz' }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v1/accounts/snap-acc-tfsa/balances')) {
+        return new Response(
+          JSON.stringify([{ currency: { code: 'CAD' }, cash: 1420.75 }]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v1/accounts/snap-acc-tfsa/positions')) {
+        return new Response(
+          JSON.stringify([
+            {
+              symbol: { symbol: { symbol: 'XEQT.TO', description: 'iShares Core Equity ETF Portfolio' }, currency: { code: 'CAD' } },
+              units: 125,
+              average_purchase_price: 31.4,
+              price: 34.8,
+            },
+            {
+              symbol: { symbol: 'MSFT', description: 'Microsoft Corp', currency: { code: 'USD' } },
+              units: 10,
+              average_purchase_price: 390.0,
+              price: 438.5,
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v1/accounts')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'snap-acc-tfsa',
+              institution_name: 'National Bank Direct Brokerage',
+              name: 'NBDB TFSA',
+              number: '886101',
+              meta: { type: 'TFSA' },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/api/v1/activities')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'snap-act-1',
+              account: { id: 'snap-acc-tfsa' },
+              type: 'DIVIDEND',
+              trade_date: '2026-12-09',
+              symbol: { symbol: 'XEQT.TO' },
+              description: 'XEQT.TO Quarterly Distribution',
+              amount: 42.5,
+              currency: { code: 'CAD' },
+            },
+          ]),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const portal = await createSnapTradePortalUrl(db, 'live', {});
+    expect(portal.redirectUri).toContain('https://app.snaptrade.com/connect/portal');
+    expect(seenHeaders[0].signature).toBeTruthy();
+    expect(seenHeaders[1].body).toMatchObject({
+      broker: 'NATIONAL-BANK-DIRECT-BROKERAGE',
+      connectionType: 'read',
+    });
+
+    const synced = await syncSnapTradeAccount(db, 'live');
+    expect(synced.connection.provider).toBe('snaptrade');
+    expect(synced.accountsSynced).toBe(1);
+    expect(synced.holdingsSynced).toBe(2);
+    expect(synced.activitiesSynced).toBe(1);
+
+    const tfsaAcc = db
+      .prepare(`SELECT balance FROM accounts WHERE id = 'live-nbdb-tfsa'`)
+      .get() as { balance: number };
+    expect(tfsaAcc.balance).toBe(1420.75);
+
+    const xeqt = db
+      .prepare(`SELECT quantity, avg_cost, target_weight FROM holdings WHERE id = 'live-hold-xeqt'`)
+      .get() as { quantity: number; avg_cost: number; target_weight: number };
+    expect(xeqt.quantity).toBe(125);
+    expect(xeqt.avg_cost).toBe(31.4);
+    expect(xeqt.target_weight).toBe(45);
+  });
+
+  it('refreshes BoC Valet FXUSDCAD & Yahoo benchmarks and falls back gracefully offline', async () => {
+    // 1. Respect fx_override & fallback
+    expect(getEffectiveFxRate(db).rate).toBe(1.385);
+    db.prepare(`UPDATE app_settings SET value = '1.42' WHERE key = 'fx_override'`).run();
+    expect(getEffectiveFxRate(db)).toEqual({ rate: 1.42, source: 'manual', override: 1.42 });
+    db.prepare(`UPDATE app_settings SET value = 'null' WHERE key = 'fx_override'`).run();
+
+    // 2. Online mocked fetch updates FXUSDCAD and ^GSPC
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('bankofcanada.ca')) {
+        return new Response(
+          JSON.stringify({
+            observations: [{ d: '2026-12-11', FXUSDCAD: { v: '1.3912' } }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('query1.finance.yahoo.com')) {
+        return new Response(
+          JSON.stringify({
+            chart: {
+              result: [
+                {
+                  meta: {
+                    symbol: '^GSPC',
+                    currency: 'USD',
+                    regularMarketPrice: 6180.5,
+                    chartPreviousClose: 6145.2,
+                  },
+                  timestamp: [1797033600],
+                  indicators: { quote: [{ close: [6180.5] }] },
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const refreshed = await refreshMarketQuotesAndBenchmarks(db, 'demo');
+    expect(refreshed.fxRate).toBe(1.3912);
+    expect(refreshed.updatedQuotes.length).toBeGreaterThan(0);
+
+    // 3. Offline failure falls back cleanly to SQLite cached quotes without throwing
+    globalThis.fetch = vi.fn(async () => {
+      throw new Error('ENOTFOUND offline');
+    }) as typeof fetch;
+
+    const offline = await refreshMarketQuotesAndBenchmarks(db, 'demo');
+    expect(offline.fxRate).toBe(1.3912);
+    expect(offline.updatedQuotes.length).toBeGreaterThan(0);
+  });
+
+  it('serves all /api/connections REST endpoints and preserves accounts when deleting a connection', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/connections', createConnectionsRouter(db));
+
+    // Save credentials
+    const credRes = await request(app)
+      .post('/api/connections/credentials')
+      .send({ plaidClientId: 'cid-test-1234', plaidSecret: 'sec-test-9999', plaidEnv: 'sandbox' });
+    expect(credRes.status).toBe(200);
+    expect(credRes.body.plaidConfigured).toBe(true);
+    expect(credRes.body.plaidSecret).toBeUndefined();
+
+    // List connections in demo workspace (seeded has 2 connections)
+    const demoList = await request(app).get('/api/connections?workspace=demo');
+    expect(demoList.status).toBe(200);
+    expect(demoList.body.connections).toHaveLength(2);
+    expect(JSON.stringify(demoList.body)).not.toContain('encrypted_credentials');
+
+    // Delete connection preserves accounts safely as manual with connection_id = NULL
+    const delRes = await request(app).delete('/api/connections/demo-conn-nbc-plaid?workspace=demo');
+    expect(delRes.status).toBe(200);
+    expect(delRes.body.ok).toBe(true);
+
+    const preservedAcc = db
+      .prepare(`SELECT connection_id, source FROM accounts WHERE id = 'demo-acc-nbc-chequing'`)
+      .get() as { connection_id: string | null; source: string };
+    expect(preservedAcc.connection_id).toBeNull();
+    expect(preservedAcc.source).toBe('seed');
+
+    // Import preview & confirm over HTTP in live workspace
+    const createAccNow = '2026-12-11T17:00:00.000Z';
+    db.prepare(`
+      INSERT INTO accounts
+        (id, workspace, connection_id, external_account_id, institution, name, mask, account_class, subtype, currency, balance, is_hidden, source, created_at, updated_at)
+      VALUES ('live-http-chq', 'live', NULL, NULL, 'NBC', 'NBC Chequing', '1000', 'banking', 'chequing', 'CAD', 1000, 0, 'manual', ?, ?)
+    `).run(createAccNow, createAccNow);
+
+    const previewRes = await request(app)
+      .post('/api/connections/import/preview')
+      .send({
+        accountId: 'live-http-chq',
+        content: 'Date;Description;Retrait;Dépôt\n05/12/2026;IGA EXTRA;"45,20";\n',
+      });
+    expect(previewRes.status).toBe(200);
+    expect(previewRes.body.totalRows).toBe(1);
+
+    const confirmRes = await request(app)
+      .post('/api/connections/import/confirm')
+      .send({
+        accountId: 'live-http-chq',
+        sourceType: previewRes.body.sourceType,
+        rows: previewRes.body.rows,
+      });
+    expect(confirmRes.status).toBe(200);
+    expect(confirmRes.body.importedTransactions).toBe(1);
+  });
+});

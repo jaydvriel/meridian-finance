@@ -1,0 +1,1572 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Router, type Request, type Response } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
+import {
+  getDatabasePath,
+  isInMemoryDatabase,
+  normalizeRow,
+  normalizeRows,
+  runInTransaction,
+} from '../db/connection.js';
+import { resetDemoWorkspace } from '../db/seedDemo.js';
+import {
+  SESSION_COOKIE_NAME,
+  getStoredPinHash,
+  isRequestPinUnlocked,
+} from '../middleware/pinAuth.js';
+import { createSessionToken, hashPin, verifyPin } from '../security/vault.js';
+import { getEffectiveFxRate } from '../services/marketDataService.js';
+import type {
+  Account,
+  BackupPayload,
+  BudgetCategory,
+  CategorizationRule,
+  Holding,
+  InvestmentActivity,
+  PlanningScenario,
+  PortfolioSnapshot,
+  RecurringItem,
+  RegisteredRoom,
+  SalaryDeduction,
+  SalaryProfile,
+  SavingsGoal,
+  ThemeMode,
+  Transaction,
+  Workspace,
+} from '@shared/types/finance';
+import type {
+  BackupImportResponse,
+  DemoResetResponse,
+  PinActionResponse,
+  SystemStatusResponse,
+} from '@shared/types/api';
+
+export class HttpError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+
+  constructor(statusCode: number, code: string, message: string) {
+    super(message);
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export function readSetting(db: DatabaseSync, key: string): string | null {
+  const row = normalizeRow<{ value: string }>(
+    db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
+      | Record<string, unknown>
+      | undefined,
+  );
+  return row ? row.value : null;
+}
+
+export function upsertSetting(db: DatabaseSync, key: string, value: string): void {
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(key, value, nowIso);
+}
+
+export function resolveWorkspace(db: DatabaseSync, req: Request): Workspace {
+  const queryWs = req.query.workspace;
+  if (typeof queryWs === 'string' && queryWs.trim() !== '') {
+    if (queryWs === 'demo' || queryWs === 'live') {
+      return queryWs;
+    }
+    throw new HttpError(400, 'INVALID_WORKSPACE', "workspace query parameter must be 'demo' or 'live'");
+  }
+  const active = readSetting(db, 'active_workspace');
+  return active === 'live' ? 'live' : 'demo';
+}
+
+export function buildSystemStatus(
+  db: DatabaseSync,
+  req: Request,
+  overridePinUnlocked?: boolean,
+): SystemStatusResponse {
+  const activeWorkspace: Workspace = readSetting(db, 'active_workspace') === 'live' ? 'live' : 'demo';
+  const theme: ThemeMode = readSetting(db, 'theme') === 'dark' ? 'dark' : 'light';
+  const privacyBlur = readSetting(db, 'privacy_blur') === '1';
+  const pinEnabled = getStoredPinHash(db) !== null;
+  const pinUnlocked =
+    overridePinUnlocked !== undefined ? overridePinUnlocked : isRequestPinUnlocked(req, db);
+  const pinLocked = pinEnabled && !pinUnlocked;
+  const fx = getEffectiveFxRate(db);
+
+  return {
+    activeWorkspace,
+    theme,
+    privacyBlur,
+    pinEnabled,
+    pinLocked,
+    fxRate: fx.rate,
+    fxSource: fx.source,
+    fxOverride: fx.override,
+  };
+}
+
+function setSessionCookie(res: Response, token: string): void {
+  res.cookie(SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    maxAge: 12 * 60 * 60 * 1000,
+  });
+}
+
+function clearSessionCookie(res: Response): void {
+  res.clearCookie(SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+  });
+}
+
+function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPayload {
+  const theme: ThemeMode = readSetting(db, 'theme') === 'dark' ? 'dark' : 'light';
+  const privacyBlur = readSetting(db, 'privacy_blur') === '1';
+  const fxOverrideRaw = readSetting(db, 'fx_override');
+  const fxOverrideNum =
+    fxOverrideRaw && fxOverrideRaw !== 'null' ? Number(fxOverrideRaw) : null;
+  const fxOverride =
+    fxOverrideNum !== null && Number.isFinite(fxOverrideNum) && fxOverrideNum > 0
+      ? fxOverrideNum
+      : null;
+
+  const accounts = normalizeRows<Record<string, unknown>>(
+    db.prepare(`SELECT * FROM accounts WHERE workspace = ? ORDER BY created_at ASC, id ASC`).all(workspace) as Record<
+      string,
+      unknown
+    >[],
+  ).map(
+    (r): Account => ({
+      id: String(r.id),
+      workspace,
+      connectionId: r.connection_id ? String(r.connection_id) : null,
+      externalAccountId: r.external_account_id ? String(r.external_account_id) : null,
+      institution: String(r.institution),
+      name: String(r.name),
+      mask: r.mask ? String(r.mask) : null,
+      accountClass: r.account_class as Account['accountClass'],
+      subtype: r.subtype as Account['subtype'],
+      currency: r.currency as Account['currency'],
+      balance: Number(r.balance),
+      creditLimit: r.credit_limit === null || r.credit_limit === undefined ? null : Number(r.credit_limit),
+      apr: r.apr === null || r.apr === undefined ? null : Number(r.apr),
+      minimumPayment:
+        r.minimum_payment === null || r.minimum_payment === undefined ? null : Number(r.minimum_payment),
+      isHidden: Boolean(r.is_hidden),
+      source: r.source as Account['source'],
+      lastSyncedAt: r.last_synced_at ? String(r.last_synced_at) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const transactions = normalizeRows<Record<string, unknown>>(
+    db.prepare(`SELECT * FROM transactions WHERE workspace = ? ORDER BY date DESC, id ASC`).all(workspace) as Record<
+      string,
+      unknown
+    >[],
+  ).map(
+    (r): Transaction => ({
+      id: String(r.id),
+      workspace,
+      accountId: String(r.account_id),
+      externalTxId: r.external_tx_id ? String(r.external_tx_id) : null,
+      date: String(r.date),
+      description: String(r.description),
+      merchant: String(r.merchant),
+      amount: Number(r.amount),
+      currency: r.currency as Transaction['currency'],
+      amountCad: Number(r.amount_cad),
+      category: String(r.category),
+      bucket: r.bucket as Transaction['bucket'],
+      isTransfer: Boolean(r.is_transfer),
+      transferPairId: r.transfer_pair_id ? String(r.transfer_pair_id) : null,
+      isRecurring: Boolean(r.is_recurring),
+      pending: Boolean(r.pending),
+      notes: r.notes ? String(r.notes) : null,
+      source: r.source as Transaction['source'],
+      importBatchId: r.import_batch_id ? String(r.import_batch_id) : null,
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const holdings = normalizeRows<Record<string, unknown>>(
+    db.prepare(`SELECT * FROM holdings WHERE workspace = ? ORDER BY created_at ASC, id ASC`).all(workspace) as Record<
+      string,
+      unknown
+    >[],
+  ).map(
+    (r): Holding => ({
+      id: String(r.id),
+      workspace,
+      accountId: String(r.account_id),
+      symbol: String(r.symbol),
+      name: String(r.name),
+      quantity: Number(r.quantity),
+      avgCost: Number(r.avg_cost),
+      currency: r.currency as Holding['currency'],
+      assetClass: r.asset_class as Holding['assetClass'],
+      sector: String(r.sector),
+      geography: r.geography as Holding['geography'],
+      targetWeight: Number(r.target_weight),
+      annualDividendPerShare: Number(r.annual_dividend_per_share),
+      source: r.source as Holding['source'],
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const investmentActivities = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM investment_activities WHERE workspace = ? ORDER BY date DESC, id ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): InvestmentActivity => ({
+      id: String(r.id),
+      workspace,
+      accountId: String(r.account_id),
+      date: String(r.date),
+      type: r.type as InvestmentActivity['type'],
+      symbol: r.symbol ? String(r.symbol) : null,
+      description: String(r.description),
+      quantity: r.quantity === null || r.quantity === undefined ? null : Number(r.quantity),
+      price: r.price === null || r.price === undefined ? null : Number(r.price),
+      amount: Number(r.amount),
+      currency: r.currency as InvestmentActivity['currency'],
+      fees: Number(r.fees),
+      externalActivityId: r.external_activity_id ? String(r.external_activity_id) : null,
+      source: r.source as InvestmentActivity['source'],
+      createdAt: String(r.created_at),
+    }),
+  );
+
+  const portfolioSnapshots = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM portfolio_snapshots WHERE workspace = ? ORDER BY date ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): PortfolioSnapshot => ({
+      id: String(r.id),
+      workspace,
+      date: String(r.date),
+      totalValueCad: Number(r.total_value_cad),
+      contributionsCad: Number(r.contributions_cad),
+      cashCad: Number(r.cash_cad),
+      fxRate: Number(r.fx_rate),
+    }),
+  );
+
+  const salaryProfiles = normalizeRows<Record<string, unknown>>(
+    db.prepare(`SELECT * FROM salary_profiles WHERE workspace = ?`).all(workspace) as Record<
+      string,
+      unknown
+    >[],
+  ).map(
+    (r): SalaryProfile => ({
+      id: String(r.id),
+      workspace,
+      name: String(r.name),
+      payFrequency: r.pay_frequency as SalaryProfile['payFrequency'],
+      grossPerPay: Number(r.gross_per_pay),
+      netPerPay: Number(r.net_per_pay),
+      deductions: JSON.parse(String(r.deductions_json || '[]')) as SalaryDeduction[],
+      employerMatchPerPay: Number(r.employer_match_per_pay),
+      province: String(r.province),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const budgetCategories = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM budget_categories WHERE workspace = ? ORDER BY sort_order ASC, id ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): BudgetCategory => ({
+      id: String(r.id),
+      workspace,
+      name: String(r.name),
+      bucket: r.bucket as BudgetCategory['bucket'],
+      monthlyLimit: Number(r.monthly_limit),
+      color: String(r.color),
+      sortOrder: Number(r.sort_order),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const categorizationRules = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM categorization_rules WHERE workspace = ? ORDER BY priority ASC, id ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): CategorizationRule => ({
+      id: String(r.id),
+      workspace,
+      pattern: String(r.pattern),
+      matchType: r.match_type as CategorizationRule['matchType'],
+      category: String(r.category),
+      bucket: r.bucket as CategorizationRule['bucket'],
+      merchantOverride: r.merchant_override ? String(r.merchant_override) : null,
+      isTransfer: Boolean(r.is_transfer),
+      priority: Number(r.priority),
+      enabled: Boolean(r.enabled),
+      createdAt: String(r.created_at),
+    }),
+  );
+
+  const recurringItems = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM recurring_items WHERE workspace = ? ORDER BY next_due_date ASC, id ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): RecurringItem => ({
+      id: String(r.id),
+      workspace,
+      name: String(r.name),
+      merchant: String(r.merchant),
+      amount: Number(r.amount),
+      isIncome: Boolean(r.is_income),
+      cadence: r.cadence as RecurringItem['cadence'],
+      category: String(r.category),
+      bucket: r.bucket as RecurringItem['bucket'],
+      nextDueDate: String(r.next_due_date),
+      lastSeenDate: r.last_seen_date ? String(r.last_seen_date) : null,
+      accountId: r.account_id ? String(r.account_id) : null,
+      active: Boolean(r.active),
+      autoDetected: Boolean(r.auto_detected),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const savingsGoals = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM savings_goals WHERE workspace = ? ORDER BY priority ASC, id ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): SavingsGoal => ({
+      id: String(r.id),
+      workspace,
+      name: String(r.name),
+      targetAmount: Number(r.target_amount),
+      currentAmount: Number(r.current_amount),
+      monthlyContribution: Number(r.monthly_contribution),
+      targetDate: r.target_date ? String(r.target_date) : null,
+      linkedAccountId: r.linked_account_id ? String(r.linked_account_id) : null,
+      priority: Number(r.priority),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const registeredRooms = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM registered_rooms WHERE workspace = ? ORDER BY tax_year DESC, account_type ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): RegisteredRoom => ({
+      id: String(r.id),
+      workspace,
+      taxYear: Number(r.tax_year),
+      accountType: r.account_type as RegisteredRoom['accountType'],
+      annualLimit: Number(r.annual_limit),
+      carryForwardRoom: Number(r.carry_forward_room),
+      ytdContributions: Number(r.ytd_contributions),
+      ytdWithdrawals: Number(r.ytd_withdrawals),
+      notes: r.notes ? String(r.notes) : null,
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  const planningScenarios = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM planning_scenarios WHERE workspace = ? ORDER BY created_at ASC, id ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map(
+    (r): PlanningScenario => ({
+      id: String(r.id),
+      workspace,
+      name: String(r.name),
+      description: String(r.description),
+      monthlyIncome: Number(r.monthly_income),
+      monthlyExpenses: Number(r.monthly_expenses),
+      monthlyContribution: Number(r.monthly_contribution),
+      currentNetWorth: Number(r.current_net_worth),
+      currentInvested: Number(r.current_invested),
+      currentDebt: Number(r.current_debt),
+      debtApr: Number(r.debt_apr),
+      monthlyDebtPayment: Number(r.monthly_debt_payment),
+      expectedReturnPct: Number(r.expected_return_pct),
+      inflationPct: Number(r.inflation_pct),
+      horizonYears: Number(r.horizon_years),
+      extraMonthlySavings: Number(r.extra_monthly_savings),
+      extraDebtPayment: Number(r.extra_debt_payment),
+      tfsaAnnualContribution: Number(r.tfsa_annual_contribution),
+      rrspAnnualContribution: Number(r.rrsp_annual_contribution),
+      fhsaAnnualContribution: Number(r.fhsa_annual_contribution),
+      retirementAge: r.retirement_age === null || r.retirement_age === undefined ? null : Number(r.retirement_age),
+      currentAge: r.current_age === null || r.current_age === undefined ? null : Number(r.current_age),
+      createdAt: String(r.created_at),
+      updatedAt: String(r.updated_at),
+    }),
+  );
+
+  return {
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    workspace,
+    preferences: {
+      theme,
+      privacyBlur,
+      fxOverride,
+    },
+    accounts,
+    transactions,
+    holdings,
+    investmentActivities,
+    portfolioSnapshots,
+    salaryProfiles,
+    budgetCategories,
+    categorizationRules,
+    recurringItems,
+    savingsGoals,
+    registeredRooms,
+    planningScenarios,
+  };
+}
+
+const workspaceSchema = z.enum(['demo', 'live']);
+const currencySchema = z.enum(['CAD', 'USD']);
+const bucketSchema = z.enum(['needs', 'wants', 'savings', 'income', 'transfer']);
+const dataSourceSchema = z.enum(['manual', 'plaid', 'snaptrade', 'import', 'seed']);
+
+const backupPayloadSchema = z.object({
+  version: z.literal(1),
+  exportedAt: z.string(),
+  workspace: workspaceSchema,
+  preferences: z
+    .object({
+      theme: z.enum(['light', 'dark']),
+      privacyBlur: z.boolean(),
+      fxOverride: z.number().positive().nullable(),
+    })
+    .optional(),
+  accounts: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        connectionId: z.string().nullable().optional().default(null),
+        externalAccountId: z.string().nullable().optional().default(null),
+        institution: z.string().min(1),
+        name: z.string().min(1),
+        mask: z.string().nullable().optional().default(null),
+        accountClass: z.enum(['banking', 'credit', 'investment', 'liability', 'asset']),
+        subtype: z.enum([
+          'chequing',
+          'savings',
+          'credit_card',
+          'tfsa',
+          'rrsp',
+          'fhsa',
+          'non_reg',
+          'resp',
+          'mortgage',
+          'loan',
+          'loc',
+          'property',
+          'other',
+        ]),
+        currency: currencySchema,
+        balance: z.number(),
+        creditLimit: z.number().nullable().optional().default(null),
+        apr: z.number().nullable().optional().default(null),
+        minimumPayment: z.number().nullable().optional().default(null),
+        isHidden: z.boolean().optional().default(false),
+        source: dataSourceSchema.optional().default('manual'),
+        lastSyncedAt: z.string().nullable().optional().default(null),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  transactions: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        accountId: z.string().min(1),
+        externalTxId: z.string().nullable().optional().default(null),
+        date: z.string().min(4),
+        description: z.string(),
+        merchant: z.string(),
+        amount: z.number(),
+        currency: currencySchema,
+        amountCad: z.number(),
+        category: z.string(),
+        bucket: bucketSchema,
+        isTransfer: z.boolean().optional().default(false),
+        transferPairId: z.string().nullable().optional().default(null),
+        isRecurring: z.boolean().optional().default(false),
+        pending: z.boolean().optional().default(false),
+        notes: z.string().nullable().optional().default(null),
+        source: dataSourceSchema.optional().default('manual'),
+        importBatchId: z.string().nullable().optional().default(null),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  holdings: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        accountId: z.string().min(1),
+        symbol: z.string().min(1),
+        name: z.string(),
+        quantity: z.number(),
+        avgCost: z.number(),
+        currency: currencySchema,
+        assetClass: z.enum(['equity', 'fixed_income', 'cash_equiv', 'reit', 'crypto', 'other']),
+        sector: z.string(),
+        geography: z.enum(['Canada', 'US', 'International', 'Global']),
+        targetWeight: z.number(),
+        annualDividendPerShare: z.number(),
+        source: dataSourceSchema.optional().default('manual'),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  investmentActivities: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        accountId: z.string().min(1),
+        date: z.string(),
+        type: z.enum(['buy', 'sell', 'dividend', 'deposit', 'withdrawal', 'fee', 'interest', 'split']),
+        symbol: z.string().nullable().optional().default(null),
+        description: z.string(),
+        quantity: z.number().nullable().optional().default(null),
+        price: z.number().nullable().optional().default(null),
+        amount: z.number(),
+        currency: currencySchema,
+        fees: z.number().optional().default(0),
+        externalActivityId: z.string().nullable().optional().default(null),
+        source: dataSourceSchema.optional().default('manual'),
+        createdAt: z.string(),
+      }),
+    )
+    .default([]),
+  portfolioSnapshots: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        date: z.string(),
+        totalValueCad: z.number(),
+        contributionsCad: z.number(),
+        cashCad: z.number().optional().default(0),
+        fxRate: z.number().optional().default(1.385),
+      }),
+    )
+    .default([]),
+  salaryProfiles: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        name: z.string(),
+        payFrequency: z.enum(['weekly', 'biweekly', 'semimonthly', 'monthly']),
+        grossPerPay: z.number(),
+        netPerPay: z.number(),
+        deductions: z.array(
+          z.object({
+            id: z.string(),
+            label: z.string(),
+            amount: z.number(),
+            kind: z.enum(['tax', 'statutory', 'benefit', 'retirement_match', 'other']),
+            isEmployerMatch: z.boolean().optional(),
+          }),
+        ),
+        employerMatchPerPay: z.number().optional().default(0),
+        province: z.string().optional().default('QC'),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  budgetCategories: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        name: z.string(),
+        bucket: bucketSchema,
+        monthlyLimit: z.number(),
+        color: z.string(),
+        sortOrder: z.number().optional().default(0),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  categorizationRules: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        pattern: z.string(),
+        matchType: z.enum(['contains', 'starts_with', 'regex']),
+        category: z.string(),
+        bucket: bucketSchema,
+        merchantOverride: z.string().nullable().optional().default(null),
+        isTransfer: z.boolean().optional().default(false),
+        priority: z.number().optional().default(100),
+        enabled: z.boolean().optional().default(true),
+        createdAt: z.string(),
+      }),
+    )
+    .default([]),
+  recurringItems: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        name: z.string(),
+        merchant: z.string(),
+        amount: z.number(),
+        isIncome: z.boolean().optional().default(false),
+        cadence: z.enum(['weekly', 'biweekly', 'monthly', 'quarterly', 'annual']),
+        category: z.string(),
+        bucket: bucketSchema,
+        nextDueDate: z.string(),
+        lastSeenDate: z.string().nullable().optional().default(null),
+        accountId: z.string().nullable().optional().default(null),
+        active: z.boolean().optional().default(true),
+        autoDetected: z.boolean().optional().default(false),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  savingsGoals: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        name: z.string(),
+        targetAmount: z.number(),
+        currentAmount: z.number().optional().default(0),
+        monthlyContribution: z.number().optional().default(0),
+        targetDate: z.string().nullable().optional().default(null),
+        linkedAccountId: z.string().nullable().optional().default(null),
+        priority: z.number().optional().default(1),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  registeredRooms: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        taxYear: z.number().int(),
+        accountType: z.enum(['tfsa', 'rrsp', 'fhsa']),
+        annualLimit: z.number(),
+        carryForwardRoom: z.number().optional().default(0),
+        ytdContributions: z.number().optional().default(0),
+        ytdWithdrawals: z.number().optional().default(0),
+        notes: z.string().nullable().optional().default(null),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+  planningScenarios: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        workspace: workspaceSchema.optional(),
+        name: z.string(),
+        description: z.string().optional().default(''),
+        monthlyIncome: z.number(),
+        monthlyExpenses: z.number(),
+        monthlyContribution: z.number(),
+        currentNetWorth: z.number(),
+        currentInvested: z.number(),
+        currentDebt: z.number(),
+        debtApr: z.number(),
+        monthlyDebtPayment: z.number(),
+        expectedReturnPct: z.number(),
+        inflationPct: z.number(),
+        horizonYears: z.number().int(),
+        extraMonthlySavings: z.number().optional().default(0),
+        extraDebtPayment: z.number().optional().default(0),
+        tfsaAnnualContribution: z.number().optional().default(0),
+        rrspAnnualContribution: z.number().optional().default(0),
+        fhsaAnnualContribution: z.number().optional().default(0),
+        retirementAge: z.number().int().nullable().optional().default(null),
+        currentAge: z.number().int().nullable().optional().default(null),
+        createdAt: z.string(),
+        updatedAt: z.string(),
+      }),
+    )
+    .default([]),
+});
+
+function pickSafeRowId(
+  db: DatabaseSync,
+  table: string,
+  originalId: string,
+  targetWorkspace: Workspace,
+  forceRemap: boolean,
+): string {
+  if (forceRemap) {
+    return crypto.randomUUID();
+  }
+  const existingInOther = db
+    .prepare(`SELECT 1 FROM ${table} WHERE id = ? AND workspace != ?`)
+    .get(originalId, targetWorkspace);
+  return existingInOther ? crypto.randomUUID() : originalId;
+}
+
+export function createSystemRouter(db: DatabaseSync): Router {
+  const router = Router();
+
+  router.get('/status', (req, res) => {
+    res.json(buildSystemStatus(db, req));
+  });
+
+  router.post('/workspace', (req, res) => {
+    const body = z.object({ workspace: workspaceSchema }).parse(req.body);
+    upsertSetting(db, 'active_workspace', body.workspace);
+    res.json(buildSystemStatus(db, req));
+  });
+
+  router.patch('/preferences', (req, res) => {
+    const body = z
+      .object({
+        theme: z.enum(['light', 'dark']).optional(),
+        privacyBlur: z.boolean().optional(),
+        fxOverride: z.number().positive().max(100).nullable().optional(),
+      })
+      .parse(req.body);
+
+    runInTransaction(db, () => {
+      if (body.theme !== undefined) {
+        upsertSetting(db, 'theme', body.theme);
+      }
+      if (body.privacyBlur !== undefined) {
+        upsertSetting(db, 'privacy_blur', body.privacyBlur ? '1' : '0');
+      }
+      if (body.fxOverride !== undefined) {
+        upsertSetting(db, 'fx_override', body.fxOverride === null ? 'null' : String(body.fxOverride));
+      }
+    });
+
+    res.json(buildSystemStatus(db, req));
+  });
+
+  router.post('/pin/set', (req, res) => {
+    const body = z
+      .object({
+        pin: z.string().min(4, 'PIN must be at least 4 characters').max(64),
+        currentPin: z.string().optional(),
+      })
+      .parse(req.body);
+
+    const existingHash = getStoredPinHash(db);
+    if (existingHash) {
+      if (!body.currentPin || !verifyPin(body.currentPin, existingHash)) {
+        throw new HttpError(401, 'INVALID_PIN', 'Current PIN is required and must match');
+      }
+    }
+
+    const newHash = hashPin(body.pin);
+    upsertSetting(db, 'pin_hash', newHash);
+    const token = createSessionToken();
+    setSessionCookie(res, token);
+
+    const payload: PinActionResponse = {
+      ok: true,
+      status: buildSystemStatus(db, req, true),
+    };
+    res.json(payload);
+  });
+
+  router.post('/pin/unlock', (req, res) => {
+    const body = z.object({ pin: z.string().min(1) }).parse(req.body);
+    const existingHash = getStoredPinHash(db);
+    if (!existingHash) {
+      throw new HttpError(400, 'PIN_NOT_ENABLED', 'PIN lock is not currently enabled');
+    }
+
+    if (!verifyPin(body.pin, existingHash)) {
+      throw new HttpError(401, 'INVALID_PIN', 'Incorrect PIN');
+    }
+
+    const token = createSessionToken();
+    setSessionCookie(res, token);
+
+    const payload: PinActionResponse = {
+      ok: true,
+      status: buildSystemStatus(db, req, true),
+    };
+    res.json(payload);
+  });
+
+  router.post('/pin/disable', (req, res) => {
+    const body = z.object({ pin: z.string().min(1) }).parse(req.body);
+    const existingHash = getStoredPinHash(db);
+    if (!existingHash) {
+      throw new HttpError(400, 'PIN_NOT_ENABLED', 'PIN lock is not currently enabled');
+    }
+
+    if (!verifyPin(body.pin, existingHash)) {
+      throw new HttpError(401, 'INVALID_PIN', 'Incorrect PIN');
+    }
+
+    db.prepare(`DELETE FROM app_settings WHERE key = 'pin_hash'`).run();
+    clearSessionCookie(res);
+
+    const payload: PinActionResponse = {
+      ok: true,
+      status: buildSystemStatus(db, req, true),
+    };
+    res.json(payload);
+  });
+
+  router.post('/demo/reset', (req, res) => {
+    resetDemoWorkspace(db);
+
+    const accountsCount = (
+      db.prepare(`SELECT COUNT(*) AS cnt FROM accounts WHERE workspace = 'demo'`).get() as { cnt: number }
+    ).cnt;
+    const txCount = (
+      db.prepare(`SELECT COUNT(*) AS cnt FROM transactions WHERE workspace = 'demo'`).get() as { cnt: number }
+    ).cnt;
+    const holdingsCount = (
+      db.prepare(`SELECT COUNT(*) AS cnt FROM holdings WHERE workspace = 'demo'`).get() as { cnt: number }
+    ).cnt;
+
+    const response: DemoResetResponse = {
+      ok: true,
+      status: buildSystemStatus(db, req),
+      counts: {
+        accounts: accountsCount,
+        transactions: txCount,
+        holdings: holdingsCount,
+      },
+    };
+    res.json(response);
+  });
+
+  router.get('/backup/export', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const payload = exportWorkspaceBackup(db, workspace);
+    res.json(payload);
+  });
+
+  router.post('/backup/import', (req, res) => {
+    const body = z
+      .object({
+        payload: backupPayloadSchema,
+        targetWorkspace: workspaceSchema.optional(),
+        mode: z.enum(['replace', 'merge']).optional().default('replace'),
+      })
+      .parse(req.body);
+
+    const targetWorkspace = body.targetWorkspace ?? resolveWorkspace(db, req);
+    const { payload, mode } = body;
+    const crossWorkspace = targetWorkspace !== payload.workspace;
+
+    const counts = runInTransaction(db, () => {
+      if (mode === 'replace') {
+        const deleteOrder = [
+          'transactions',
+          'holdings',
+          'investment_activities',
+          'portfolio_snapshots',
+          'recurring_items',
+          'savings_goals',
+          'budget_categories',
+          'categorization_rules',
+          'salary_profiles',
+          'registered_rooms',
+          'planning_scenarios',
+          'accounts',
+        ];
+        for (const table of deleteOrder) {
+          db.prepare(`DELETE FROM ${table} WHERE workspace = ?`).run(targetWorkspace);
+        }
+      }
+
+      const accountIdMap = new Map<string, string>();
+
+      for (const acc of payload.accounts) {
+        let mappedId: string | null = null;
+        if (acc.externalAccountId) {
+          const existingByExt = normalizeRow<{ id: string }>(
+            db
+              .prepare(`SELECT id FROM accounts WHERE workspace = ? AND external_account_id = ?`)
+              .get(targetWorkspace, acc.externalAccountId) as Record<string, unknown> | undefined,
+          );
+          if (existingByExt) {
+            mappedId = existingByExt.id;
+          }
+        }
+        if (!mappedId) {
+          mappedId = pickSafeRowId(db, 'accounts', acc.id, targetWorkspace, crossWorkspace);
+        }
+        accountIdMap.set(acc.id, mappedId);
+
+        const validConnection = acc.connectionId
+          ? db
+              .prepare(`SELECT 1 FROM connections WHERE id = ? AND workspace = ?`)
+              .get(acc.connectionId, targetWorkspace)
+          : undefined;
+
+        db.prepare(
+          `INSERT INTO accounts (
+             id, workspace, connection_id, external_account_id, institution, name, mask,
+             account_class, subtype, currency, balance, credit_limit, apr, minimum_payment,
+             is_hidden, source, last_synced_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             connection_id = excluded.connection_id,
+             external_account_id = excluded.external_account_id,
+             institution = excluded.institution,
+             name = excluded.name,
+             mask = excluded.mask,
+             account_class = excluded.account_class,
+             subtype = excluded.subtype,
+             currency = excluded.currency,
+             balance = excluded.balance,
+             credit_limit = excluded.credit_limit,
+             apr = excluded.apr,
+             minimum_payment = excluded.minimum_payment,
+             is_hidden = excluded.is_hidden,
+             source = excluded.source,
+             last_synced_at = excluded.last_synced_at,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          validConnection ? acc.connectionId : null,
+          acc.externalAccountId ?? null,
+          acc.institution,
+          acc.name,
+          acc.mask ?? null,
+          acc.accountClass,
+          acc.subtype,
+          acc.currency,
+          acc.balance,
+          acc.creditLimit ?? null,
+          acc.apr ?? null,
+          acc.minimumPayment ?? null,
+          acc.isHidden ? 1 : 0,
+          acc.source,
+          acc.lastSyncedAt ?? null,
+          acc.createdAt,
+          acc.updatedAt,
+        );
+      }
+
+      const resolveTargetAccountId = (rawId: string | null | undefined): string | null => {
+        if (!rawId) {
+          return null;
+        }
+        const mapped = accountIdMap.get(rawId);
+        if (mapped) {
+          return mapped;
+        }
+        const exists = db
+          .prepare(`SELECT 1 FROM accounts WHERE id = ? AND workspace = ?`)
+          .get(rawId, targetWorkspace);
+        return exists ? rawId : null;
+      };
+
+      const txIdMap = new Map<string, string>();
+      for (const tx of payload.transactions) {
+        let mappedId: string | null = null;
+        if (tx.externalTxId) {
+          const existingByExt = normalizeRow<{ id: string }>(
+            db
+              .prepare(`SELECT id FROM transactions WHERE workspace = ? AND external_tx_id = ?`)
+              .get(targetWorkspace, tx.externalTxId) as Record<string, unknown> | undefined,
+          );
+          if (existingByExt) {
+            mappedId = existingByExt.id;
+          }
+        }
+        if (!mappedId) {
+          mappedId = pickSafeRowId(db, 'transactions', tx.id, targetWorkspace, crossWorkspace);
+        }
+        txIdMap.set(tx.id, mappedId);
+      }
+
+      let importedTransactions = 0;
+      for (const tx of payload.transactions) {
+        const targetAccId = resolveTargetAccountId(tx.accountId);
+        if (!targetAccId) {
+          continue;
+        }
+        const mappedId = txIdMap.get(tx.id)!;
+        const mappedPairId = tx.transferPairId ? (txIdMap.get(tx.transferPairId) ?? null) : null;
+
+        db.prepare(
+          `INSERT INTO transactions (
+             id, workspace, account_id, external_tx_id, date, description, merchant,
+             amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id,
+             is_recurring, pending, notes, source, import_batch_id, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             account_id = excluded.account_id,
+             external_tx_id = excluded.external_tx_id,
+             date = excluded.date,
+             description = excluded.description,
+             merchant = excluded.merchant,
+             amount = excluded.amount,
+             currency = excluded.currency,
+             amount_cad = excluded.amount_cad,
+             category = excluded.category,
+             bucket = excluded.bucket,
+             is_transfer = excluded.is_transfer,
+             transfer_pair_id = excluded.transfer_pair_id,
+             is_recurring = excluded.is_recurring,
+             pending = excluded.pending,
+             notes = excluded.notes,
+             source = excluded.source,
+             import_batch_id = excluded.import_batch_id,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          targetAccId,
+          tx.externalTxId ?? null,
+          tx.date,
+          tx.description,
+          tx.merchant,
+          tx.amount,
+          tx.currency,
+          tx.amountCad,
+          tx.category,
+          tx.bucket,
+          tx.isTransfer ? 1 : 0,
+          mappedPairId,
+          tx.isRecurring ? 1 : 0,
+          tx.pending ? 1 : 0,
+          tx.notes ?? null,
+          tx.source,
+          tx.importBatchId ?? null,
+          tx.createdAt,
+          tx.updatedAt,
+        );
+        importedTransactions += 1;
+      }
+
+      let importedHoldings = 0;
+      for (const h of payload.holdings) {
+        const targetAccId = resolveTargetAccountId(h.accountId);
+        if (!targetAccId) {
+          continue;
+        }
+        const mappedId = pickSafeRowId(db, 'holdings', h.id, targetWorkspace, crossWorkspace);
+        db.prepare(
+          `INSERT INTO holdings (
+             id, workspace, account_id, symbol, name, quantity, avg_cost, currency,
+             asset_class, sector, geography, target_weight, annual_dividend_per_share,
+             source, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             account_id = excluded.account_id,
+             symbol = excluded.symbol,
+             name = excluded.name,
+             quantity = excluded.quantity,
+             avg_cost = excluded.avg_cost,
+             currency = excluded.currency,
+             asset_class = excluded.asset_class,
+             sector = excluded.sector,
+             geography = excluded.geography,
+             target_weight = excluded.target_weight,
+             annual_dividend_per_share = excluded.annual_dividend_per_share,
+             source = excluded.source,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          targetAccId,
+          h.symbol,
+          h.name,
+          h.quantity,
+          h.avgCost,
+          h.currency,
+          h.assetClass,
+          h.sector,
+          h.geography,
+          h.targetWeight,
+          h.annualDividendPerShare,
+          h.source,
+          h.createdAt,
+          h.updatedAt,
+        );
+        importedHoldings += 1;
+      }
+
+      for (const act of payload.investmentActivities) {
+        const targetAccId = resolveTargetAccountId(act.accountId);
+        if (!targetAccId) {
+          continue;
+        }
+        let mappedId: string | null = null;
+        if (act.externalActivityId) {
+          const existing = normalizeRow<{ id: string }>(
+            db
+              .prepare(
+                `SELECT id FROM investment_activities WHERE workspace = ? AND external_activity_id = ?`,
+              )
+              .get(targetWorkspace, act.externalActivityId) as Record<string, unknown> | undefined,
+          );
+          if (existing) {
+            mappedId = existing.id;
+          }
+        }
+        if (!mappedId) {
+          mappedId = pickSafeRowId(db, 'investment_activities', act.id, targetWorkspace, crossWorkspace);
+        }
+
+        db.prepare(
+          `INSERT INTO investment_activities (
+             id, workspace, account_id, date, type, symbol, description, quantity, price,
+             amount, currency, fees, external_activity_id, source, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             account_id = excluded.account_id,
+             date = excluded.date,
+             type = excluded.type,
+             symbol = excluded.symbol,
+             description = excluded.description,
+             quantity = excluded.quantity,
+             price = excluded.price,
+             amount = excluded.amount,
+             currency = excluded.currency,
+             fees = excluded.fees,
+             external_activity_id = excluded.external_activity_id,
+             source = excluded.source`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          targetAccId,
+          act.date,
+          act.type,
+          act.symbol ?? null,
+          act.description,
+          act.quantity ?? null,
+          act.price ?? null,
+          act.amount,
+          act.currency,
+          act.fees,
+          act.externalActivityId ?? null,
+          act.source,
+          act.createdAt,
+        );
+      }
+
+      for (const snap of payload.portfolioSnapshots) {
+        const mappedId = pickSafeRowId(
+          db,
+          'portfolio_snapshots',
+          snap.id,
+          targetWorkspace,
+          crossWorkspace,
+        );
+        db.prepare(
+          `INSERT INTO portfolio_snapshots (
+             id, workspace, date, total_value_cad, contributions_cad, cash_cad, fx_rate
+           ) VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(workspace, date) DO UPDATE SET
+             total_value_cad = excluded.total_value_cad,
+             contributions_cad = excluded.contributions_cad,
+             cash_cad = excluded.cash_cad,
+             fx_rate = excluded.fx_rate`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          snap.date,
+          snap.totalValueCad,
+          snap.contributionsCad,
+          snap.cashCad,
+          snap.fxRate,
+        );
+      }
+
+      for (const sp of payload.salaryProfiles) {
+        const mappedId = pickSafeRowId(db, 'salary_profiles', sp.id, targetWorkspace, crossWorkspace);
+        db.prepare(
+          `INSERT INTO salary_profiles (
+             id, workspace, name, pay_frequency, gross_per_pay, net_per_pay,
+             deductions_json, employer_match_per_pay, province, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             pay_frequency = excluded.pay_frequency,
+             gross_per_pay = excluded.gross_per_pay,
+             net_per_pay = excluded.net_per_pay,
+             deductions_json = excluded.deductions_json,
+             employer_match_per_pay = excluded.employer_match_per_pay,
+             province = excluded.province,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          sp.name,
+          sp.payFrequency,
+          sp.grossPerPay,
+          sp.netPerPay,
+          JSON.stringify(sp.deductions),
+          sp.employerMatchPerPay,
+          sp.province,
+          sp.updatedAt,
+        );
+      }
+
+      for (const cat of payload.budgetCategories) {
+        const mappedId = pickSafeRowId(
+          db,
+          'budget_categories',
+          cat.id,
+          targetWorkspace,
+          crossWorkspace,
+        );
+        db.prepare(
+          `INSERT INTO budget_categories (
+             id, workspace, name, bucket, monthly_limit, color, sort_order, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(workspace, name) DO UPDATE SET
+             bucket = excluded.bucket,
+             monthly_limit = excluded.monthly_limit,
+             color = excluded.color,
+             sort_order = excluded.sort_order,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          cat.name,
+          cat.bucket,
+          cat.monthlyLimit,
+          cat.color,
+          cat.sortOrder,
+          cat.createdAt,
+          cat.updatedAt,
+        );
+      }
+
+      for (const rule of payload.categorizationRules) {
+        const mappedId = pickSafeRowId(
+          db,
+          'categorization_rules',
+          rule.id,
+          targetWorkspace,
+          crossWorkspace,
+        );
+        db.prepare(
+          `INSERT INTO categorization_rules (
+             id, workspace, pattern, match_type, category, bucket, merchant_override,
+             is_transfer, priority, enabled, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             pattern = excluded.pattern,
+             match_type = excluded.match_type,
+             category = excluded.category,
+             bucket = excluded.bucket,
+             merchant_override = excluded.merchant_override,
+             is_transfer = excluded.is_transfer,
+             priority = excluded.priority,
+             enabled = excluded.enabled`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          rule.pattern,
+          rule.matchType,
+          rule.category,
+          rule.bucket,
+          rule.merchantOverride ?? null,
+          rule.isTransfer ? 1 : 0,
+          rule.priority,
+          rule.enabled ? 1 : 0,
+          rule.createdAt,
+        );
+      }
+
+      for (const rec of payload.recurringItems) {
+        const mappedId = pickSafeRowId(db, 'recurring_items', rec.id, targetWorkspace, crossWorkspace);
+        const mappedAccId = resolveTargetAccountId(rec.accountId);
+        db.prepare(
+          `INSERT INTO recurring_items (
+             id, workspace, name, merchant, amount, is_income, cadence, category, bucket,
+             next_due_date, last_seen_date, account_id, active, auto_detected, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             merchant = excluded.merchant,
+             amount = excluded.amount,
+             is_income = excluded.is_income,
+             cadence = excluded.cadence,
+             category = excluded.category,
+             bucket = excluded.bucket,
+             next_due_date = excluded.next_due_date,
+             last_seen_date = excluded.last_seen_date,
+             account_id = excluded.account_id,
+             active = excluded.active,
+             auto_detected = excluded.auto_detected,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          rec.name,
+          rec.merchant,
+          rec.amount,
+          rec.isIncome ? 1 : 0,
+          rec.cadence,
+          rec.category,
+          rec.bucket,
+          rec.nextDueDate,
+          rec.lastSeenDate ?? null,
+          mappedAccId,
+          rec.active ? 1 : 0,
+          rec.autoDetected ? 1 : 0,
+          rec.createdAt,
+          rec.updatedAt,
+        );
+      }
+
+      for (const goal of payload.savingsGoals) {
+        const mappedId = pickSafeRowId(db, 'savings_goals', goal.id, targetWorkspace, crossWorkspace);
+        const mappedAccId = resolveTargetAccountId(goal.linkedAccountId);
+        db.prepare(
+          `INSERT INTO savings_goals (
+             id, workspace, name, target_amount, current_amount, monthly_contribution,
+             target_date, linked_account_id, priority, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             target_amount = excluded.target_amount,
+             current_amount = excluded.current_amount,
+             monthly_contribution = excluded.monthly_contribution,
+             target_date = excluded.target_date,
+             linked_account_id = excluded.linked_account_id,
+             priority = excluded.priority,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          goal.name,
+          goal.targetAmount,
+          goal.currentAmount,
+          goal.monthlyContribution,
+          goal.targetDate ?? null,
+          mappedAccId,
+          goal.priority,
+          goal.createdAt,
+          goal.updatedAt,
+        );
+      }
+
+      for (const room of payload.registeredRooms) {
+        const mappedId = pickSafeRowId(
+          db,
+          'registered_rooms',
+          room.id,
+          targetWorkspace,
+          crossWorkspace,
+        );
+        db.prepare(
+          `INSERT INTO registered_rooms (
+             id, workspace, tax_year, account_type, annual_limit, carry_forward_room,
+             ytd_contributions, ytd_withdrawals, notes, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(workspace, tax_year, account_type) DO UPDATE SET
+             annual_limit = excluded.annual_limit,
+             carry_forward_room = excluded.carry_forward_room,
+             ytd_contributions = excluded.ytd_contributions,
+             ytd_withdrawals = excluded.ytd_withdrawals,
+             notes = excluded.notes,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          room.taxYear,
+          room.accountType,
+          room.annualLimit,
+          room.carryForwardRoom,
+          room.ytdContributions,
+          room.ytdWithdrawals,
+          room.notes ?? null,
+          room.updatedAt,
+        );
+      }
+
+      for (const scen of payload.planningScenarios) {
+        const mappedId = pickSafeRowId(
+          db,
+          'planning_scenarios',
+          scen.id,
+          targetWorkspace,
+          crossWorkspace,
+        );
+        db.prepare(
+          `INSERT INTO planning_scenarios (
+             id, workspace, name, description, monthly_income, monthly_expenses,
+             monthly_contribution, current_net_worth, current_invested, current_debt,
+             debt_apr, monthly_debt_payment, expected_return_pct, inflation_pct,
+             horizon_years, extra_monthly_savings, extra_debt_payment,
+             tfsa_annual_contribution, rrsp_annual_contribution, fhsa_annual_contribution,
+             retirement_age, current_age, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             name = excluded.name,
+             description = excluded.description,
+             monthly_income = excluded.monthly_income,
+             monthly_expenses = excluded.monthly_expenses,
+             monthly_contribution = excluded.monthly_contribution,
+             current_net_worth = excluded.current_net_worth,
+             current_invested = excluded.current_invested,
+             current_debt = excluded.current_debt,
+             debt_apr = excluded.debt_apr,
+             monthly_debt_payment = excluded.monthly_debt_payment,
+             expected_return_pct = excluded.expected_return_pct,
+             inflation_pct = excluded.inflation_pct,
+             horizon_years = excluded.horizon_years,
+             extra_monthly_savings = excluded.extra_monthly_savings,
+             extra_debt_payment = excluded.extra_debt_payment,
+             tfsa_annual_contribution = excluded.tfsa_annual_contribution,
+             rrsp_annual_contribution = excluded.rrsp_annual_contribution,
+             fhsa_annual_contribution = excluded.fhsa_annual_contribution,
+             retirement_age = excluded.retirement_age,
+             current_age = excluded.current_age,
+             updated_at = excluded.updated_at`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          scen.name,
+          scen.description,
+          scen.monthlyIncome,
+          scen.monthlyExpenses,
+          scen.monthlyContribution,
+          scen.currentNetWorth,
+          scen.currentInvested,
+          scen.currentDebt,
+          scen.debtApr,
+          scen.monthlyDebtPayment,
+          scen.expectedReturnPct,
+          scen.inflationPct,
+          scen.horizonYears,
+          scen.extraMonthlySavings,
+          scen.extraDebtPayment,
+          scen.tfsaAnnualContribution,
+          scen.rrspAnnualContribution,
+          scen.fhsaAnnualContribution,
+          scen.retirementAge ?? null,
+          scen.currentAge ?? null,
+          scen.createdAt,
+          scen.updatedAt,
+        );
+      }
+
+      if (mode === 'replace' && payload.preferences) {
+        upsertSetting(db, 'theme', payload.preferences.theme);
+        upsertSetting(db, 'privacy_blur', payload.preferences.privacyBlur ? '1' : '0');
+        upsertSetting(
+          db,
+          'fx_override',
+          payload.preferences.fxOverride === null ? 'null' : String(payload.preferences.fxOverride),
+        );
+      }
+
+      return {
+        accounts: payload.accounts.length,
+        transactions: importedTransactions,
+        holdings: importedHoldings,
+      };
+    });
+
+    const response: BackupImportResponse = {
+      ok: true,
+      workspace: targetWorkspace,
+      imported: counts,
+    };
+    res.json(response);
+  });
+
+  router.get('/backup/sqlite', (_req, res) => {
+    if (isInMemoryDatabase(db)) {
+      throw new HttpError(
+        400,
+        'SQLITE_BACKUP_UNAVAILABLE',
+        'Raw SQLite export is not available when running with an :memory: database',
+      );
+    }
+
+    const dbPath = getDatabasePath(db);
+    if (!dbPath || !fs.existsSync(dbPath)) {
+      throw new HttpError(404, 'DB_FILE_NOT_FOUND', 'SQLite database file not found');
+    }
+
+    const tempFile = path.join(
+      os.tmpdir(),
+      `meridian-backup-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.sqlite`,
+    );
+
+    let fileToStream = dbPath;
+    let shouldCleanupTemp = false;
+
+    try {
+      const escaped = tempFile.replace(/'/g, "''");
+      db.exec(`VACUUM INTO '${escaped}'`);
+      fileToStream = tempFile;
+      shouldCleanupTemp = true;
+    } catch {
+      try {
+        db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
+      } catch {
+        // Ignore checkpoint error if DB is read-only or single-file
+      }
+    }
+
+    res.setHeader('Content-Type', 'application/x-sqlite3');
+    res.setHeader('Content-Disposition', 'attachment; filename="meridian-backup.sqlite"');
+
+    const stream = fs.createReadStream(fileToStream);
+    const cleanup = (): void => {
+      if (shouldCleanupTemp) {
+        fs.unlink(tempFile, () => {
+          // Ignore unlink error
+        });
+      }
+    };
+    res.on('finish', cleanup);
+    res.on('close', cleanup);
+    stream.on('error', (err) => {
+      cleanup();
+      if (!res.headersSent) {
+        res.status(500).json({ error: 'BACKUP_STREAM_ERROR', message: err.message });
+      }
+    });
+    stream.pipe(res);
+  });
+
+  return router;
+}

@@ -1,0 +1,1913 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  ArrowLeftRight,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  Plus,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type {
+  CreateRuleRequest,
+  CreateTransactionRequest,
+  DashboardAccountSummary,
+} from '@shared/types/api';
+import type {
+  BudgetCategory,
+  CategorizationRule,
+  Currency,
+  Transaction,
+  TransactionBucket,
+} from '@shared/types/finance';
+import { ApiError, api } from '../api/client';
+import {
+  EmptyState,
+  KpiCard,
+  Modal,
+  MoneyText,
+  SegmentedControl,
+  StatusBadge,
+  type StatusTone,
+} from '../components/ui';
+import { useApp } from '../context/AppContext';
+import { formatDate, formatNumber, getBucketLabel } from '../utils/format';
+import './TransactionsPage.css';
+
+type BucketFilter = 'all' | TransactionBucket;
+
+const FALLBACK_CATEGORIES: Array<{ name: string; bucket: TransactionBucket }> = [
+  { name: 'Housing & Rent', bucket: 'needs' },
+  { name: 'Groceries', bucket: 'needs' },
+  { name: 'Utilities', bucket: 'needs' },
+  { name: 'Transit', bucket: 'needs' },
+  { name: 'Healthcare', bucket: 'needs' },
+  { name: 'Debt Payment', bucket: 'needs' },
+  { name: 'Dining & Coffee', bucket: 'wants' },
+  { name: 'Entertainment', bucket: 'wants' },
+  { name: 'Subscriptions', bucket: 'wants' },
+  { name: 'Shopping', bucket: 'wants' },
+  { name: 'Savings & Investing', bucket: 'savings' },
+  { name: 'Payroll', bucket: 'income' },
+  { name: 'Income', bucket: 'income' },
+  { name: 'Investment Transfer', bucket: 'transfer' },
+  { name: 'Credit Card Payment', bucket: 'transfer' },
+  { name: 'Transfer', bucket: 'transfer' },
+  { name: 'Uncategorized', bucket: 'wants' },
+];
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function getBucketTone(bucket: TransactionBucket): StatusTone {
+  switch (bucket) {
+    case 'needs':
+      return 'benchmark';
+    case 'wants':
+      return 'warning';
+    case 'savings':
+    case 'income':
+      return 'positive';
+    case 'transfer':
+      return 'neutral';
+  }
+}
+
+function isValidBucketParam(val: string | null): val is TransactionBucket {
+  return (
+    val === 'needs' ||
+    val === 'wants' ||
+    val === 'savings' ||
+    val === 'income' ||
+    val === 'transfer'
+  );
+}
+
+interface TxFormState {
+  open: boolean;
+  editingId: string | null;
+  accountId: string;
+  date: string;
+  direction: 'expense' | 'income';
+  amountAbs: string;
+  currency: Currency;
+  merchant: string;
+  description: string;
+  category: string;
+  bucket: TransactionBucket;
+  isTransfer: boolean;
+  isRecurring: boolean;
+  pending: boolean;
+  notes: string;
+}
+
+interface RuleFormState {
+  pattern: string;
+  matchType: CategorizationRule['matchType'];
+  category: string;
+  bucket: TransactionBucket;
+  merchantOverride: string;
+  isTransfer: boolean;
+  priority: string;
+}
+
+export function TransactionsPage() {
+  const { workspace, refreshKey, notify } = useApp();
+  const [searchParams] = useSearchParams();
+
+  // Filters
+  const [searchInput, setSearchInput] = useState<string>(() => searchParams.get('search') ?? '');
+  const [debouncedSearch, setDebouncedSearch] = useState<string>(
+    () => searchParams.get('search') ?? '',
+  );
+  const [accountFilter, setAccountFilter] = useState<string>(
+    () => searchParams.get('accountId') ?? '',
+  );
+  const [categoryFilter, setCategoryFilter] = useState<string>(
+    () => searchParams.get('category') ?? '',
+  );
+  const [bucketFilter, setBucketFilter] = useState<BucketFilter>(() => {
+    const b = searchParams.get('bucket');
+    return isValidBucketParam(b) ? b : 'all';
+  });
+  const [fromDate, setFromDate] = useState<string>(() => searchParams.get('from') ?? '');
+  const [toDate, setToDate] = useState<string>(() => searchParams.get('to') ?? '');
+  const [includeTransfers, setIncludeTransfers] = useState<boolean>(true);
+
+  // Pagination
+  const [limit, setLimit] = useState<number>(50);
+  const [offset, setOffset] = useState<number>(0);
+
+  // Data state
+  const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [totalCount, setTotalCount] = useState<number>(0);
+  const [totalInflowCad, setTotalInflowCad] = useState<number>(0);
+  const [totalOutflowCad, setTotalOutflowCad] = useState<number>(0);
+  const [accounts, setAccounts] = useState<DashboardAccountSummary[]>([]);
+  const [budgetCategories, setBudgetCategories] = useState<BudgetCategory[]>([]);
+  const [rules, setRules] = useState<CategorizationRule[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Selection & Bulk Categorize
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [bulkCategory, setBulkCategory] = useState<string>('Groceries');
+  const [bulkBucket, setBulkBucket] = useState<TransactionBucket>('needs');
+  const [bulkIsTransfer, setBulkIsTransfer] = useState<boolean>(false);
+  const [savingBulk, setSavingBulk] = useState<boolean>(false);
+
+  // Inline row update state
+  const [updatingRowIds, setUpdatingRowIds] = useState<Set<string>>(new Set());
+
+  // Add / Edit Transaction Modal
+  const [txModal, setTxModal] = useState<TxFormState>({
+    open: false,
+    editingId: null,
+    accountId: '',
+    date: getTodayIso(),
+    direction: 'expense',
+    amountAbs: '',
+    currency: 'CAD',
+    merchant: '',
+    description: '',
+    category: 'Groceries',
+    bucket: 'needs',
+    isTransfer: false,
+    isRecurring: false,
+    pending: false,
+    notes: '',
+  });
+  const [savingTx, setSavingTx] = useState<boolean>(false);
+
+  // Delete Transaction Modal
+  const [deleteTxTarget, setDeleteTxTarget] = useState<Transaction | null>(null);
+  const [deletingTx, setDeletingTx] = useState<boolean>(false);
+
+  // Auto-Categorization Rules Slide-over Panel
+  const [rulesOpen, setRulesOpen] = useState<boolean>(false);
+  const [ruleForm, setRuleForm] = useState<RuleFormState>({
+    pattern: '',
+    matchType: 'contains',
+    category: 'Groceries',
+    bucket: 'needs',
+    merchantOverride: '',
+    isTransfer: false,
+    priority: '25',
+  });
+  const [savingRule, setSavingRule] = useState<boolean>(false);
+  const [applyingRules, setApplyingRules] = useState<boolean>(false);
+  const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+
+  const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const prevWorkspaceRef = useRef(workspace);
+  const txFetchSeqRef = useRef(0);
+
+  // Debounce search input
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  // Reset pagination/selection when workspace changes
+  useEffect(() => {
+    if (prevWorkspaceRef.current !== workspace) {
+      prevWorkspaceRef.current = workspace;
+      setAccountFilter('');
+      setOffset(0);
+      setSelectedIds(new Set());
+    }
+  }, [workspace]);
+
+  // Reset pagination & selection when filters change
+  useEffect(() => {
+    setOffset(0);
+    setSelectedIds(new Set());
+  }, [
+    debouncedSearch,
+    accountFilter,
+    categoryFilter,
+    bucketFilter,
+    fromDate,
+    toDate,
+    includeTransfers,
+    limit,
+  ]);
+
+  const loadReferenceData = useCallback(async () => {
+    try {
+      const [accRes, budgetRes, rulesRes] = await Promise.all([
+        api.accounts.list(),
+        api.budget.overview(),
+        api.transactions.listRules(),
+      ]);
+      setAccounts(accRes.accounts);
+      setBudgetCategories(budgetRes.categories);
+      setRules(rulesRes.rules);
+    } catch {
+      // Reference errors surface via ledger fetch or actions
+    }
+  }, []);
+
+  const loadTransactions = useCallback(
+    async (showSpinner = false) => {
+      const seq = ++txFetchSeqRef.current;
+      if (showSpinner) setLoading(true);
+      setError(null);
+      try {
+        const res = await api.transactions.list({
+          search: debouncedSearch || undefined,
+          accountId: accountFilter || undefined,
+          category: categoryFilter || undefined,
+          bucket: bucketFilter === 'all' ? undefined : bucketFilter,
+          includeTransfers,
+          from: fromDate || undefined,
+          to: toDate || undefined,
+          limit,
+          offset,
+        });
+        if (seq !== txFetchSeqRef.current) return;
+        setTransactions(res.transactions);
+        setTotalCount(res.totalCount);
+        setTotalInflowCad(res.totalInflowCad);
+        setTotalOutflowCad(res.totalOutflowCad);
+      } catch (err) {
+        if (seq !== txFetchSeqRef.current) return;
+        setError(err instanceof ApiError ? err.message : 'Unable to load transactions');
+      } finally {
+        if (seq === txFetchSeqRef.current) {
+          setLoading(false);
+        }
+      }
+    },
+    [
+      accountFilter,
+      bucketFilter,
+      categoryFilter,
+      debouncedSearch,
+      fromDate,
+      includeTransfers,
+      limit,
+      offset,
+      toDate,
+    ],
+  );
+
+  useEffect(() => {
+    void loadReferenceData();
+  }, [loadReferenceData, refreshKey, workspace]);
+
+  useEffect(() => {
+    void loadTransactions(transactions.length === 0 && loading);
+  }, [loadTransactions, refreshKey, workspace]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Close rules slide-over on Escape and lock body scroll
+  useEffect(() => {
+    if (!rulesOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setRulesOpen(false);
+    };
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [rulesOpen]);
+
+  const accountsById = useMemo(() => {
+    const map: Record<string, DashboardAccountSummary> = {};
+    for (const acc of accounts) {
+      map[acc.id] = acc;
+    }
+    return map;
+  }, [accounts]);
+
+  const categoryBucketMap = useMemo(() => {
+    const map = new Map<string, TransactionBucket>();
+    for (const f of FALLBACK_CATEGORIES) {
+      map.set(f.name.toLowerCase(), f.bucket);
+    }
+    for (const c of budgetCategories) {
+      map.set(c.name.toLowerCase(), c.bucket);
+    }
+    return map;
+  }, [budgetCategories]);
+
+  const knownCategories = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of budgetCategories) set.add(c.name);
+    for (const f of FALLBACK_CATEGORIES) set.add(f.name);
+    for (const tx of transactions) {
+      if (tx.category) set.add(tx.category);
+    }
+    for (const r of rules) {
+      if (r.category) set.add(r.category);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [budgetCategories, rules, transactions]);
+
+  const netCashFlowCad = Math.round((totalInflowCad - totalOutflowCad + Number.EPSILON) * 100) / 100;
+
+  const hasActiveFilters =
+    Boolean(searchInput.trim()) ||
+    Boolean(accountFilter) ||
+    Boolean(categoryFilter) ||
+    bucketFilter !== 'all' ||
+    Boolean(fromDate) ||
+    Boolean(toDate) ||
+    !includeTransfers;
+
+  const resetFilters = () => {
+    setSearchInput('');
+    setDebouncedSearch('');
+    setAccountFilter('');
+    setCategoryFilter('');
+    setBucketFilter('all');
+    setFromDate('');
+    setToDate('');
+    setIncludeTransfers(true);
+  };
+
+  // Selection helpers
+  const visibleIds = useMemo(() => transactions.map((tx) => tx.id), [transactions]);
+  const selectedOnPageCount = useMemo(
+    () => visibleIds.filter((id) => selectedIds.has(id)).length,
+    [selectedIds, visibleIds],
+  );
+  const allOnPageSelected = visibleIds.length > 0 && selectedOnPageCount === visibleIds.length;
+  const someOnPageSelected = selectedOnPageCount > 0 && !allOnPageSelected;
+
+  useEffect(() => {
+    if (selectAllCheckboxRef.current) {
+      selectAllCheckboxRef.current.indeterminate = someOnPageSelected;
+    }
+  }, [someOnPageSelected]);
+
+  const toggleSelectAllOnPage = () => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (allOnPageSelected) {
+        for (const id of visibleIds) next.delete(id);
+      } else {
+        for (const id of visibleIds) next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleRowSelection = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  // Inline row update helpers
+  const markRowUpdating = (id: string, busy: boolean) => {
+    setUpdatingRowIds((prev) => {
+      const next = new Set(prev);
+      if (busy) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const handleInlineCategoryChange = async (tx: Transaction, nextCategory: string) => {
+    if (nextCategory === tx.category) return;
+    const mappedBucket = categoryBucketMap.get(nextCategory.toLowerCase());
+    const nextBucket: TransactionBucket = mappedBucket ?? tx.bucket;
+    const nextIsTransfer =
+      mappedBucket !== undefined ? mappedBucket === 'transfer' : tx.isTransfer;
+
+    markRowUpdating(tx.id, true);
+    try {
+      await api.transactions.update(tx.id, {
+        category: nextCategory,
+        bucket: nextBucket,
+        isTransfer: nextIsTransfer,
+      });
+      notify(`Updated "${tx.merchant || tx.description}" to ${nextCategory}.`, 'success');
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to update category', 'error');
+    } finally {
+      markRowUpdating(tx.id, false);
+    }
+  };
+
+  const handleToggleTransfer = async (tx: Transaction) => {
+    const nextIsTransfer = !tx.isTransfer;
+    let nextBucket: TransactionBucket;
+    if (nextIsTransfer) {
+      nextBucket = 'transfer';
+    } else {
+      const mapped = categoryBucketMap.get(tx.category.toLowerCase());
+      if (mapped && mapped !== 'transfer') {
+        nextBucket = mapped;
+      } else {
+        nextBucket = tx.amount > 0 ? 'income' : 'wants';
+      }
+    }
+
+    markRowUpdating(tx.id, true);
+    try {
+      await api.transactions.update(tx.id, {
+        isTransfer: nextIsTransfer,
+        bucket: nextBucket,
+      });
+      notify(
+        nextIsTransfer
+          ? `Marked "${tx.merchant || tx.description}" as transfer (excluded from spending).`
+          : `Unmarked transfer flag on "${tx.merchant || tx.description}".`,
+        'info',
+      );
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to toggle transfer status', 'error');
+    } finally {
+      markRowUpdating(tx.id, false);
+    }
+  };
+
+  // Bulk categorize
+  const handleBulkCategorize = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const ids = Array.from(selectedIds);
+    if (ids.length === 0) return;
+    if (!bulkCategory.trim()) {
+      notify('Please enter or select a category for bulk update.', 'error');
+      return;
+    }
+
+    setSavingBulk(true);
+    try {
+      const res = await api.transactions.bulkCategorize({
+        ids,
+        category: bulkCategory.trim(),
+        bucket: bulkBucket,
+        isTransfer: bulkIsTransfer || bulkBucket === 'transfer',
+      });
+      setSelectedIds(new Set());
+      notify(
+        `Updated ${res.updatedCount} transaction${res.updatedCount === 1 ? '' : 's'} to ${bulkCategory.trim()}.`,
+        'success',
+      );
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Bulk categorize failed', 'error');
+    } finally {
+      setSavingBulk(false);
+    }
+  };
+
+  // Add / Edit Transaction Modal handlers
+  const openCreateTxModal = () => {
+    const defaultAcc =
+      (accountFilter ? accountsById[accountFilter] : undefined) ??
+      accounts.find((a) => !a.isHidden) ??
+      accounts[0];
+    setTxModal({
+      open: true,
+      editingId: null,
+      accountId: defaultAcc?.id ?? '',
+      date: workspace === 'demo' ? '2026-12-11' : getTodayIso(),
+      direction: 'expense',
+      amountAbs: '',
+      currency: defaultAcc?.currency ?? 'CAD',
+      merchant: '',
+      description: '',
+      category: 'Groceries',
+      bucket: 'needs',
+      isTransfer: false,
+      isRecurring: false,
+      pending: false,
+      notes: '',
+    });
+  };
+
+  const openEditTxModal = (tx: Transaction) => {
+    setTxModal({
+      open: true,
+      editingId: tx.id,
+      accountId: tx.accountId,
+      date: tx.date,
+      direction: tx.amount >= 0 ? 'income' : 'expense',
+      amountAbs: String(Math.abs(tx.amount)),
+      currency: tx.currency,
+      merchant: tx.merchant,
+      description: tx.description,
+      category: tx.category,
+      bucket: tx.bucket,
+      isTransfer: tx.isTransfer,
+      isRecurring: tx.isRecurring,
+      pending: tx.pending,
+      notes: tx.notes ?? '',
+    });
+  };
+
+  const handleSaveTransaction = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!txModal.accountId) {
+      notify('Please select an account first.', 'error');
+      return;
+    }
+    const rawAmount = Number(txModal.amountAbs);
+    if (!Number.isFinite(rawAmount) || rawAmount <= 0) {
+      notify('Please enter an amount greater than 0.', 'error');
+      return;
+    }
+    if (!txModal.description.trim() && !txModal.merchant.trim()) {
+      notify('Description or merchant is required.', 'error');
+      return;
+    }
+
+    const signedAmount =
+      txModal.direction === 'expense' ? -Math.abs(rawAmount) : Math.abs(rawAmount);
+    const description = txModal.description.trim() || txModal.merchant.trim();
+    const merchant = txModal.merchant.trim() || description;
+    const isTransfer = txModal.isTransfer || txModal.bucket === 'transfer';
+
+    setSavingTx(true);
+    try {
+      const payload: CreateTransactionRequest = {
+        accountId: txModal.accountId,
+        date: txModal.date,
+        description,
+        merchant,
+        amount: Math.round((signedAmount + Number.EPSILON) * 100) / 100,
+        currency: txModal.currency,
+        category: txModal.category.trim() || (signedAmount > 0 ? 'Income' : 'Uncategorized'),
+        bucket: isTransfer ? 'transfer' : txModal.bucket,
+        isTransfer,
+        isRecurring: txModal.isRecurring,
+        pending: txModal.pending,
+        notes: txModal.notes.trim() ? txModal.notes.trim() : null,
+      };
+      if (txModal.editingId) {
+        await api.transactions.update(txModal.editingId, payload);
+        notify('Transaction updated.', 'success');
+      } else {
+        await api.transactions.create(payload);
+        notify('Transaction added to ledger.', 'success');
+      }
+      setTxModal((prev) => ({ ...prev, open: false }));
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to save transaction', 'error');
+    } finally {
+      setSavingTx(false);
+    }
+  };
+
+  const handleConfirmDeleteTx = async () => {
+    if (!deleteTxTarget) return;
+    setDeletingTx(true);
+    try {
+      await api.transactions.remove(deleteTxTarget.id);
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(deleteTxTarget.id);
+        return next;
+      });
+      setDeleteTxTarget(null);
+      notify('Transaction deleted.', 'success');
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to delete transaction', 'error');
+    } finally {
+      setDeletingTx(false);
+    }
+  };
+
+  // Auto-Categorization Rules handlers
+  const handleCreateRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const pattern = ruleForm.pattern.trim();
+    if (!pattern) {
+      notify('Rule match pattern is required.', 'error');
+      return;
+    }
+    if (ruleForm.matchType === 'regex') {
+      try {
+        new RegExp(pattern, 'i');
+      } catch {
+        notify('Invalid regular expression syntax.', 'error');
+        return;
+      }
+    }
+
+    setSavingRule(true);
+    try {
+      const priorityNum = Math.max(0, Math.round(Number(ruleForm.priority) || 25));
+      const payload: CreateRuleRequest = {
+        pattern,
+        matchType: ruleForm.matchType,
+        category: ruleForm.category.trim() || 'Uncategorized',
+        bucket: ruleForm.isTransfer ? 'transfer' : ruleForm.bucket,
+        merchantOverride: ruleForm.merchantOverride.trim() || null,
+        isTransfer: ruleForm.isTransfer || ruleForm.bucket === 'transfer',
+        priority: priorityNum,
+        enabled: true,
+      };
+      const res = await api.transactions.createRule(payload);
+      setRules((prev) =>
+        [...prev, res.rule].sort((a, b) => a.priority - b.priority || a.pattern.localeCompare(b.pattern)),
+      );
+      setRuleForm((prev) => ({
+        ...prev,
+        pattern: '',
+        merchantOverride: '',
+      }));
+      notify(`Added rule for "${pattern}".`, 'success');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to create rule', 'error');
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleDeleteRule = async (rule: CategorizationRule) => {
+    setDeletingRuleId(rule.id);
+    try {
+      await api.transactions.deleteRule(rule.id);
+      setRules((prev) => prev.filter((r) => r.id !== rule.id));
+      notify(`Removed rule "${rule.pattern}".`, 'info');
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to delete rule', 'error');
+    } finally {
+      setDeletingRuleId(null);
+    }
+  };
+
+  const handleApplyRulesNow = async () => {
+    setApplyingRules(true);
+    try {
+      const res = await api.transactions.applyRules();
+      notify(
+        `Applied rules & transfer pairing: ${res.updatedCount} transaction${res.updatedCount === 1 ? '' : 's'} updated.`,
+        res.updatedCount > 0 ? 'success' : 'info',
+      );
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to apply rules', 'error');
+    } finally {
+      setApplyingRules(false);
+    }
+  };
+
+  // Pagination math
+  const currentPage = Math.floor(offset / limit) + 1;
+  const totalPages = Math.max(1, Math.ceil(totalCount / limit));
+  const startRow = totalCount === 0 ? 0 : offset + 1;
+  const endRow = Math.min(totalCount, offset + transactions.length);
+
+  return (
+    <div className="stack-lg">
+      {/* Page Header */}
+      <div className="page-header">
+        <div className="page-header-copy">
+          <h1 className="page-title">Transactions</h1>
+          <p className="page-subtitle">
+            Searchable ledger across NBC &amp; NBDB accounts with inline categorization, transfer deduplication, and merchant rules.
+          </p>
+        </div>
+
+        <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => setRulesOpen(true)}
+          >
+            <SlidersHorizontal size={15} />
+            <span>Rules ({rules.length})</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={openCreateTxModal}
+          >
+            <Plus size={15} />
+            <span>Add Transaction</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="tx-summary-grid">
+        <KpiCard
+          label="Filtered Entries"
+          value={<span className="tabular-nums">{formatNumber(totalCount, 0)}</span>}
+          subtitle={
+            totalCount > 0
+              ? `Showing ${startRow}–${endRow}`
+              : 'No matching entries'
+          }
+        />
+        <KpiCard
+          label="Total Inflows (CAD)"
+          value={<MoneyText amount={totalInflowCad} colorize />}
+          subtitle={includeTransfers ? 'Includes transfers' : 'Transfers excluded'}
+        />
+        <KpiCard
+          label="Total Outflows (CAD)"
+          value={<MoneyText amount={totalOutflowCad} />}
+          subtitle={includeTransfers ? 'Includes transfers' : 'Transfers excluded'}
+        />
+        <KpiCard
+          label="Net Cash Flow (CAD)"
+          value={<MoneyText amount={netCashFlowCad} signed colorize />}
+          subtitle="Filtered inflows − outflows"
+        />
+      </div>
+
+      {/* Filter Toolbar */}
+      <section className="card tx-toolbar-card" aria-label="Transaction filters">
+        <div className="tx-filter-row">
+          <div className="field">
+            <label htmlFor="tx-search" className="field-label">
+              Search
+            </label>
+            <div className="tx-search-wrap">
+              <Search size={15} className="tx-search-icon" />
+              <input
+                id="tx-search"
+                type="text"
+                className="input input-sm tx-search-input"
+                placeholder="Merchant, description, or notes…"
+                value={searchInput}
+                onChange={(e) => setSearchInput(e.target.value)}
+              />
+              {searchInput ? (
+                <button
+                  type="button"
+                  className="tx-search-clear"
+                  onClick={() => setSearchInput('')}
+                  aria-label="Clear search"
+                >
+                  <X size={14} />
+                </button>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="field">
+            <label htmlFor="tx-account-filter" className="field-label">
+              Account
+            </label>
+            <select
+              id="tx-account-filter"
+              className="select select-sm"
+              value={accountFilter}
+              onChange={(e) => setAccountFilter(e.target.value)}
+            >
+              <option value="">All Accounts</option>
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {acc.name} ({acc.currency})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="tx-category-filter" className="field-label">
+              Category
+            </label>
+            <select
+              id="tx-category-filter"
+              className="select select-sm"
+              value={categoryFilter}
+              onChange={(e) => setCategoryFilter(e.target.value)}
+            >
+              <option value="">All Categories</option>
+              {knownCategories.map((cat) => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="tx-from-date" className="field-label">
+              From Date
+            </label>
+            <input
+              id="tx-from-date"
+              type="date"
+              className="input input-sm tabular-nums"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="tx-to-date" className="field-label">
+              To Date
+            </label>
+            <input
+              id="tx-to-date"
+              type="date"
+              className="input input-sm tabular-nums"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+            />
+          </div>
+        </div>
+
+        <div className="tx-filter-bottom">
+          <div className="tx-bucket-scroll">
+            <SegmentedControl<BucketFilter>
+              size="sm"
+              ariaLabel="Filter by bucket"
+              value={bucketFilter}
+              onChange={(next) => {
+                setBucketFilter(next);
+                if (next === 'transfer' && !includeTransfers) {
+                  setIncludeTransfers(true);
+                }
+              }}
+              options={[
+                { value: 'all', label: 'All' },
+                { value: 'needs', label: 'Needs' },
+                { value: 'wants', label: 'Wants' },
+                { value: 'savings', label: 'Savings' },
+                { value: 'income', label: 'Income' },
+                { value: 'transfer', label: 'Transfer' },
+              ]}
+            />
+          </div>
+
+          <div className="row row-wrap">
+            <label className="checkbox-row" style={{ fontSize: '0.8125rem' }}>
+              <input
+                type="checkbox"
+                checked={includeTransfers}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setIncludeTransfers(checked);
+                  if (!checked && bucketFilter === 'transfer') {
+                    setBucketFilter('all');
+                  }
+                }}
+              />
+              <span>Show Transfers</span>
+            </label>
+
+            {hasActiveFilters ? (
+              <button type="button" className="btn btn-ghost btn-sm" onClick={resetFilters}>
+                Reset Filters
+              </button>
+            ) : null}
+          </div>
+        </div>
+      </section>
+
+      {error ? (
+        <div className="card">
+          <div className="card-body row-between row-wrap">
+            <span className="text-negative">{error}</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void loadTransactions(true)}
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Ledger Table Card */}
+      <section className="card" aria-label="Transactions ledger">
+        {/* Bulk Categorize Header Bar */}
+        {selectedIds.size > 0 ? (
+          <form className="tx-bulk-bar" onSubmit={(e) => void handleBulkCategorize(e)}>
+            <div className="row-sm">
+              <strong className="tabular-nums" style={{ fontSize: '0.875rem' }}>
+                {selectedIds.size} selected
+              </strong>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => setSelectedIds(new Set())}
+              >
+                Clear
+              </button>
+            </div>
+
+            <div className="tx-bulk-controls">
+              <input
+                type="text"
+                list="tx-bulk-categories"
+                className="input input-sm"
+                style={{ width: 170 }}
+                placeholder="Category"
+                value={bulkCategory}
+                aria-label="Bulk category"
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setBulkCategory(val);
+                  const mapped = categoryBucketMap.get(val.toLowerCase());
+                  if (mapped) {
+                    setBulkBucket(mapped);
+                    setBulkIsTransfer(mapped === 'transfer');
+                  }
+                }}
+              />
+              <datalist id="tx-bulk-categories">
+                {knownCategories.map((cat) => (
+                  <option key={cat} value={cat} />
+                ))}
+              </datalist>
+
+              <select
+                className="select select-sm"
+                style={{ width: 130 }}
+                value={bulkBucket}
+                aria-label="Bulk bucket"
+                onChange={(e) => {
+                  const b = e.target.value as TransactionBucket;
+                  setBulkBucket(b);
+                  setBulkIsTransfer(b === 'transfer');
+                }}
+              >
+                <option value="needs">Needs</option>
+                <option value="wants">Wants</option>
+                <option value="savings">Savings</option>
+                <option value="income">Income</option>
+                <option value="transfer">Transfer</option>
+              </select>
+
+              <label className="checkbox-row" style={{ fontSize: '0.8125rem' }}>
+                <input
+                  type="checkbox"
+                  checked={bulkIsTransfer}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setBulkIsTransfer(checked);
+                    if (checked) setBulkBucket('transfer');
+                  }}
+                />
+                <span>Transfer</span>
+              </label>
+
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={savingBulk}
+              >
+                {savingBulk ? 'Applying…' : 'Bulk Categorize'}
+              </button>
+            </div>
+          </form>
+        ) : null}
+
+        {loading && transactions.length === 0 ? (
+          <div className="card-body stack-sm">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="skeleton-block" style={{ height: 38, width: '100%' }} />
+            ))}
+          </div>
+        ) : transactions.length === 0 ? (
+          <EmptyState
+            icon={<ArrowLeftRight size={20} />}
+            title={
+              accounts.length === 0
+                ? 'No accounts or transactions in this workspace yet'
+                : 'No transactions match these filters'
+            }
+            description={
+              accounts.length === 0
+                ? 'Add an account or import a National Bank CSV/OFX statement from Accounts & Sync, then record or sync transactions.'
+                : 'Try broadening your date range, enabling Show Transfers, or clearing the search query.'
+            }
+            action={
+              hasActiveFilters ? (
+                <button type="button" className="btn btn-secondary btn-sm" onClick={resetFilters}>
+                  Clear All Filters
+                </button>
+              ) : accounts.length > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openCreateTxModal}
+                >
+                  <Plus size={14} />
+                  <span>Add First Transaction</span>
+                </button>
+              ) : null
+            }
+          />
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table tx-table">
+              <thead>
+                <tr>
+                  <th className="tx-checkbox-col">
+                    <input
+                      ref={selectAllCheckboxRef}
+                      type="checkbox"
+                      className="tx-checkbox"
+                      checked={allOnPageSelected}
+                      onChange={toggleSelectAllOnPage}
+                      aria-label="Select all transactions on page"
+                    />
+                  </th>
+                  <th>Date</th>
+                  <th>Merchant &amp; Description</th>
+                  <th>Account</th>
+                  <th>Category</th>
+                  <th>Bucket</th>
+                  <th>Transfer</th>
+                  <th className="num">Amount</th>
+                  <th className="text-right">Actions</th>
+                </tr>
+              </thead>
+              <tbody>
+                {transactions.map((tx) => {
+                  const account = accountsById[tx.accountId];
+                  const isSelected = selectedIds.has(tx.id);
+                  const isBusy = updatingRowIds.has(tx.id);
+                  const catOptions = knownCategories.includes(tx.category)
+                    ? knownCategories
+                    : [tx.category, ...knownCategories];
+
+                  return (
+                    <tr key={tx.id} className={isSelected ? 'tx-row-selected' : undefined}>
+                      <td className="tx-checkbox-col">
+                        <input
+                          type="checkbox"
+                          className="tx-checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleRowSelection(tx.id)}
+                          aria-label={`Select ${tx.merchant || tx.description}`}
+                        />
+                      </td>
+
+                      <td className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
+                        <div className="stack-xs">
+                          <span>{formatDate(tx.date, 'medium')}</span>
+                          {tx.pending ? (
+                            <span className="text-warning" style={{ fontSize: '0.7rem' }}>
+                              Pending
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+
+                      <td>
+                        <div className="tx-merchant-cell">
+                          <span className="tx-merchant-name">{tx.merchant || tx.description}</span>
+                          {tx.description && tx.description !== tx.merchant ? (
+                            <span className="tx-merchant-desc" title={tx.description}>
+                              {tx.description}
+                            </span>
+                          ) : null}
+                          {tx.notes ? <span className="tx-merchant-notes">{tx.notes}</span> : null}
+                        </div>
+                      </td>
+
+                      <td>
+                        <StatusBadge
+                          tone="neutral"
+                          label={account ? account.name : 'Unknown account'}
+                        />
+                      </td>
+
+                      <td>
+                        <select
+                          className="select select-sm tx-inline-cat-select"
+                          value={tx.category}
+                          disabled={isBusy}
+                          aria-label={`Category for ${tx.merchant || tx.description}`}
+                          onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
+                        >
+                          {catOptions.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td>
+                        <StatusBadge
+                          tone={getBucketTone(tx.bucket)}
+                          label={getBucketLabel(tx.bucket)}
+                        />
+                      </td>
+
+                      <td>
+                        <button
+                          type="button"
+                          className={`tx-transfer-pill ${tx.isTransfer ? 'is-transfer' : ''}`}
+                          onClick={() => void handleToggleTransfer(tx)}
+                          disabled={isBusy}
+                          aria-pressed={tx.isTransfer}
+                          title={
+                            tx.transferPairId
+                              ? 'Paired internal transfer — click to unmark'
+                              : tx.isTransfer
+                                ? 'Marked as transfer — click to unmark'
+                                : 'Click to mark as internal transfer'
+                          }
+                        >
+                          <ArrowLeftRight size={12} />
+                          <span>
+                            {tx.isTransfer
+                              ? tx.transferPairId
+                                ? 'Paired'
+                                : 'Transfer'
+                              : 'Standard'}
+                          </span>
+                        </button>
+                      </td>
+
+                      <td className="num">
+                        <div className="tx-amount-cell">
+                          <MoneyText
+                            amount={tx.amount}
+                            currency={tx.currency}
+                            signed
+                            colorize={!tx.isTransfer}
+                            className={tx.isTransfer ? 'text-secondary' : ''}
+                          />
+                          {tx.currency !== 'CAD' ? (
+                            <span className="tx-amount-cad-note">
+                              ≈ <MoneyText amount={tx.amountCad} currency="CAD" signed /> CAD
+                            </span>
+                          ) : null}
+                        </div>
+                      </td>
+
+                      <td className="text-right">
+                        <div className="row-sm" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            onClick={() => openEditTxModal(tx)}
+                            aria-label={`Edit ${tx.merchant || tx.description}`}
+                            title="Edit transaction"
+                          >
+                            <Pencil size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm text-negative"
+                            onClick={() => setDeleteTxTarget(tx)}
+                            aria-label={`Delete ${tx.merchant || tx.description}`}
+                            title="Delete transaction"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+
+        {/* Pagination Controls */}
+        {totalCount > 0 ? (
+          <div className="tx-pagination-bar">
+            <div className="row-sm">
+              <span className="tx-pagination-info tabular-nums">
+                Showing <strong>{startRow}</strong>–<strong>{endRow}</strong> of{' '}
+                <strong>{formatNumber(totalCount, 0)}</strong>
+              </span>
+              <select
+                className="select select-sm"
+                style={{ width: 96 }}
+                value={limit}
+                aria-label="Rows per page"
+                onChange={(e) => setLimit(Number(e.target.value))}
+              >
+                <option value={25}>25 / page</option>
+                <option value={50}>50 / page</option>
+                <option value={100}>100 / page</option>
+              </select>
+            </div>
+
+            <div className="row-sm">
+              <span className="tx-pagination-info tabular-nums">
+                Page {currentPage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={offset <= 0}
+                onClick={() => setOffset((prev) => Math.max(0, prev - limit))}
+              >
+                <ChevronLeft size={14} />
+                <span>Previous</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={offset + limit >= totalCount}
+                onClick={() => setOffset((prev) => prev + limit)}
+              >
+                <span>Next</span>
+                <ChevronRight size={14} />
+              </button>
+            </div>
+          </div>
+        ) : null}
+      </section>
+
+      {/* Add / Edit Transaction Modal */}
+      <Modal
+        open={txModal.open}
+        onClose={() => setTxModal((prev) => ({ ...prev, open: false }))}
+        title={txModal.editingId ? 'Edit Transaction' : 'Add Transaction'}
+        subtitle="Record an expense, income deposit, or internal account transfer."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setTxModal((prev) => ({ ...prev, open: false }))}
+              disabled={savingTx}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="transaction-modal-form"
+              className="btn btn-primary"
+              disabled={savingTx || accounts.length === 0}
+            >
+              {savingTx
+                ? 'Saving…'
+                : txModal.editingId
+                  ? 'Save Changes'
+                  : 'Add Transaction'}
+            </button>
+          </>
+        }
+      >
+        {accounts.length === 0 ? (
+          <EmptyState
+            compact
+            title="No accounts available"
+            description="Create an account in Accounts & Sync first before recording manual transactions."
+          />
+        ) : (
+          <form
+            id="transaction-modal-form"
+            className="stack-md"
+            onSubmit={(e) => void handleSaveTransaction(e)}
+          >
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="tx-modal-account" className="field-label">
+                  Account
+                </label>
+                <select
+                  id="tx-modal-account"
+                  className="select"
+                  value={txModal.accountId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    const acc = accountsById[nextId];
+                    setTxModal({
+                      ...txModal,
+                      accountId: nextId,
+                      currency: acc?.currency ?? txModal.currency,
+                    });
+                  }}
+                  required
+                >
+                  {accounts.map((acc) => (
+                    <option key={acc.id} value={acc.id}>
+                      {acc.name} ({acc.currency})
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="field">
+                <label htmlFor="tx-modal-date" className="field-label">
+                  Date
+                </label>
+                <input
+                  id="tx-modal-date"
+                  type="date"
+                  className="input tabular-nums"
+                  value={txModal.date}
+                  onChange={(e) => setTxModal({ ...txModal, date: e.target.value })}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <span className="field-label">Direction</span>
+                <SegmentedControl<'expense' | 'income'>
+                  ariaLabel="Transaction direction"
+                  value={txModal.direction}
+                  onChange={(dir) =>
+                    setTxModal({
+                      ...txModal,
+                      direction: dir,
+                      bucket:
+                        txModal.isTransfer
+                          ? 'transfer'
+                          : dir === 'income'
+                            ? 'income'
+                            : txModal.bucket === 'income'
+                              ? 'wants'
+                              : txModal.bucket,
+                    })
+                  }
+                  options={[
+                    {
+                      value: 'expense',
+                      label: txModal.isTransfer ? 'Outflow (-)' : 'Expense (-)',
+                    },
+                    {
+                      value: 'income',
+                      label: txModal.isTransfer ? 'Inflow (+)' : 'Income (+)',
+                    },
+                  ]}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="tx-modal-amount" className="field-label">
+                  Amount ({txModal.currency})
+                </label>
+                <div className="input-group">
+                  <span className="input-group-addon">
+                    {txModal.direction === 'expense' ? '-$' : '+$'}
+                  </span>
+                  <input
+                    id="tx-modal-amount"
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    className="input tabular-nums"
+                    placeholder="0.00"
+                    value={txModal.amountAbs}
+                    onChange={(e) => setTxModal({ ...txModal, amountAbs: e.target.value })}
+                    required
+                  />
+                  <select
+                    className="select"
+                    style={{ width: 84, borderRadius: '0 var(--radius-sm) var(--radius-sm) 0' }}
+                    value={txModal.currency}
+                    aria-label="Currency"
+                    onChange={(e) =>
+                      setTxModal({ ...txModal, currency: e.target.value as Currency })
+                    }
+                  >
+                    <option value="CAD">CAD</option>
+                    <option value="USD">USD</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="tx-modal-merchant" className="field-label">
+                  Merchant
+                </label>
+                <input
+                  id="tx-modal-merchant"
+                  type="text"
+                  className="input"
+                  placeholder="e.g., IGA, Hydro-Québec, Tim Hortons"
+                  value={txModal.merchant}
+                  onChange={(e) => setTxModal({ ...txModal, merchant: e.target.value })}
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="tx-modal-description" className="field-label">
+                  Statement Description
+                </label>
+                <input
+                  id="tx-modal-description"
+                  type="text"
+                  className="input"
+                  placeholder="e.g., IGA EXTRA MARCHE RACHEL"
+                  value={txModal.description}
+                  onChange={(e) => setTxModal({ ...txModal, description: e.target.value })}
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="tx-modal-category" className="field-label">
+                  Category
+                </label>
+                <input
+                  id="tx-modal-category"
+                  type="text"
+                  list="tx-modal-categories"
+                  className="input"
+                  value={txModal.category}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    const mapped = categoryBucketMap.get(val.toLowerCase());
+                    setTxModal({
+                      ...txModal,
+                      category: val,
+                      bucket: mapped ?? txModal.bucket,
+                      isTransfer: mapped ? mapped === 'transfer' : txModal.isTransfer,
+                    });
+                  }}
+                />
+                <datalist id="tx-modal-categories">
+                  {knownCategories.map((cat) => (
+                    <option key={cat} value={cat} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="field">
+                <label htmlFor="tx-modal-bucket" className="field-label">
+                  Bucket
+                </label>
+                <select
+                  id="tx-modal-bucket"
+                  className="select"
+                  value={txModal.isTransfer ? 'transfer' : txModal.bucket}
+                  onChange={(e) => {
+                    const b = e.target.value as TransactionBucket;
+                    setTxModal({
+                      ...txModal,
+                      bucket: b,
+                      isTransfer: b === 'transfer',
+                    });
+                  }}
+                >
+                  <option value="needs">Needs</option>
+                  <option value="wants">Wants</option>
+                  <option value="savings">Savings</option>
+                  <option value="income">Income</option>
+                  <option value="transfer">Transfer</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="row row-wrap">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={txModal.isTransfer}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setTxModal({
+                      ...txModal,
+                      isTransfer: checked,
+                      bucket: checked
+                        ? 'transfer'
+                        : txModal.direction === 'income'
+                          ? 'income'
+                          : 'wants',
+                    });
+                  }}
+                />
+                <span>Internal Transfer (exclude from spending/income totals)</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={txModal.isRecurring}
+                  onChange={(e) => setTxModal({ ...txModal, isRecurring: e.target.checked })}
+                />
+                <span>Recurring</span>
+              </label>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={txModal.pending}
+                  onChange={(e) => setTxModal({ ...txModal, pending: e.target.checked })}
+                />
+                <span>Pending</span>
+              </label>
+            </div>
+
+            <div className="field">
+              <label htmlFor="tx-modal-notes" className="field-label">
+                Notes (optional)
+              </label>
+              <textarea
+                id="tx-modal-notes"
+                className="textarea"
+                placeholder="Optional memo or split details…"
+                value={txModal.notes}
+                onChange={(e) => setTxModal({ ...txModal, notes: e.target.value })}
+              />
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Delete Transaction Confirmation Modal */}
+      <Modal
+        open={deleteTxTarget !== null}
+        onClose={() => setDeleteTxTarget(null)}
+        title="Delete Transaction"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setDeleteTxTarget(null)}
+              disabled={deletingTx}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleConfirmDeleteTx()}
+              disabled={deletingTx}
+            >
+              {deletingTx ? 'Deleting…' : 'Delete Transaction'}
+            </button>
+          </>
+        }
+      >
+        {deleteTxTarget ? (
+          <div className="stack-sm">
+            <p className="text-secondary">
+              Permanently remove{' '}
+              <strong>{deleteTxTarget.merchant || deleteTxTarget.description}</strong> (
+              <MoneyText
+                amount={deleteTxTarget.amount}
+                currency={deleteTxTarget.currency}
+                signed
+              />
+              ) on {formatDate(deleteTxTarget.date, 'medium')}?
+            </p>
+            {deleteTxTarget.transferPairId ? (
+              <p className="field-hint">
+                Note: This entry is paired with an internal transfer leg; deleting it will unlink the pair.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
+
+      {/* Auto-Categorization Rules Slide-Over Panel */}
+      {rulesOpen ? (
+        <div
+          className="tx-drawer-backdrop"
+          role="presentation"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) {
+              setRulesOpen(false);
+            }
+          }}
+        >
+          <aside
+            className="tx-drawer-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="rules-drawer-title"
+          >
+            <div className="tx-drawer-header">
+              <div>
+                <h2 id="rules-drawer-title" className="modal-title">
+                  Auto-Categorization Rules
+                </h2>
+                <p className="modal-subtitle">
+                  Automatically classify imported or existing transactions by merchant/description pattern and detect transfer pairs.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm"
+                onClick={() => setRulesOpen(false)}
+                aria-label="Close rules panel"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="tx-drawer-body">
+              <div className="subtle-panel row-between row-wrap">
+                <div className="stack-xs">
+                  <strong style={{ fontSize: '0.875rem' }}>
+                    {rules.length} active rule{rules.length === 1 ? '' : 's'}
+                  </strong>
+                  <span className="text-secondary" style={{ fontSize: '0.8125rem' }}>
+                    Runs rules in priority order and links matching internal transfers across accounts.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => void handleApplyRulesNow()}
+                  disabled={applyingRules}
+                >
+                  <Sparkles size={14} />
+                  <span>{applyingRules ? 'Applying…' : 'Apply Rules Now'}</span>
+                </button>
+              </div>
+
+              {/* Add Rule Form */}
+              <form
+                className="card"
+                style={{ padding: '16px 18px' }}
+                onSubmit={(e) => void handleCreateRule(e)}
+              >
+                <div className="stack-md">
+                  <div className="row-between">
+                    <h3 className="section-heading" style={{ fontSize: '1rem' }}>
+                      Add Categorization Rule
+                    </h3>
+                  </div>
+
+                  <div className="tx-rule-form-grid">
+                    <div className="field">
+                      <label htmlFor="rule-pattern" className="field-label">
+                        Match Pattern
+                      </label>
+                      <input
+                        id="rule-pattern"
+                        type="text"
+                        className="input input-sm font-mono"
+                        placeholder="e.g., COSTCO or ^HYDRO"
+                        value={ruleForm.pattern}
+                        onChange={(e) => setRuleForm({ ...ruleForm, pattern: e.target.value })}
+                        required
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="rule-match-type" className="field-label">
+                        Match Type
+                      </label>
+                      <select
+                        id="rule-match-type"
+                        className="select select-sm"
+                        value={ruleForm.matchType}
+                        onChange={(e) =>
+                          setRuleForm({
+                            ...ruleForm,
+                            matchType: e.target.value as CategorizationRule['matchType'],
+                          })
+                        }
+                      >
+                        <option value="contains">Contains</option>
+                        <option value="starts_with">Starts with</option>
+                        <option value="regex">Regex</option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="rule-category" className="field-label">
+                        Category
+                      </label>
+                      <input
+                        id="rule-category"
+                        type="text"
+                        list="tx-rule-categories"
+                        className="input input-sm"
+                        value={ruleForm.category}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          const mapped = categoryBucketMap.get(val.toLowerCase());
+                          setRuleForm({
+                            ...ruleForm,
+                            category: val,
+                            bucket: mapped ?? ruleForm.bucket,
+                            isTransfer: mapped ? mapped === 'transfer' : ruleForm.isTransfer,
+                          });
+                        }}
+                        required
+                      />
+                      <datalist id="tx-rule-categories">
+                        {knownCategories.map((cat) => (
+                          <option key={cat} value={cat} />
+                        ))}
+                      </datalist>
+                    </div>
+                  </div>
+
+                  <div className="tx-rule-form-grid">
+                    <div className="field">
+                      <label htmlFor="rule-merchant" className="field-label">
+                        Merchant Override (optional)
+                      </label>
+                      <input
+                        id="rule-merchant"
+                        type="text"
+                        className="input input-sm"
+                        placeholder="Clean merchant name"
+                        value={ruleForm.merchantOverride}
+                        onChange={(e) =>
+                          setRuleForm({ ...ruleForm, merchantOverride: e.target.value })
+                        }
+                      />
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="rule-bucket" className="field-label">
+                        Bucket
+                      </label>
+                      <select
+                        id="rule-bucket"
+                        className="select select-sm"
+                        value={ruleForm.isTransfer ? 'transfer' : ruleForm.bucket}
+                        onChange={(e) => {
+                          const b = e.target.value as TransactionBucket;
+                          setRuleForm({
+                            ...ruleForm,
+                            bucket: b,
+                            isTransfer: b === 'transfer',
+                          });
+                        }}
+                      >
+                        <option value="needs">Needs</option>
+                        <option value="wants">Wants</option>
+                        <option value="savings">Savings</option>
+                        <option value="income">Income</option>
+                        <option value="transfer">Transfer</option>
+                      </select>
+                    </div>
+
+                    <div className="field">
+                      <label htmlFor="rule-priority" className="field-label">
+                        Priority (lower runs first)
+                      </label>
+                      <input
+                        id="rule-priority"
+                        type="number"
+                        min="0"
+                        max="1000"
+                        className="input input-sm tabular-nums"
+                        value={ruleForm.priority}
+                        onChange={(e) => setRuleForm({ ...ruleForm, priority: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="row-between row-wrap">
+                    <label className="checkbox-row" style={{ fontSize: '0.8125rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={ruleForm.isTransfer}
+                        onChange={(e) => {
+                          const checked = e.target.checked;
+                          setRuleForm({
+                            ...ruleForm,
+                            isTransfer: checked,
+                            bucket: checked ? 'transfer' : ruleForm.bucket === 'transfer' ? 'wants' : ruleForm.bucket,
+                          });
+                        }}
+                      />
+                      <span>Mark matched rows as internal transfer</span>
+                    </label>
+
+                    <button type="submit" className="btn btn-secondary btn-sm" disabled={savingRule}>
+                      <Plus size={14} />
+                      <span>{savingRule ? 'Adding…' : 'Add Rule'}</span>
+                    </button>
+                  </div>
+                </div>
+              </form>
+
+              {/* Rules List */}
+              <div className="card">
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Pattern</th>
+                        <th>Match</th>
+                        <th>Category / Bucket</th>
+                        <th>Merchant Override</th>
+                        <th className="text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {rules.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="text-muted text-center">
+                            No rules configured yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        rules.map((rule) => (
+                          <tr key={rule.id}>
+                            <td>
+                              <span className="font-mono" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                                {rule.pattern}
+                              </span>
+                            </td>
+                            <td>
+                              <StatusBadge tone="neutral" label={rule.matchType} />
+                            </td>
+                            <td>
+                              <div className="row-sm row-wrap">
+                                <span style={{ fontSize: '0.8125rem' }}>{rule.category}</span>
+                                <StatusBadge
+                                  tone={getBucketTone(rule.bucket)}
+                                  label={getBucketLabel(rule.bucket)}
+                                />
+                                {rule.isTransfer ? (
+                                  <StatusBadge tone="benchmark" label="Transfer" />
+                                ) : null}
+                              </div>
+                            </td>
+                            <td className="text-secondary" style={{ fontSize: '0.8125rem' }}>
+                              {rule.merchantOverride || '—'}
+                            </td>
+                            <td className="text-right">
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm text-negative"
+                                onClick={() => void handleDeleteRule(rule)}
+                                disabled={deletingRuleId === rule.id}
+                                aria-label={`Delete rule ${rule.pattern}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </aside>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+export default TransactionsPage;

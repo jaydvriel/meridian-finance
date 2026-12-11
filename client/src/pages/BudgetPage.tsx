@@ -1,0 +1,2853 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Pencil,
+  Plus,
+  Sparkles,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  computeSalarySummary,
+  type BudgetPacingStatus,
+  type PacingBudgetCategoryStatus,
+} from '@shared/analytics/budget';
+import type {
+  BudgetOverviewResponse,
+  CreateBudgetCategoryRequest,
+  CreateRecurringItemRequest,
+  CreateSavingsGoalRequest,
+  DashboardAccountSummary,
+} from '@shared/types/api';
+import type {
+  PayFrequency,
+  RecurringCadence,
+  RecurringItem,
+  SalaryDeduction,
+  SalaryProfile,
+  SavingsGoal,
+  TransactionBucket,
+} from '@shared/types/finance';
+import { ApiError, api } from '../api/client';
+import {
+  EmptyState,
+  KpiCard,
+  Modal,
+  MoneyText,
+  SegmentedControl,
+  StatusBadge,
+  type StatusTone,
+} from '../components/ui';
+import { useApp } from '../context/AppContext';
+import {
+  formatDate,
+  formatPct,
+  getBucketLabel,
+  getCadenceLabel,
+  getPayFrequencyLabel,
+} from '../utils/format';
+import './BudgetPage.css';
+
+const DEMO_DEFAULT_MONTH = '2026-12';
+const DEMO_AS_OF_DATE = '2026-12-11';
+
+const PROVINCES = [
+  { code: 'QC', name: 'Quebec (QC)' },
+  { code: 'ON', name: 'Ontario (ON)' },
+  { code: 'BC', name: 'British Columbia (BC)' },
+  { code: 'AB', name: 'Alberta (AB)' },
+  { code: 'MB', name: 'Manitoba (MB)' },
+  { code: 'SK', name: 'Saskatchewan (SK)' },
+  { code: 'NS', name: 'Nova Scotia (NS)' },
+  { code: 'NB', name: 'New Brunswick (NB)' },
+  { code: 'NL', name: 'Newfoundland & Labrador (NL)' },
+  { code: 'PE', name: 'Prince Edward Island (PE)' },
+];
+
+const CATEGORY_SWATCHES = [
+  '#14634B',
+  '#2C5973',
+  '#B47B2B',
+  '#B84A39',
+  '#4A7C6F',
+  '#6E5A4F',
+  '#2563eb',
+  '#10b981',
+  '#0ea5e9',
+  '#f59e0b',
+  '#9A5848',
+];
+
+const DEDUCTION_PRESETS: Array<{
+  label: string;
+  kind: SalaryDeduction['kind'];
+  defaultAmount: number;
+}> = [
+  { label: 'Federal Income Tax', kind: 'tax', defaultAmount: 412.5 },
+  { label: 'Quebec Provincial Tax', kind: 'tax', defaultAmount: 478.2 },
+  { label: 'QPP / CPP', kind: 'statutory', defaultAmount: 196.4 },
+  { label: 'EI (Assurance-emploi)', kind: 'statutory', defaultAmount: 45.2 },
+  { label: 'QPIP (RQAP)', kind: 'statutory', defaultAmount: 17.04 },
+  { label: 'Group Health & Dental', kind: 'benefit', defaultAmount: 42.5 },
+];
+
+function getCurrentMonthYYYYMM(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  return `${y}-${m}`;
+}
+
+function getTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function shiftMonthYYYYMM(ym: string, delta: number): string {
+  const [yStr, mStr] = ym.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return ym;
+  const total = year * 12 + (month - 1) + delta;
+  const nextYear = Math.floor(total / 12);
+  const nextMonth = ((total % 12) + 12) % 12;
+  return `${nextYear}-${String(nextMonth + 1).padStart(2, '0')}`;
+}
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+interface MonthPacingInfo {
+  dayOfMonth: number;
+  daysInMonth: number;
+  elapsedRatio: number;
+  elapsedPct: number;
+  state: 'past' | 'current' | 'future';
+}
+
+function computeMonthPacing(monthYYYYMM: string, workspace: 'demo' | 'live'): MonthPacingInfo {
+  const [yStr, mStr] = monthYYYYMM.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return { dayOfMonth: 30, daysInMonth: 30, elapsedRatio: 1, elapsedPct: 100, state: 'past' };
+  }
+
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const refDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
+  const refMonth = refDate.slice(0, 7);
+
+  if (monthYYYYMM < refMonth) {
+    return { dayOfMonth: daysInMonth, daysInMonth, elapsedRatio: 1, elapsedPct: 100, state: 'past' };
+  }
+  if (monthYYYYMM > refMonth) {
+    return { dayOfMonth: 0, daysInMonth, elapsedRatio: 0, elapsedPct: 0, state: 'future' };
+  }
+
+  const rawDay = Number(refDate.slice(8, 10));
+  const dayOfMonth = Number.isFinite(rawDay)
+    ? Math.min(daysInMonth, Math.max(1, rawDay))
+    : daysInMonth;
+  const elapsedRatio = dayOfMonth / daysInMonth;
+  return {
+    dayOfMonth,
+    daysInMonth,
+    elapsedRatio,
+    elapsedPct: Math.round(elapsedRatio * 1000) / 10,
+    state: 'current',
+  };
+}
+
+function computeFallbackPacingStatus(
+  spentCad: number,
+  monthlyLimit: number,
+  elapsedRatio: number,
+): BudgetPacingStatus {
+  if (monthlyLimit > 0 ? spentCad > monthlyLimit : spentCad > 0) {
+    return 'over';
+  }
+  let pacingRatio = 0;
+  if (monthlyLimit > 0 && elapsedRatio > 0) {
+    pacingRatio = spentCad / (monthlyLimit * elapsedRatio);
+  } else if (monthlyLimit > 0 && elapsedRatio === 0) {
+    pacingRatio = spentCad > 0 ? spentCad / monthlyLimit : 0;
+  } else if (spentCad > 0) {
+    pacingRatio = 1;
+  }
+  return pacingRatio > 1.05 ? 'watch' : 'on_track';
+}
+
+function getBucketTone(bucket: TransactionBucket): StatusTone {
+  switch (bucket) {
+    case 'needs':
+      return 'benchmark';
+    case 'wants':
+      return 'warning';
+    case 'savings':
+    case 'income':
+      return 'positive';
+    case 'transfer':
+      return 'neutral';
+  }
+}
+
+function getPacingBadgeProps(status: BudgetPacingStatus): { tone: StatusTone; label: string } {
+  switch (status) {
+    case 'over':
+      return { tone: 'negative', label: 'Over Budget' };
+    case 'watch':
+      return { tone: 'warning', label: 'Watch' };
+    case 'on_track':
+      return { tone: 'positive', label: 'On Track' };
+  }
+}
+
+function getDeductionKindLabel(kind: SalaryDeduction['kind']): string {
+  switch (kind) {
+    case 'tax':
+      return 'Income Tax';
+    case 'statutory':
+      return 'Statutory';
+    case 'benefit':
+      return 'Benefits';
+    case 'retirement_match':
+      return 'Employer Match';
+    case 'other':
+      return 'Other';
+  }
+}
+
+function formatMonthsToGoal(months: number): string {
+  if (months <= 0) return 'Reached';
+  if (months < 12) return `${months} mo`;
+  const years = Math.floor(months / 12);
+  const rem = months % 12;
+  return rem === 0 ? `${years} yr` : `${years} yr ${rem} mo`;
+}
+
+type CategoryFilter = 'all' | 'needs' | 'wants' | 'savings';
+
+interface SalaryDraft {
+  name: string;
+  province: string;
+  payFrequency: PayFrequency;
+  grossPerPay: string;
+  employerMatchPerPay: string;
+  autoCalcNet: boolean;
+  manualNetPerPay: string;
+  deductions: Array<{
+    id: string;
+    label: string;
+    kind: SalaryDeduction['kind'];
+    amount: string;
+  }>;
+}
+
+interface CategoryModalState {
+  open: boolean;
+  editingId: string | null;
+  name: string;
+  bucket: TransactionBucket;
+  monthlyLimit: string;
+  color: string;
+}
+
+interface RecurringModalState {
+  open: boolean;
+  editingId: string | null;
+  name: string;
+  merchant: string;
+  amount: string;
+  isIncome: boolean;
+  cadence: RecurringCadence;
+  category: string;
+  bucket: TransactionBucket;
+  nextDueDate: string;
+  accountId: string;
+  active: boolean;
+}
+
+interface GoalModalState {
+  open: boolean;
+  editingId: string | null;
+  name: string;
+  targetAmount: string;
+  currentAmount: string;
+  monthlyContribution: string;
+  targetDate: string;
+  linkedAccountId: string;
+  priority: string;
+}
+
+type DeleteTarget =
+  | { kind: 'category'; id: string; name: string }
+  | { kind: 'recurring'; id: string; name: string }
+  | { kind: 'goal'; id: string; name: string }
+  | null;
+
+export function BudgetPage() {
+  const { workspace, refreshKey, notify } = useApp();
+
+  const defaultMonth = workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM();
+  const [month, setMonth] = useState<string>(defaultMonth);
+  const prevWorkspaceRef = useRef(workspace);
+
+  useEffect(() => {
+    if (prevWorkspaceRef.current !== workspace) {
+      prevWorkspaceRef.current = workspace;
+      setMonth(workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM());
+    }
+  }, [workspace]);
+
+  const [overview, setOverview] = useState<BudgetOverviewResponse | null>(null);
+  const [accounts, setAccounts] = useState<DashboardAccountSummary[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  // Category UI state
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [inlineLimitId, setInlineLimitId] = useState<string | null>(null);
+  const [inlineLimitValue, setInlineLimitValue] = useState<string>('');
+  const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
+
+  // Recurring auto-detect state
+  const [autoDetecting, setAutoDetecting] = useState<boolean>(false);
+
+  // Salary Editor Modal
+  const [salaryModalOpen, setSalaryModalOpen] = useState<boolean>(false);
+  const [salaryDraft, setSalaryDraft] = useState<SalaryDraft | null>(null);
+  const [savingSalary, setSavingSalary] = useState<boolean>(false);
+
+  // Category Modal
+  const [categoryModal, setCategoryModal] = useState<CategoryModalState>({
+    open: false,
+    editingId: null,
+    name: '',
+    bucket: 'needs',
+    monthlyLimit: '250',
+    color: CATEGORY_SWATCHES[0],
+  });
+  const [savingCategory, setSavingCategory] = useState<boolean>(false);
+
+  // Recurring Modal
+  const [recurringModal, setRecurringModal] = useState<RecurringModalState>({
+    open: false,
+    editingId: null,
+    name: '',
+    merchant: '',
+    amount: '',
+    isIncome: false,
+    cadence: 'monthly',
+    category: 'Subscriptions',
+    bucket: 'wants',
+    nextDueDate: workspace === 'demo' ? '2026-12-18' : getTodayIso(),
+    accountId: '',
+    active: true,
+  });
+  const [savingRecurring, setSavingRecurring] = useState<boolean>(false);
+
+  // Goal Modal
+  const [goalModal, setGoalModal] = useState<GoalModalState>({
+    open: false,
+    editingId: null,
+    name: '',
+    targetAmount: '',
+    currentAmount: '0',
+    monthlyContribution: '250',
+    targetDate: '',
+    linkedAccountId: '',
+    priority: '1',
+  });
+  const [savingGoal, setSavingGoal] = useState<boolean>(false);
+
+  // Delete confirmation modal
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
+  const [deleting, setDeleting] = useState<boolean>(false);
+
+  const loadBudgetData = useCallback(
+    async (targetMonth: string, showSpinner = false) => {
+      if (showSpinner) setLoading(true);
+      setError(null);
+      try {
+        const [budgetRes, accountsRes] = await Promise.all([
+          api.budget.overview(targetMonth),
+          api.accounts.list(),
+        ]);
+        setOverview(budgetRes);
+        setAccounts(accountsRes.accounts);
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to load budget overview';
+        setError(msg);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    void loadBudgetData(month, overview === null);
+  }, [loadBudgetData, month, refreshKey, workspace]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const accountsById = useMemo(() => {
+    const map: Record<string, DashboardAccountSummary> = {};
+    for (const acc of accounts) {
+      map[acc.id] = acc;
+    }
+    return map;
+  }, [accounts]);
+
+  const monthPacing = useMemo(() => computeMonthPacing(month, workspace), [month, workspace]);
+
+  const salaryProfile = overview?.salaryProfile ?? null;
+  const salarySummary = useMemo(() => computeSalarySummary(salaryProfile), [salaryProfile]);
+
+  const employeeDeductions = useMemo(() => {
+    if (!salaryProfile) return [];
+    return salaryProfile.deductions.filter(
+      (d) => !d.isEmployerMatch && d.kind !== 'retirement_match',
+    );
+  }, [salaryProfile]);
+
+  const salaryBreakdownSegments = useMemo(() => {
+    if (!salaryProfile || salaryProfile.grossPerPay <= 0) {
+      return { netPct: 0, taxPct: 0, statutoryPct: 0, benefitPct: 0 };
+    }
+    const gross = salaryProfile.grossPerPay;
+    const taxSum = employeeDeductions
+      .filter((d) => d.kind === 'tax')
+      .reduce((s, d) => s + d.amount, 0);
+    const statutorySum = employeeDeductions
+      .filter((d) => d.kind === 'statutory')
+      .reduce((s, d) => s + d.amount, 0);
+    const benefitSum = employeeDeductions
+      .filter((d) => d.kind === 'benefit' || d.kind === 'other')
+      .reduce((s, d) => s + d.amount, 0);
+
+    const netPct = Math.max(0, Math.min(100, (salaryProfile.netPerPay / gross) * 100));
+    const taxPct = Math.max(0, Math.min(100 - netPct, (taxSum / gross) * 100));
+    const statutoryPct = Math.max(0, Math.min(100 - netPct - taxPct, (statutorySum / gross) * 100));
+    const benefitPct = Math.max(
+      0,
+      Math.min(100 - netPct - taxPct - statutoryPct, (benefitSum / gross) * 100),
+    );
+    return { netPct, taxPct, statutoryPct, benefitPct };
+  }, [employeeDeductions, salaryProfile]);
+
+  // Top KPI calculations
+  const actualIncome = overview?.actualIncomeThisMonthCad ?? 0;
+  const totalSpent = overview?.totalSpentThisMonthCad ?? 0;
+  const totalBudgeted = overview?.totalBudgetedCad ?? 0;
+  const netSavings = round2(actualIncome - totalSpent);
+  const savingsRatePct = actualIncome > 0 ? (netSavings / actualIncome) * 100 : 0;
+  const budgetUtilizationPct =
+    totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : totalSpent > 0 ? 100 : 0;
+
+  // Filtered categories
+  const visibleCategories = useMemo(() => {
+    if (!overview) return [];
+    if (categoryFilter === 'all') return overview.categories;
+    return overview.categories.filter((c) => c.bucket === categoryFilter);
+  }, [categoryFilter, overview]);
+
+  const filteredCategoryTotals = useMemo(() => {
+    const budgeted = visibleCategories.reduce((sum, c) => sum + c.monthlyLimit, 0);
+    const spent = visibleCategories.reduce((sum, c) => sum + c.spentCad, 0);
+    return { budgeted: round2(budgeted), spent: round2(spent), remaining: round2(budgeted - spent) };
+  }, [visibleCategories]);
+
+  // Recurring totals
+  const recurringIncomeMonthlyCad = useMemo(() => {
+    if (!overview) return 0;
+    const sum = overview.recurringItems
+      .filter((r) => r.active && r.isIncome)
+      .reduce((acc, r) => {
+        switch (r.cadence) {
+          case 'weekly':
+            return acc + r.amount * (52 / 12);
+          case 'biweekly':
+            return acc + r.amount * (26 / 12);
+          case 'monthly':
+            return acc + r.amount;
+          case 'quarterly':
+            return acc + r.amount / 3;
+          case 'annual':
+            return acc + r.amount / 12;
+        }
+      }, 0);
+    return round2(sum);
+  }, [overview]);
+
+  // Split bar normalized widths
+  const splitVisualPcts = useMemo(() => {
+    const breakdown = overview?.bucketBreakdown ?? [];
+    const needs = breakdown.find((b) => b.bucket === 'needs')?.actualPct ?? 0;
+    const wants = breakdown.find((b) => b.bucket === 'wants')?.actualPct ?? 0;
+    const savings = breakdown.find((b) => b.bucket === 'savings')?.actualPct ?? 0;
+    const total = needs + wants + savings;
+    if (total <= 0) {
+      return { needsW: 0, wantsW: 0, savingsW: 0, hasData: false };
+    }
+    return {
+      needsW: (needs / total) * 100,
+      wantsW: (wants / total) * 100,
+      savingsW: (savings / total) * 100,
+      hasData: true,
+    };
+  }, [overview]);
+
+  // ---- Salary Editor handlers ----
+  const openSalaryModal = () => {
+    if (salaryProfile) {
+      const empDeds = salaryProfile.deductions
+        .filter((d) => !d.isEmployerMatch && d.kind !== 'retirement_match')
+        .map((d) => ({
+          id: d.id,
+          label: d.label,
+          kind: d.kind,
+          amount: String(d.amount),
+        }));
+      const empSum = empDeds.reduce((s, d) => s + (Number(d.amount) || 0), 0);
+      const calcNet = Math.max(0, round2(salaryProfile.grossPerPay - empSum));
+      const matchesAuto = Math.abs(calcNet - salaryProfile.netPerPay) < 0.05;
+      setSalaryDraft({
+        name: salaryProfile.name,
+        province: salaryProfile.province || 'QC',
+        payFrequency: salaryProfile.payFrequency,
+        grossPerPay: String(salaryProfile.grossPerPay),
+        employerMatchPerPay: String(salaryProfile.employerMatchPerPay),
+        autoCalcNet: matchesAuto,
+        manualNetPerPay: String(salaryProfile.netPerPay),
+        deductions: empDeds,
+      });
+    } else {
+      setSalaryDraft({
+        name: 'Primary Paycheque',
+        province: 'QC',
+        payFrequency: 'biweekly',
+        grossPerPay: '3000',
+        employerMatchPerPay: '120',
+        autoCalcNet: true,
+        manualNetPerPay: '2000',
+        deductions: [
+          { id: 'ded-fed-tax', label: 'Federal Income Tax', kind: 'tax', amount: '350' },
+          { id: 'ded-prov-tax', label: 'Quebec Provincial Tax', kind: 'tax', amount: '410' },
+          { id: 'ded-qpp', label: 'QPP / CPP', kind: 'statutory', amount: '170' },
+          { id: 'ded-ei', label: 'EI (Assurance-emploi)', kind: 'statutory', amount: '40' },
+        ],
+      });
+    }
+    setSalaryModalOpen(true);
+  };
+
+  const salaryDraftPreview = useMemo(() => {
+    if (!salaryDraft) return null;
+    const gross = Math.max(0, Number(salaryDraft.grossPerPay) || 0);
+    const match = Math.max(0, Number(salaryDraft.employerMatchPerPay) || 0);
+    const parsedDeds: SalaryDeduction[] = salaryDraft.deductions
+      .filter((d) => d.label.trim().length > 0)
+      .map((d) => ({
+        id: d.id,
+        label: d.label.trim(),
+        kind: d.kind,
+        amount: Math.max(0, Number(d.amount) || 0),
+      }));
+    const empDedSum = parsedDeds.reduce((s, d) => s + d.amount, 0);
+    const net = salaryDraft.autoCalcNet
+      ? Math.max(0, round2(gross - empDedSum))
+      : Math.max(0, Number(salaryDraft.manualNetPerPay) || 0);
+
+    const fullDeductions: SalaryDeduction[] =
+      match > 0
+        ? [
+            ...parsedDeds,
+            {
+              id: 'ded-rrsp-match',
+              label: 'Employer RRSP Match',
+              amount: match,
+              kind: 'retirement_match',
+              isEmployerMatch: true,
+            },
+          ]
+        : parsedDeds;
+
+    const profile: SalaryProfile = {
+      id: salaryProfile?.id ?? 'draft',
+      workspace,
+      name: salaryDraft.name.trim() || 'Primary Paycheque',
+      payFrequency: salaryDraft.payFrequency,
+      grossPerPay: gross,
+      netPerPay: net,
+      deductions: fullDeductions,
+      employerMatchPerPay: match,
+      province: salaryDraft.province,
+      updatedAt: '',
+    };
+
+    return {
+      profile,
+      summary: computeSalarySummary(profile),
+      employeeDeductionsPerPay: round2(empDedSum),
+    };
+  }, [salaryDraft, salaryProfile?.id, workspace]);
+
+  const handleAddDeductionRow = (preset?: {
+    label: string;
+    kind: SalaryDeduction['kind'];
+    defaultAmount: number;
+  }) => {
+    if (!salaryDraft) return;
+    const id = `ded-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setSalaryDraft({
+      ...salaryDraft,
+      deductions: [
+        ...salaryDraft.deductions,
+        {
+          id,
+          label: preset?.label ?? '',
+          kind: preset?.kind ?? 'other',
+          amount: preset ? String(preset.defaultAmount) : '0',
+        },
+      ],
+    });
+  };
+
+  const handleLoadQuebecSampleSalary = () => {
+    setSalaryDraft({
+      name: 'Quebec Bi-Weekly Salary',
+      province: 'QC',
+      payFrequency: 'biweekly',
+      grossPerPay: '3450',
+      employerMatchPerPay: '138',
+      autoCalcNet: true,
+      manualNetPerPay: '2258.16',
+      deductions: [
+        { id: 'ded-fed-tax', label: 'Federal Income Tax', kind: 'tax', amount: '412.50' },
+        { id: 'ded-qc-tax', label: 'Quebec Provincial Tax', kind: 'tax', amount: '478.20' },
+        { id: 'ded-qpp', label: 'QPP (RRQ)', kind: 'statutory', amount: '196.40' },
+        { id: 'ded-ei', label: 'EI (Assurance-emploi)', kind: 'statutory', amount: '45.20' },
+        { id: 'ded-qpip', label: 'QPIP (RQAP)', kind: 'statutory', amount: '17.04' },
+        { id: 'ded-health', label: 'Group Health & Dental', kind: 'benefit', amount: '42.50' },
+      ],
+    });
+  };
+
+  const handleSaveSalary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!salaryDraft || !salaryDraftPreview) return;
+    if (!salaryDraft.name.trim()) {
+      notify('Please enter a salary profile name.', 'error');
+      return;
+    }
+
+    setSavingSalary(true);
+    try {
+      await api.budget.upsertSalary({
+        name: salaryDraftPreview.profile.name,
+        payFrequency: salaryDraftPreview.profile.payFrequency,
+        grossPerPay: salaryDraftPreview.profile.grossPerPay,
+        netPerPay: salaryDraftPreview.profile.netPerPay,
+        deductions: salaryDraftPreview.profile.deductions,
+        employerMatchPerPay: salaryDraftPreview.profile.employerMatchPerPay,
+        province: salaryDraftPreview.profile.province,
+      });
+      setSalaryModalOpen(false);
+      notify('Salary & paycheque profile saved.', 'success');
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to save salary profile', 'error');
+    } finally {
+      setSavingSalary(false);
+    }
+  };
+
+  // ---- Inline Category Limit handlers ----
+  const startInlineLimitEdit = (cat: BudgetOverviewResponse['categories'][number]) => {
+    setInlineLimitId(cat.id);
+    setInlineLimitValue(String(cat.monthlyLimit));
+  };
+
+  const cancelInlineLimitEdit = () => {
+    setInlineLimitId(null);
+    setInlineLimitValue('');
+  };
+
+  const commitInlineLimitEdit = async (catId: string) => {
+    const parsed = Number(inlineLimitValue);
+    if (!Number.isFinite(parsed) || parsed < 0) {
+      notify('Monthly limit must be a non-negative dollar amount.', 'error');
+      return;
+    }
+    setSavingInlineId(catId);
+    try {
+      await api.budget.updateCategory(catId, { monthlyLimit: round2(parsed) });
+      setInlineLimitId(null);
+      notify('Category limit updated.', 'success');
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to update category limit', 'error');
+    } finally {
+      setSavingInlineId(null);
+    }
+  };
+
+  // ---- Category Modal handlers ----
+  const openCreateCategoryModal = () => {
+    setCategoryModal({
+      open: true,
+      editingId: null,
+      name: '',
+      bucket: categoryFilter === 'all' ? 'needs' : categoryFilter,
+      monthlyLimit: '200',
+      color: CATEGORY_SWATCHES[0],
+    });
+  };
+
+  const openEditCategoryModal = (cat: BudgetOverviewResponse['categories'][number]) => {
+    setCategoryModal({
+      open: true,
+      editingId: cat.id,
+      name: cat.name,
+      bucket: cat.bucket,
+      monthlyLimit: String(cat.monthlyLimit),
+      color: cat.color || CATEGORY_SWATCHES[0],
+    });
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = categoryModal.name.trim();
+    const limitNum = Number(categoryModal.monthlyLimit);
+    if (!trimmed) {
+      notify('Category name is required.', 'error');
+      return;
+    }
+    if (!Number.isFinite(limitNum) || limitNum < 0) {
+      notify('Monthly limit must be 0 or greater.', 'error');
+      return;
+    }
+
+    setSavingCategory(true);
+    try {
+      const payload: CreateBudgetCategoryRequest = {
+        name: trimmed,
+        bucket: categoryModal.bucket,
+        monthlyLimit: round2(limitNum),
+        color: categoryModal.color,
+      };
+      if (categoryModal.editingId) {
+        await api.budget.updateCategory(categoryModal.editingId, payload);
+        notify(`Updated category "${trimmed}".`, 'success');
+      } else {
+        await api.budget.createCategory(payload);
+        notify(`Added category "${trimmed}".`, 'success');
+      }
+      setCategoryModal((prev) => ({ ...prev, open: false }));
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to save category', 'error');
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  // ---- Recurring handlers ----
+  const handleAutoDetectRecurring = async () => {
+    setAutoDetecting(true);
+    try {
+      const res = await api.budget.autoDetectRecurring();
+      if (res.addedCount > 0) {
+        notify(
+          `Detected ${res.detected.length} recurring pattern${res.detected.length === 1 ? '' : 's'} (${res.addedCount} new added).`,
+          'success',
+        );
+      } else {
+        notify(
+          `Scanned ledger: ${res.detected.length} recurring pattern${res.detected.length === 1 ? '' : 's'} already tracked.`,
+          'info',
+        );
+      }
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Auto-detect failed', 'error');
+    } finally {
+      setAutoDetecting(false);
+    }
+  };
+
+  const handleToggleRecurringActive = async (item: RecurringItem) => {
+    try {
+      await api.budget.updateRecurring(item.id, { active: !item.active });
+      notify(
+        `${item.name} ${!item.active ? 'activated' : 'paused'}.`,
+        'info',
+      );
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to update recurring item', 'error');
+    }
+  };
+
+  const openCreateRecurringModal = () => {
+    const defaultCategory = overview?.categories[0]?.name ?? 'Subscriptions';
+    setRecurringModal({
+      open: true,
+      editingId: null,
+      name: '',
+      merchant: '',
+      amount: '',
+      isIncome: false,
+      cadence: 'monthly',
+      category: defaultCategory,
+      bucket: 'needs',
+      nextDueDate: workspace === 'demo' ? '2026-12-20' : getTodayIso(),
+      accountId: accounts[0]?.id ?? '',
+      active: true,
+    });
+  };
+
+  const openEditRecurringModal = (item: RecurringItem) => {
+    setRecurringModal({
+      open: true,
+      editingId: item.id,
+      name: item.name,
+      merchant: item.merchant,
+      amount: String(item.amount),
+      isIncome: item.isIncome,
+      cadence: item.cadence,
+      category: item.category,
+      bucket: item.bucket,
+      nextDueDate: item.nextDueDate,
+      accountId: item.accountId ?? '',
+      active: item.active,
+    });
+  };
+
+  const handleSaveRecurring = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amountNum = Number(recurringModal.amount);
+    if (!recurringModal.name.trim()) {
+      notify('Name is required.', 'error');
+      return;
+    }
+    if (!Number.isFinite(amountNum) || amountNum <= 0) {
+      notify('Amount must be greater than zero.', 'error');
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(recurringModal.nextDueDate)) {
+      notify('Next due date must be YYYY-MM-DD.', 'error');
+      return;
+    }
+
+    setSavingRecurring(true);
+    try {
+      const payload: CreateRecurringItemRequest = {
+        name: recurringModal.name.trim(),
+        merchant: recurringModal.merchant.trim() || recurringModal.name.trim(),
+        amount: round2(amountNum),
+        isIncome: recurringModal.isIncome,
+        cadence: recurringModal.cadence,
+        category: recurringModal.category.trim() || (recurringModal.isIncome ? 'Payroll' : 'Utilities'),
+        bucket: recurringModal.isIncome ? 'income' : recurringModal.bucket,
+        nextDueDate: recurringModal.nextDueDate,
+        accountId: recurringModal.accountId || null,
+        active: recurringModal.active,
+      };
+      if (recurringModal.editingId) {
+        await api.budget.updateRecurring(recurringModal.editingId, payload);
+        notify(`Updated "${payload.name}".`, 'success');
+      } else {
+        await api.budget.createRecurring(payload);
+        notify(`Added recurring item "${payload.name}".`, 'success');
+      }
+      setRecurringModal((prev) => ({ ...prev, open: false }));
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to save recurring item', 'error');
+    } finally {
+      setSavingRecurring(false);
+    }
+  };
+
+  // ---- Savings Goals handlers ----
+  const openCreateGoalModal = () => {
+    setGoalModal({
+      open: true,
+      editingId: null,
+      name: '',
+      targetAmount: '10000',
+      currentAmount: '0',
+      monthlyContribution: '300',
+      targetDate: '',
+      linkedAccountId: '',
+      priority: String((overview?.savingsGoals.length ?? 0) + 1),
+    });
+  };
+
+  const openEditGoalModal = (goal: SavingsGoal) => {
+    setGoalModal({
+      open: true,
+      editingId: goal.id,
+      name: goal.name,
+      targetAmount: String(goal.targetAmount),
+      currentAmount: String(goal.currentAmount),
+      monthlyContribution: String(goal.monthlyContribution),
+      targetDate: goal.targetDate ?? '',
+      linkedAccountId: goal.linkedAccountId ?? '',
+      priority: String(goal.priority),
+    });
+  };
+
+  const handleSaveGoal = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const targetNum = Number(goalModal.targetAmount);
+    const currentNum = Number(goalModal.currentAmount);
+    const monthlyNum = Number(goalModal.monthlyContribution);
+    const priorityNum = Math.max(1, Math.round(Number(goalModal.priority) || 1));
+
+    if (!goalModal.name.trim()) {
+      notify('Goal name is required.', 'error');
+      return;
+    }
+    if (!Number.isFinite(targetNum) || targetNum <= 0) {
+      notify('Target amount must be greater than zero.', 'error');
+      return;
+    }
+    if (!Number.isFinite(currentNum) || currentNum < 0 || !Number.isFinite(monthlyNum) || monthlyNum < 0) {
+      notify('Current and monthly amounts must be non-negative.', 'error');
+      return;
+    }
+
+    setSavingGoal(true);
+    try {
+      const payload: CreateSavingsGoalRequest = {
+        name: goalModal.name.trim(),
+        targetAmount: round2(targetNum),
+        currentAmount: round2(currentNum),
+        monthlyContribution: round2(monthlyNum),
+        targetDate: goalModal.targetDate.trim() ? goalModal.targetDate.trim() : null,
+        linkedAccountId: goalModal.linkedAccountId || null,
+        priority: priorityNum,
+      };
+      if (goalModal.editingId) {
+        await api.budget.updateGoal(goalModal.editingId, payload);
+        notify(`Updated goal "${payload.name}".`, 'success');
+      } else {
+        await api.budget.createGoal(payload);
+        notify(`Created goal "${payload.name}".`, 'success');
+      }
+      setGoalModal((prev) => ({ ...prev, open: false }));
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to save goal', 'error');
+    } finally {
+      setSavingGoal(false);
+    }
+  };
+
+  // ---- Delete confirmation ----
+  const handleConfirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      if (deleteTarget.kind === 'category') {
+        await api.budget.deleteCategory(deleteTarget.id);
+        notify(`Deleted category "${deleteTarget.name}".`, 'success');
+      } else if (deleteTarget.kind === 'recurring') {
+        await api.budget.deleteRecurring(deleteTarget.id);
+        notify(`Deleted recurring item "${deleteTarget.name}".`, 'success');
+      } else {
+        await api.budget.deleteGoal(deleteTarget.id);
+        notify(`Deleted goal "${deleteTarget.name}".`, 'success');
+      }
+      setDeleteTarget(null);
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Delete failed', 'error');
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const categoryNamesList = useMemo(() => {
+    const names = new Set<string>();
+    for (const c of overview?.categories ?? []) names.add(c.name);
+    for (const r of overview?.recurringItems ?? []) names.add(r.category);
+    names.add('Payroll');
+    names.add('Subscriptions');
+    names.add('Utilities');
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [overview]);
+
+  return (
+    <div className="stack-lg">
+      {/* Page Header + Month Selector */}
+      <div className="page-header">
+        <div className="page-header-copy">
+          <h1 className="page-title">Budget &amp; Salary</h1>
+          <p className="page-subtitle">
+            Paycheque deductions, 50/30/20 allocation, category pacing for{' '}
+            <span className="font-mono">{formatDate(month, 'long')}</span>, recurring bills, and savings goals.
+          </p>
+        </div>
+
+        <div className="page-actions">
+          <div className="budget-month-nav" role="group" aria-label="Budget month selector">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm btn-icon"
+              onClick={() => setMonth((m) => shiftMonthYYYYMM(m, -1))}
+              aria-label="Previous month"
+              title="Previous month"
+            >
+              <ChevronLeft size={16} />
+            </button>
+            <input
+              type="month"
+              className="input input-sm budget-month-input tabular-nums"
+              value={month}
+              onChange={(e) => {
+                if (/^\d{4}-\d{2}$/.test(e.target.value)) {
+                  setMonth(e.target.value);
+                }
+              }}
+              aria-label="Select budget month"
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm btn-icon"
+              onClick={() => setMonth((m) => shiftMonthYYYYMM(m, 1))}
+              aria-label="Next month"
+              title="Next month"
+            >
+              <ChevronRight size={16} />
+            </button>
+          </div>
+
+          {month !== defaultMonth ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => setMonth(defaultMonth)}
+            >
+              Reset to {formatDate(defaultMonth, 'short')}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {error ? (
+        <div className="card">
+          <div className="card-body row-between row-wrap">
+            <span className="text-negative">{error}</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void loadBudgetData(month, true)}
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {loading && !overview ? (
+        <div className="stack-md">
+          <div className="kpi-grid">
+            {[1, 2, 3, 4].map((i) => (
+              <div key={i} className="kpi-card">
+                <div className="skeleton-block" style={{ height: 14, width: '50%' }} />
+                <div className="skeleton-block" style={{ height: 28, width: '75%' }} />
+                <div className="skeleton-block" style={{ height: 14, width: '60%' }} />
+              </div>
+            ))}
+          </div>
+          <div className="card">
+            <div className="card-body">
+              <div className="skeleton-block" style={{ height: 180, width: '100%' }} />
+            </div>
+          </div>
+        </div>
+      ) : overview ? (
+        <>
+          {/* Top KPI Row */}
+          <div className="kpi-grid">
+            <KpiCard
+              label="Monthly Net Salary"
+              amount={salarySummary.monthlyNetCad}
+              subtitle={
+                salaryProfile ? (
+                  <span>
+                    <MoneyText amount={salarySummary.monthlyGrossCad} /> gross ·{' '}
+                    {getPayFrequencyLabel(salaryProfile.payFrequency)}
+                  </span>
+                ) : (
+                  'Configure in Salary Studio'
+                )
+              }
+              action={
+                salaryProfile && salarySummary.monthlyEmployerMatchCad > 0 ? (
+                  <StatusBadge tone="positive" label="Match incl." />
+                ) : null
+              }
+            />
+
+            <KpiCard
+              label="Actual Month Income"
+              amount={actualIncome}
+              subtitle={
+                salarySummary.monthlyNetCad > 0 ? (
+                  <span>
+                    vs <MoneyText amount={salarySummary.monthlyNetCad} /> expected net
+                  </span>
+                ) : (
+                  `Deposits in ${formatDate(month, 'short')}`
+                )
+              }
+            />
+
+            <KpiCard
+              label="Budget vs Spent"
+              amount={totalSpent}
+              delta={formatPct(budgetUtilizationPct, false, 1)}
+              deltaTone={
+                budgetUtilizationPct > 100
+                  ? 'negative'
+                  : budgetUtilizationPct > 88
+                    ? 'warning'
+                    : 'positive'
+              }
+              deltaLabel="used"
+              subtitle={
+                <span>
+                  of <MoneyText amount={totalBudgeted} /> budgeted
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Net Savings & Rate"
+              value={<MoneyText amount={netSavings} signed colorize />}
+              delta={actualIncome > 0 ? formatPct(savingsRatePct, false, 1) : '—'}
+              deltaTone={
+                actualIncome <= 0
+                  ? 'neutral'
+                  : savingsRatePct >= 20
+                    ? 'positive'
+                    : savingsRatePct >= 0
+                      ? 'warning'
+                      : 'negative'
+              }
+              deltaLabel={actualIncome > 0 ? 'savings rate' : undefined}
+              subtitle={
+                monthPacing.state === 'current'
+                  ? `As of day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
+                  : formatDate(month, 'long')
+              }
+            />
+          </div>
+
+          {/* Salary & Paycheque Studio */}
+          <section className="card" aria-labelledby="salary-studio-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="salary-studio-heading" className="card-title">
+                  Salary &amp; Paycheque Studio
+                </h2>
+                <p className="card-subtitle">
+                  {salaryProfile
+                    ? `${salaryProfile.name} · ${salaryProfile.province} · ${getPayFrequencyLabel(salaryProfile.payFrequency)}`
+                    : 'Configure your gross paycheque, tax/statutory deductions, and employer RRSP match.'}
+                </p>
+              </div>
+              <div className="row-sm">
+                {salaryProfile ? (
+                  <StatusBadge tone="neutral" label={`${salaryProfile.province} · ${salarySummary.paychecksPerYear} pays/yr`} />
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={openSalaryModal}
+                >
+                  <Pencil size={14} />
+                  <span>{salaryProfile ? 'Edit Paycheque' : 'Configure Salary'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="card-body">
+              {!salaryProfile ? (
+                <EmptyState
+                  compact
+                  title="No salary profile configured yet"
+                  description="Add your gross paycheque, Canadian/Quebec tax and statutory deductions, and employer RRSP match to calculate monthly take-home equivalents."
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={openSalaryModal}
+                    >
+                      <Plus size={14} />
+                      <span>Configure Paycheque</span>
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="salary-studio-grid">
+                  {/* Left: Per-pay vs Monthly Equivalency + Composition Bar */}
+                  <div className="stack-md">
+                    <div className="salary-metrics-grid">
+                      <div className="salary-metric-tile">
+                        <span className="salary-metric-label">Gross Paycheque</span>
+                        <span className="salary-metric-primary">
+                          <MoneyText amount={salaryProfile.grossPerPay} />
+                        </span>
+                        <span className="salary-metric-sub">
+                          <MoneyText amount={salarySummary.monthlyGrossCad} /> / mo equiv.
+                        </span>
+                      </div>
+
+                      <div className="salary-metric-tile salary-metric-tile--highlight">
+                        <span className="salary-metric-label">Net Take-Home</span>
+                        <span className="salary-metric-primary text-positive">
+                          <MoneyText amount={salaryProfile.netPerPay} />
+                        </span>
+                        <span className="salary-metric-sub">
+                          <MoneyText amount={salarySummary.monthlyNetCad} /> / mo (×{' '}
+                          {salarySummary.paychecksPerYear}/12)
+                        </span>
+                      </div>
+
+                      <div className="salary-metric-tile">
+                        <span className="salary-metric-label">Total Deductions</span>
+                        <span className="salary-metric-primary">
+                          <MoneyText
+                            amount={Math.max(0, salaryProfile.grossPerPay - salaryProfile.netPerPay)}
+                          />
+                        </span>
+                        <span className="salary-metric-sub tabular-nums">
+                          <MoneyText amount={salarySummary.monthlyDeductionsCad} /> / mo ·{' '}
+                          {formatPct(salarySummary.effectiveDeductionPct, false, 1)} effective
+                        </span>
+                      </div>
+
+                      <div className="salary-metric-tile">
+                        <span className="salary-metric-label">Employer RRSP Match</span>
+                        <span className="salary-metric-primary text-benchmark">
+                          <MoneyText amount={salaryProfile.employerMatchPerPay} />
+                        </span>
+                        <span className="salary-metric-sub">
+                          <MoneyText amount={salarySummary.monthlyEmployerMatchCad} /> / mo added
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="salary-bar-wrap">
+                      <div className="row-between">
+                        <span className="micro-label">Paycheque Distribution</span>
+                        <span className="text-secondary tabular-nums" style={{ fontSize: '0.75rem' }}>
+                          {formatPct(salaryBreakdownSegments.netPct, false, 1)} take-home
+                        </span>
+                      </div>
+                      <div className="salary-stack-bar" aria-label="Paycheque distribution">
+                        <div
+                          className="salary-stack-segment salary-stack-segment--net"
+                          style={{ width: `${salaryBreakdownSegments.netPct}%` }}
+                          title={`Net Take-Home: ${formatPct(salaryBreakdownSegments.netPct, false, 1)}`}
+                        />
+                        <div
+                          className="salary-stack-segment salary-stack-segment--tax"
+                          style={{ width: `${salaryBreakdownSegments.taxPct}%` }}
+                          title={`Income Tax: ${formatPct(salaryBreakdownSegments.taxPct, false, 1)}`}
+                        />
+                        <div
+                          className="salary-stack-segment salary-stack-segment--statutory"
+                          style={{ width: `${salaryBreakdownSegments.statutoryPct}%` }}
+                          title={`Statutory (QPP/CPP, EI, QPIP): ${formatPct(salaryBreakdownSegments.statutoryPct, false, 1)}`}
+                        />
+                        <div
+                          className="salary-stack-segment salary-stack-segment--benefit"
+                          style={{ width: `${salaryBreakdownSegments.benefitPct}%` }}
+                          title={`Benefits & Other: ${formatPct(salaryBreakdownSegments.benefitPct, false, 1)}`}
+                        />
+                      </div>
+                      <div className="salary-legend">
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--positive)' }} />
+                          Net Pay
+                        </span>
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--benchmark)' }} />
+                          Income Tax
+                        </span>
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--warning)' }} />
+                          QPP / EI / QPIP
+                        </span>
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--chart-4)' }} />
+                          Benefits
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Deductions Breakdown Table */}
+                  <div className="table-wrap">
+                    <table className="data-table salary-deductions-table">
+                      <thead>
+                        <tr>
+                          <th>Deduction / Contribution</th>
+                          <th>Type</th>
+                          <th className="num">Per Pay</th>
+                          <th className="num">Monthly Eq.</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {salaryProfile.deductions.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="text-muted">
+                              No itemized deductions recorded.
+                            </td>
+                          </tr>
+                        ) : (
+                          salaryProfile.deductions.map((ded) => {
+                            const monthlyEq = round2(
+                              ded.amount * (salarySummary.paychecksPerYear / 12),
+                            );
+                            const isMatch = ded.isEmployerMatch || ded.kind === 'retirement_match';
+                            return (
+                              <tr key={ded.id}>
+                                <td>
+                                  <span style={{ fontWeight: 500 }}>{ded.label}</span>
+                                </td>
+                                <td>
+                                  <StatusBadge
+                                    tone={isMatch ? 'positive' : 'neutral'}
+                                    label={getDeductionKindLabel(ded.kind)}
+                                  />
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={ded.amount} />
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={monthlyEq} />
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* Needs / Wants / Savings (50 / 30 / 20) Split Bar */}
+          <section className="card" aria-labelledby="split-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="split-heading" className="card-title">
+                  50 / 30 / 20 Allocation Split
+                </h2>
+                <p className="card-subtitle">
+                  Actual {formatDate(month, 'long')} cash flow allocation against the 50% Needs, 30% Wants, 20% Savings benchmark.
+                </p>
+              </div>
+              {actualIncome > 0 ? (
+                <StatusBadge
+                  tone={savingsRatePct >= 20 ? 'positive' : 'neutral'}
+                  label={`${formatPct(savingsRatePct, false, 1)} saved this month`}
+                />
+              ) : null}
+            </div>
+
+            <div className="card-body">
+              <div className="split-tracks">
+                <div className="split-track-row">
+                  <span className="split-track-label">Actual Split</span>
+                  <div className="split-bar" aria-label="Actual 50 30 20 split bar">
+                    {splitVisualPcts.hasData ? (
+                      <>
+                        <div
+                          className="split-segment split-segment--needs"
+                          style={{ width: `${splitVisualPcts.needsW}%` }}
+                          title={`Needs: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'needs')?.actualPct ?? 0, false, 1)}`}
+                        />
+                        <div
+                          className="split-segment split-segment--wants"
+                          style={{ width: `${splitVisualPcts.wantsW}%` }}
+                          title={`Wants: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'wants')?.actualPct ?? 0, false, 1)}`}
+                        />
+                        <div
+                          className="split-segment split-segment--savings"
+                          style={{ width: `${splitVisualPcts.savingsW}%` }}
+                          title={`Savings: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'savings')?.actualPct ?? 0, false, 1)}`}
+                        />
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+
+                <div className="split-track-row">
+                  <span className="split-track-label">50 / 30 / 20 Target</span>
+                  <div className="split-bar split-bar--benchmark" aria-label="Target 50 30 20 benchmark">
+                    <div className="split-segment split-segment--needs" style={{ width: '50%' }} />
+                    <div className="split-segment split-segment--wants" style={{ width: '30%' }} />
+                    <div className="split-segment split-segment--savings" style={{ width: '20%' }} />
+                  </div>
+                </div>
+              </div>
+
+              <div className="split-cards-grid">
+                {overview.bucketBreakdown.map((b) => {
+                  const delta = b.actualPct - b.targetPct;
+                  const isSavings = b.bucket === 'savings';
+                  const onBenchmark = isSavings ? b.actualPct >= b.targetPct : b.actualPct <= b.targetPct;
+                  const tone: StatusTone = !splitVisualPcts.hasData
+                    ? 'neutral'
+                    : onBenchmark
+                      ? 'positive'
+                      : Math.abs(delta) <= 8
+                        ? 'warning'
+                        : 'negative';
+
+                  return (
+                    <div key={b.bucket} className="split-bucket-box">
+                      <div className="row-between">
+                        <StatusBadge tone={getBucketTone(b.bucket)} label={getBucketLabel(b.bucket)} dot />
+                        <span className="micro-label">Target {b.targetPct}%</span>
+                      </div>
+
+                      <div className="row-between">
+                        <span className="split-bucket-pct">
+                          {formatPct(b.actualPct, false, 1)}
+                        </span>
+                        <StatusBadge
+                          tone={tone}
+                          label={
+                            !splitVisualPcts.hasData
+                              ? 'No data'
+                              : onBenchmark
+                                ? isSavings
+                                  ? 'At / above target'
+                                  : 'Within target'
+                                : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}% vs target`
+                          }
+                        />
+                      </div>
+
+                      <div className="row-between" style={{ fontSize: '0.8125rem' }}>
+                        <span className="text-secondary">
+                          Actual: <MoneyText amount={b.spentCad} />
+                        </span>
+                        <span className="text-muted">
+                          Budgeted: <MoneyText amount={b.budgetedCad} />
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          {/* Monthly Category Budgets */}
+          <section className="card" aria-labelledby="categories-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="categories-heading" className="card-title">
+                  Monthly Category Budgets
+                </h2>
+                <p className="card-subtitle">
+                  {monthPacing.state === 'current'
+                    ? `Vertical tick marks day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}% of month elapsed). Click any limit to quick-edit.`
+                    : monthPacing.state === 'past'
+                      ? 'Completed month — showing final utilization against monthly limits. Click any limit to quick-edit.'
+                      : 'Upcoming month — click any limit to adjust budget targets ahead of time.'}
+                </p>
+              </div>
+
+              <div className="row-sm row-wrap">
+                <SegmentedControl<CategoryFilter>
+                  size="sm"
+                  ariaLabel="Filter categories by bucket"
+                  value={categoryFilter}
+                  onChange={setCategoryFilter}
+                  options={[
+                    { value: 'all', label: 'All' },
+                    { value: 'needs', label: 'Needs' },
+                    { value: 'wants', label: 'Wants' },
+                    { value: 'savings', label: 'Savings' },
+                  ]}
+                />
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openCreateCategoryModal}
+                >
+                  <Plus size={14} />
+                  <span>Add Category</span>
+                </button>
+              </div>
+            </div>
+
+            {visibleCategories.length === 0 ? (
+              <EmptyState
+                compact
+                title="No categories in this view"
+                description="Add a monthly category budget to track spending limits and month-pacing alerts."
+                action={
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={openCreateCategoryModal}
+                  >
+                    <Plus size={14} />
+                    <span>Add Category</span>
+                  </button>
+                }
+              />
+            ) : (
+              <>
+                <div className="budget-categories-list">
+                  {visibleCategories.map((cat) => {
+                    const pacingStatus: BudgetPacingStatus =
+                      'pacingStatus' in cat &&
+                      (cat as Partial<PacingBudgetCategoryStatus>).pacingStatus
+                        ? (cat as PacingBudgetCategoryStatus).pacingStatus
+                        : computeFallbackPacingStatus(
+                            cat.spentCad,
+                            cat.monthlyLimit,
+                            monthPacing.elapsedRatio,
+                          );
+                    const badgeProps = getPacingBadgeProps(pacingStatus);
+                    const fillClass =
+                      pacingStatus === 'over'
+                        ? 'is-negative'
+                        : pacingStatus === 'watch'
+                          ? 'is-warning'
+                          : 'is-positive';
+                    const fillWidth = Math.min(100, Math.max(0, cat.utilizationPct));
+                    const isInlineEditing = inlineLimitId === cat.id;
+
+                    return (
+                      <div key={cat.id} className="budget-cat-row">
+                        <div className="budget-cat-top">
+                          <div className="budget-cat-identity">
+                            <span
+                              className="budget-cat-dot"
+                              style={{ backgroundColor: cat.color || 'var(--accent-primary)' }}
+                              aria-hidden="true"
+                            />
+                            <span className="budget-cat-name">{cat.name}</span>
+                            <StatusBadge
+                              tone={getBucketTone(cat.bucket)}
+                              label={getBucketLabel(cat.bucket)}
+                            />
+                          </div>
+
+                          <div className="budget-cat-numbers">
+                            <span style={{ fontSize: '0.875rem' }}>
+                              <MoneyText amount={cat.spentCad} />{' '}
+                              <span className="text-muted">of</span>{' '}
+                            </span>
+
+                            {isInlineEditing ? (
+                              <div className="budget-inline-edit">
+                                <input
+                                  type="number"
+                                  step="10"
+                                  min="0"
+                                  className="input input-sm budget-inline-input"
+                                  value={inlineLimitValue}
+                                  onChange={(e) => setInlineLimitValue(e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') {
+                                      e.preventDefault();
+                                      void commitInlineLimitEdit(cat.id);
+                                    } else if (e.key === 'Escape') {
+                                      cancelInlineLimitEdit();
+                                    }
+                                  }}
+                                  aria-label={`Monthly limit for ${cat.name}`}
+                                  autoFocus
+                                  disabled={savingInlineId === cat.id}
+                                />
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-icon btn-sm"
+                                  onClick={() => void commitInlineLimitEdit(cat.id)}
+                                  disabled={savingInlineId === cat.id}
+                                  aria-label="Save limit"
+                                >
+                                  <Check size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  onClick={cancelInlineLimitEdit}
+                                  disabled={savingInlineId === cat.id}
+                                  aria-label="Cancel limit edit"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                className="budget-limit-btn"
+                                onClick={() => startInlineLimitEdit(cat)}
+                                title="Click to quick-edit monthly limit"
+                              >
+                                <MoneyText amount={cat.monthlyLimit} />
+                                <Pencil size={12} className="text-muted" />
+                              </button>
+                            )}
+
+                            <StatusBadge tone={badgeProps.tone} label={badgeProps.label} />
+
+                            <div className="row-sm" style={{ gap: 2 }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm"
+                                onClick={() => openEditCategoryModal(cat)}
+                                aria-label={`Edit ${cat.name}`}
+                                title="Edit category"
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm text-negative"
+                                onClick={() =>
+                                  setDeleteTarget({ kind: 'category', id: cat.id, name: cat.name })
+                                }
+                                aria-label={`Delete ${cat.name}`}
+                                title="Delete category"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="budget-progress-wrap">
+                          <div className="progress-track budget-progress-track">
+                            <div
+                              className={`progress-fill ${fillClass}`}
+                              style={{ width: `${fillWidth}%` }}
+                            />
+                          </div>
+                          {monthPacing.elapsedRatio > 0 && monthPacing.elapsedRatio < 1 ? (
+                            <span
+                              className="budget-pacing-tick"
+                              style={{ left: `${monthPacing.elapsedPct}%` }}
+                              title={`Month pacing: Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`}
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                        </div>
+
+                        <div className="budget-cat-meta">
+                          <span className="tabular-nums">
+                            {cat.monthlyLimit > 0
+                              ? `${formatPct(cat.utilizationPct, false, 0)} utilized`
+                              : 'No limit configured'}
+                          </span>
+                          <span>
+                            {cat.remainingCad >= 0 ? (
+                              <>
+                                <MoneyText amount={cat.remainingCad} className="text-positive" />{' '}
+                                <span className="text-muted">remaining</span>
+                              </>
+                            ) : (
+                              <>
+                                <MoneyText
+                                  amount={Math.abs(cat.remainingCad)}
+                                  className="text-negative"
+                                />{' '}
+                                <span className="text-negative">over limit</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div className="budget-cat-footer">
+                  <span className="text-secondary" style={{ fontWeight: 600 }}>
+                    {categoryFilter === 'all'
+                      ? 'Total Across Categories'
+                      : `${getBucketLabel(categoryFilter)} Subtotal`}
+                  </span>
+                  <div className="row row-wrap">
+                    <span className="text-secondary">
+                      Spent: <MoneyText amount={filteredCategoryTotals.spent} />
+                    </span>
+                    <span className="text-secondary">
+                      Budgeted: <MoneyText amount={filteredCategoryTotals.budgeted} />
+                    </span>
+                    <span className="text-secondary">
+                      Remaining:{' '}
+                      <MoneyText amount={filteredCategoryTotals.remaining} colorize signed />
+                    </span>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+
+          {/* Recurring Bills & Subscriptions */}
+          <section className="card" aria-labelledby="recurring-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="recurring-heading" className="card-title">
+                  Recurring Bills &amp; Subscriptions
+                </h2>
+                <p className="card-subtitle">
+                  Active monthly commitments:{' '}
+                  <MoneyText amount={overview.monthlyRecurringTotalCad} />/mo ·{' '}
+                  <MoneyText amount={round2(overview.monthlyRecurringTotalCad * 12)} />/yr annualized
+                  {recurringIncomeMonthlyCad > 0 ? (
+                    <>
+                      {' '}
+                      · Recurring income:{' '}
+                      <MoneyText amount={recurringIncomeMonthlyCad} className="text-positive" />/mo
+                    </>
+                  ) : null}
+                </p>
+              </div>
+
+              <div className="row-sm row-wrap">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void handleAutoDetectRecurring()}
+                  disabled={autoDetecting}
+                >
+                  <Sparkles size={14} />
+                  <span>{autoDetecting ? 'Scanning ledger…' : 'Auto-Detect Recurring'}</span>
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openCreateRecurringModal}
+                >
+                  <Plus size={14} />
+                  <span>Add Recurring</span>
+                </button>
+              </div>
+            </div>
+
+            {overview.recurringItems.length === 0 ? (
+              <EmptyState
+                compact
+                title="No recurring bills or subscriptions tracked"
+                description="Run Auto-Detect Recurring to scan your transaction history for regular paycheques, rent, utilities, and subscriptions, or add one manually."
+                action={
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => void handleAutoDetectRecurring()}
+                    disabled={autoDetecting}
+                  >
+                    <Sparkles size={14} />
+                    <span>Auto-Detect Recurring</span>
+                  </button>
+                }
+              />
+            ) : (
+              <div className="table-wrap">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Item / Merchant</th>
+                      <th>Category</th>
+                      <th>Cadence</th>
+                      <th>Next Due</th>
+                      <th className="num">Amount</th>
+                      <th>Status</th>
+                      <th className="text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overview.recurringItems.map((item) => {
+                      const linkedAccount = item.accountId ? accountsById[item.accountId] : null;
+                      return (
+                        <tr
+                          key={item.id}
+                          className={item.active ? '' : 'recurring-row-inactive'}
+                        >
+                          <td>
+                            <div className="stack-xs">
+                              <span style={{ fontWeight: 600 }}>{item.name}</span>
+                              <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                {item.merchant}
+                                {linkedAccount ? ` · ${linkedAccount.name}` : ''}
+                                {item.autoDetected ? ' · Auto-detected' : ''}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="row-sm">
+                              <span style={{ fontSize: '0.8125rem' }}>{item.category}</span>
+                              <StatusBadge
+                                tone={item.isIncome ? 'positive' : getBucketTone(item.bucket)}
+                                label={item.isIncome ? 'Income' : getBucketLabel(item.bucket)}
+                              />
+                            </div>
+                          </td>
+                          <td>
+                            <StatusBadge tone="neutral" label={getCadenceLabel(item.cadence)} />
+                          </td>
+                          <td className="tabular-nums">{formatDate(item.nextDueDate, 'medium')}</td>
+                          <td className="num">
+                            <MoneyText
+                              amount={item.isIncome ? item.amount : -item.amount}
+                              signed={item.isIncome}
+                              colorize={item.isIncome}
+                            />
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              className={`recurring-toggle-btn ${item.active ? 'is-active' : ''}`}
+                              onClick={() => void handleToggleRecurringActive(item)}
+                              aria-pressed={item.active}
+                              title={item.active ? 'Click to pause tracking' : 'Click to resume tracking'}
+                            >
+                              <span
+                                className={`dot-indicator ${
+                                  item.active ? 'dot-indicator--positive' : 'dot-indicator--neutral'
+                                }`}
+                              />
+                              <span>{item.active ? 'Active' : 'Paused'}</span>
+                            </button>
+                          </td>
+                          <td className="text-right">
+                            <div className="row-sm" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm"
+                                onClick={() => openEditRecurringModal(item)}
+                                aria-label={`Edit ${item.name}`}
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm text-negative"
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'recurring',
+                                    id: item.id,
+                                    name: item.name,
+                                  })
+                                }
+                                aria-label={`Delete ${item.name}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+
+          {/* Savings Goals */}
+          <section className="card" aria-labelledby="goals-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="goals-heading" className="card-title">
+                  Savings Goals
+                </h2>
+                <p className="card-subtitle">
+                  Track dedicated reserves, travel funds, and home down payment milestones linked to your accounts.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={openCreateGoalModal}
+              >
+                <Plus size={14} />
+                <span>Add Goal</span>
+              </button>
+            </div>
+
+            <div className="card-body">
+              {overview.savingsGoals.length === 0 ? (
+                <EmptyState
+                  compact
+                  title="No savings goals yet"
+                  description="Create a target for your Emergency Fund, travel plans, or FHSA down payment."
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={openCreateGoalModal}
+                    >
+                      <Plus size={14} />
+                      <span>Create Savings Goal</span>
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="budget-goals-grid">
+                  {overview.savingsGoals.map((goal) => {
+                    const pct =
+                      goal.targetAmount > 0
+                        ? Math.min(100, (goal.currentAmount / goal.targetAmount) * 100)
+                        : 0;
+                    const remaining = Math.max(0, round2(goal.targetAmount - goal.currentAmount));
+                    const monthsToGoal =
+                      remaining <= 0
+                        ? 0
+                        : goal.monthlyContribution > 0
+                          ? Math.ceil(remaining / goal.monthlyContribution)
+                          : null;
+                    const linkedAcc = goal.linkedAccountId
+                      ? accountsById[goal.linkedAccountId]
+                      : null;
+
+                    return (
+                      <article key={goal.id} className="goal-card">
+                        <div className="stack-sm">
+                          <div className="goal-card-header">
+                            <div className="stack-xs">
+                              <h3 className="goal-card-title">{goal.name}</h3>
+                              <div className="row-sm row-wrap">
+                                {linkedAcc ? (
+                                  <StatusBadge tone="neutral" label={linkedAcc.name} />
+                                ) : (
+                                  <StatusBadge tone="neutral" label="Unlinked" />
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="row-sm" style={{ gap: 2 }}>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm"
+                                onClick={() => openEditGoalModal(goal)}
+                                aria-label={`Edit ${goal.name}`}
+                              >
+                                <Pencil size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm text-negative"
+                                onClick={() =>
+                                  setDeleteTarget({ kind: 'goal', id: goal.id, name: goal.name })
+                                }
+                                aria-label={`Delete ${goal.name}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="goal-card-amounts">
+                            <span className="goal-card-current">
+                              <MoneyText amount={goal.currentAmount} />
+                            </span>
+                            <span className="text-secondary tabular-nums" style={{ fontSize: '0.8125rem' }}>
+                              of <MoneyText amount={goal.targetAmount} /> ({formatPct(pct, false, 0)})
+                            </span>
+                          </div>
+
+                          <div className="progress-track">
+                            <div
+                              className="progress-fill is-positive"
+                              style={{ width: `${pct}%` }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="goal-card-meta">
+                          <span>
+                            <MoneyText amount={goal.monthlyContribution} />/mo contribution
+                          </span>
+                          <span>
+                            {monthsToGoal === 0 ? (
+                              <StatusBadge tone="positive" label="Goal Reached" />
+                            ) : monthsToGoal !== null ? (
+                              <strong className="tabular-nums text-primary">
+                                ~{formatMonthsToGoal(monthsToGoal)} to goal
+                              </strong>
+                            ) : (
+                              <span className="text-muted">No monthly plan</span>
+                            )}
+                          </span>
+                        </div>
+
+                        {goal.targetDate ? (
+                          <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                            Target date: {formatDate(goal.targetDate, 'medium')} ·{' '}
+                            <MoneyText amount={remaining} /> left
+                          </div>
+                        ) : null}
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </section>
+        </>
+      ) : null}
+
+      {/* Salary & Paycheque Studio Editor Modal */}
+      <Modal
+        open={salaryModalOpen}
+        onClose={() => setSalaryModalOpen(false)}
+        title="Salary & Paycheque Studio"
+        subtitle="Adjust pay frequency, gross paycheque, Canadian/Quebec deductions, and employer RRSP match."
+        size="lg"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setSalaryModalOpen(false)}
+              disabled={savingSalary}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="salary-studio-form"
+              className="btn btn-primary"
+              disabled={savingSalary}
+            >
+              {savingSalary ? 'Saving…' : 'Save Salary Profile'}
+            </button>
+          </>
+        }
+      >
+        {salaryDraft && salaryDraftPreview ? (
+          <form id="salary-studio-form" className="stack-md" onSubmit={(e) => void handleSaveSalary(e)}>
+            {/* Live Preview Strip */}
+            <div className="salary-editor-preview">
+              <div className="stack-xs">
+                <span className="micro-label">Net / Pay</span>
+                <span className="text-positive" style={{ fontWeight: 600, fontSize: '1.05rem' }}>
+                  <MoneyText amount={salaryDraftPreview.profile.netPerPay} />
+                </span>
+              </div>
+              <div className="stack-xs">
+                <span className="micro-label">Monthly Net</span>
+                <span style={{ fontWeight: 600, fontSize: '1.05rem' }}>
+                  <MoneyText amount={salaryDraftPreview.summary.monthlyNetCad} />
+                </span>
+              </div>
+              <div className="stack-xs">
+                <span className="micro-label">Monthly Gross</span>
+                <span style={{ fontWeight: 600, fontSize: '1.05rem' }}>
+                  <MoneyText amount={salaryDraftPreview.summary.monthlyGrossCad} />
+                </span>
+              </div>
+              <div className="stack-xs">
+                <span className="micro-label">Monthly Match</span>
+                <span className="text-benchmark" style={{ fontWeight: 600, fontSize: '1.05rem' }}>
+                  <MoneyText amount={salaryDraftPreview.summary.monthlyEmployerMatchCad} />
+                </span>
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="salary-name" className="field-label">
+                  Profile Name
+                </label>
+                <input
+                  id="salary-name"
+                  type="text"
+                  className="input"
+                  value={salaryDraft.name}
+                  onChange={(e) => setSalaryDraft({ ...salaryDraft, name: e.target.value })}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="salary-province" className="field-label">
+                  Province / Territory
+                </label>
+                <select
+                  id="salary-province"
+                  className="select"
+                  value={salaryDraft.province}
+                  onChange={(e) => setSalaryDraft({ ...salaryDraft, province: e.target.value })}
+                >
+                  {PROVINCES.map((p) => (
+                    <option key={p.code} value={p.code}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            <div className="field">
+              <span className="field-label">Pay Frequency</span>
+              <SegmentedControl<PayFrequency>
+                ariaLabel="Pay frequency"
+                value={salaryDraft.payFrequency}
+                onChange={(freq) => setSalaryDraft({ ...salaryDraft, payFrequency: freq })}
+                options={[
+                  { value: 'weekly', label: 'Weekly (52)' },
+                  { value: 'biweekly', label: 'Bi-weekly (26)' },
+                  { value: 'semimonthly', label: 'Semi-monthly (24)' },
+                  { value: 'monthly', label: 'Monthly (12)' },
+                ]}
+              />
+            </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="salary-gross" className="field-label">
+                  Gross Per Paycheque (CAD)
+                </label>
+                <div className="input-group">
+                  <span className="input-group-addon">$</span>
+                  <input
+                    id="salary-gross"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input tabular-nums"
+                    value={salaryDraft.grossPerPay}
+                    onChange={(e) => setSalaryDraft({ ...salaryDraft, grossPerPay: e.target.value })}
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="salary-match" className="field-label">
+                  Employer RRSP Match Per Pay (CAD)
+                </label>
+                <div className="input-group">
+                  <span className="input-group-addon">$</span>
+                  <input
+                    id="salary-match"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input tabular-nums"
+                    value={salaryDraft.employerMatchPerPay}
+                    onChange={(e) =>
+                      setSalaryDraft({ ...salaryDraft, employerMatchPerPay: e.target.value })
+                    }
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Deductions Editor */}
+            <div className="stack-sm">
+              <div className="row-between row-wrap">
+                <span className="field-label">Paycheque Deductions (Tax, QPP/CPP, EI, QPIP, Benefits)</span>
+                <div className="row-sm">
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={handleLoadQuebecSampleSalary}
+                  >
+                    Load QC Sample
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => handleAddDeductionRow()}
+                  >
+                    <Plus size={14} />
+                    <span>Add Row</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="salary-preset-bar">
+                {DEDUCTION_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => handleAddDeductionRow(preset)}
+                  >
+                    + {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="stack-sm">
+                {salaryDraft.deductions.map((ded, idx) => (
+                  <div key={ded.id} className="salary-deduction-row">
+                    <input
+                      type="text"
+                      className="input input-sm"
+                      placeholder="Deduction label"
+                      value={ded.label}
+                      aria-label={`Deduction ${idx + 1} label`}
+                      required
+                      onChange={(e) => {
+                        const next = [...salaryDraft.deductions];
+                        next[idx] = { ...ded, label: e.target.value };
+                        setSalaryDraft({ ...salaryDraft, deductions: next });
+                      }}
+                    />
+                    <select
+                      className="select select-sm"
+                      value={ded.kind}
+                      aria-label={`Deduction ${idx + 1} type`}
+                      onChange={(e) => {
+                        const next = [...salaryDraft.deductions];
+                        next[idx] = { ...ded, kind: e.target.value as SalaryDeduction['kind'] };
+                        setSalaryDraft({ ...salaryDraft, deductions: next });
+                      }}
+                    >
+                      <option value="tax">Income Tax</option>
+                      <option value="statutory">Statutory (QPP/EI)</option>
+                      <option value="benefit">Benefits</option>
+                      <option value="other">Other</option>
+                    </select>
+                    <div className="input-group">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        type="number"
+                        step="0.01"
+                        min="0"
+                        className="input input-sm tabular-nums"
+                        value={ded.amount}
+                        aria-label={`Deduction ${idx + 1} amount`}
+                        onChange={(e) => {
+                          const next = [...salaryDraft.deductions];
+                          next[idx] = { ...ded, amount: e.target.value };
+                          setSalaryDraft({ ...salaryDraft, deductions: next });
+                        }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm text-negative"
+                      onClick={() => {
+                        setSalaryDraft({
+                          ...salaryDraft,
+                          deductions: salaryDraft.deductions.filter((item) => item.id !== ded.id),
+                        });
+                      }}
+                      aria-label={`Remove ${ded.label || 'deduction'}`}
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="subtle-panel row-between row-wrap">
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={salaryDraft.autoCalcNet}
+                  onChange={(e) =>
+                    setSalaryDraft({
+                      ...salaryDraft,
+                      autoCalcNet: e.target.checked,
+                      manualNetPerPay: String(salaryDraftPreview.profile.netPerPay),
+                    })
+                  }
+                />
+                <span>Auto-calculate Net Per Pay from Gross minus Deductions</span>
+              </label>
+
+              {!salaryDraft.autoCalcNet ? (
+                <div className="row-sm">
+                  <label htmlFor="salary-net-override" className="field-label">
+                    Net Pay:
+                  </label>
+                  <input
+                    id="salary-net-override"
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input input-sm tabular-nums"
+                    style={{ width: 120 }}
+                    value={salaryDraft.manualNetPerPay}
+                    onChange={(e) =>
+                      setSalaryDraft({ ...salaryDraft, manualNetPerPay: e.target.value })
+                    }
+                  />
+                </div>
+              ) : (
+                <span className="text-secondary" style={{ fontSize: '0.8125rem' }}>
+                  Deductions: <MoneyText amount={salaryDraftPreview.employeeDeductionsPerPay} /> / pay
+                </span>
+              )}
+            </div>
+          </form>
+        ) : null}
+      </Modal>
+
+      {/* Add / Edit Category Modal */}
+      <Modal
+        open={categoryModal.open}
+        onClose={() => setCategoryModal((prev) => ({ ...prev, open: false }))}
+        title={categoryModal.editingId ? 'Edit Budget Category' : 'Add Budget Category'}
+        subtitle="Assign the category to a 50/30/20 bucket and set your monthly target limit."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setCategoryModal((prev) => ({ ...prev, open: false }))}
+              disabled={savingCategory}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="budget-category-form"
+              className="btn btn-primary"
+              disabled={savingCategory}
+            >
+              {savingCategory
+                ? 'Saving…'
+                : categoryModal.editingId
+                  ? 'Save Category'
+                  : 'Create Category'}
+            </button>
+          </>
+        }
+      >
+        <form id="budget-category-form" className="stack-md" onSubmit={(e) => void handleSaveCategory(e)}>
+          <div className="field">
+            <label htmlFor="cat-name" className="field-label">
+              Category Name
+            </label>
+            <input
+              id="cat-name"
+              type="text"
+              className="input"
+              placeholder="e.g., Groceries, Child Care, Travel"
+              value={categoryModal.name}
+              onChange={(e) => setCategoryModal({ ...categoryModal, name: e.target.value })}
+              required
+            />
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="cat-bucket" className="field-label">
+                50/30/20 Bucket
+              </label>
+              <select
+                id="cat-bucket"
+                className="select"
+                value={categoryModal.bucket}
+                onChange={(e) =>
+                  setCategoryModal({
+                    ...categoryModal,
+                    bucket: e.target.value as TransactionBucket,
+                  })
+                }
+              >
+                <option value="needs">Needs (50%)</option>
+                <option value="wants">Wants (30%)</option>
+                <option value="savings">Savings (20%)</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="cat-limit" className="field-label">
+                Monthly Limit (CAD)
+              </label>
+              <div className="input-group">
+                <span className="input-group-addon">$</span>
+                <input
+                  id="cat-limit"
+                  type="number"
+                  step="10"
+                  min="0"
+                  className="input tabular-nums"
+                  value={categoryModal.monthlyLimit}
+                  onChange={(e) =>
+                    setCategoryModal({ ...categoryModal, monthlyLimit: e.target.value })
+                  }
+                  required
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Accent Color</span>
+            <div className="color-swatch-picker">
+              {CATEGORY_SWATCHES.map((swatch) => (
+                <button
+                  key={swatch}
+                  type="button"
+                  className={`color-swatch-btn ${categoryModal.color === swatch ? 'is-selected' : ''}`}
+                  style={{ backgroundColor: swatch }}
+                  onClick={() => setCategoryModal({ ...categoryModal, color: swatch })}
+                  aria-label={`Select color ${swatch}`}
+                />
+              ))}
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Add / Edit Recurring Item Modal */}
+      <Modal
+        open={recurringModal.open}
+        onClose={() => setRecurringModal((prev) => ({ ...prev, open: false }))}
+        title={recurringModal.editingId ? 'Edit Recurring Item' : 'Add Recurring Bill or Income'}
+        subtitle="Track fixed bills, subscriptions, or regular payroll deposits."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setRecurringModal((prev) => ({ ...prev, open: false }))}
+              disabled={savingRecurring}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="recurring-item-form"
+              className="btn btn-primary"
+              disabled={savingRecurring}
+            >
+              {savingRecurring
+                ? 'Saving…'
+                : recurringModal.editingId
+                  ? 'Save Changes'
+                  : 'Add Recurring Item'}
+            </button>
+          </>
+        }
+      >
+        <form id="recurring-item-form" className="stack-md" onSubmit={(e) => void handleSaveRecurring(e)}>
+          <div className="field">
+            <span className="field-label">Flow Type</span>
+            <SegmentedControl<'bill' | 'income'>
+              ariaLabel="Recurring flow type"
+              value={recurringModal.isIncome ? 'income' : 'bill'}
+              onChange={(val) =>
+                setRecurringModal({
+                  ...recurringModal,
+                  isIncome: val === 'income',
+                  bucket: val === 'income' ? 'income' : recurringModal.bucket === 'income' ? 'needs' : recurringModal.bucket,
+                })
+              }
+              options={[
+                { value: 'bill', label: 'Recurring Bill / Expense' },
+                { value: 'income', label: 'Recurring Income' },
+              ]}
+            />
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="rec-name" className="field-label">
+                Display Name
+              </label>
+              <input
+                id="rec-name"
+                type="text"
+                className="input"
+                placeholder="e.g., Hydro-Québec"
+                value={recurringModal.name}
+                onChange={(e) => setRecurringModal({ ...recurringModal, name: e.target.value })}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="rec-merchant" className="field-label">
+                Merchant Label
+              </label>
+              <input
+                id="rec-merchant"
+                type="text"
+                className="input"
+                placeholder="e.g., Hydro-Québec"
+                value={recurringModal.merchant}
+                onChange={(e) =>
+                  setRecurringModal({ ...recurringModal, merchant: e.target.value })
+                }
+              />
+            </div>
+          </div>
+
+          <div className="grid-3">
+            <div className="field">
+              <label htmlFor="rec-amount" className="field-label">
+                Amount (CAD)
+              </label>
+              <div className="input-group">
+                <span className="input-group-addon">$</span>
+                <input
+                  id="rec-amount"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  className="input tabular-nums"
+                  value={recurringModal.amount}
+                  onChange={(e) =>
+                    setRecurringModal({ ...recurringModal, amount: e.target.value })
+                  }
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="rec-cadence" className="field-label">
+                Cadence
+              </label>
+              <select
+                id="rec-cadence"
+                className="select"
+                value={recurringModal.cadence}
+                onChange={(e) =>
+                  setRecurringModal({
+                    ...recurringModal,
+                    cadence: e.target.value as RecurringCadence,
+                  })
+                }
+              >
+                <option value="weekly">Weekly</option>
+                <option value="biweekly">Bi-weekly</option>
+                <option value="monthly">Monthly</option>
+                <option value="quarterly">Quarterly</option>
+                <option value="annual">Annual</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="rec-due" className="field-label">
+                Next Due Date
+              </label>
+              <input
+                id="rec-due"
+                type="date"
+                className="input tabular-nums"
+                value={recurringModal.nextDueDate}
+                onChange={(e) =>
+                  setRecurringModal({ ...recurringModal, nextDueDate: e.target.value })
+                }
+                required
+              />
+            </div>
+          </div>
+
+          <div className="grid-3">
+            <div className="field">
+              <label htmlFor="rec-category" className="field-label">
+                Category
+              </label>
+              <input
+                id="rec-category"
+                type="text"
+                list="budget-recurring-categories"
+                className="input"
+                value={recurringModal.category}
+                onChange={(e) =>
+                  setRecurringModal({ ...recurringModal, category: e.target.value })
+                }
+                required
+              />
+              <datalist id="budget-recurring-categories">
+                {categoryNamesList.map((name) => (
+                  <option key={name} value={name} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="field">
+              <label htmlFor="rec-bucket" className="field-label">
+                Bucket
+              </label>
+              <select
+                id="rec-bucket"
+                className="select"
+                value={recurringModal.isIncome ? 'income' : recurringModal.bucket}
+                disabled={recurringModal.isIncome}
+                onChange={(e) =>
+                  setRecurringModal({
+                    ...recurringModal,
+                    bucket: e.target.value as TransactionBucket,
+                  })
+                }
+              >
+                <option value="needs">Needs</option>
+                <option value="wants">Wants</option>
+                <option value="savings">Savings</option>
+                <option value="income">Income</option>
+              </select>
+            </div>
+
+            <div className="field">
+              <label htmlFor="rec-account" className="field-label">
+                Account (optional)
+              </label>
+              <select
+                id="rec-account"
+                className="select"
+                value={recurringModal.accountId}
+                onChange={(e) =>
+                  setRecurringModal({ ...recurringModal, accountId: e.target.value })
+                }
+              >
+                <option value="">None</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={recurringModal.active}
+              onChange={(e) =>
+                setRecurringModal({ ...recurringModal, active: e.target.checked })
+              }
+            />
+            <span>Active (include in monthly recurring commitment totals)</span>
+          </label>
+        </form>
+      </Modal>
+
+      {/* Add / Edit Savings Goal Modal */}
+      <Modal
+        open={goalModal.open}
+        onClose={() => setGoalModal((prev) => ({ ...prev, open: false }))}
+        title={goalModal.editingId ? 'Edit Savings Goal' : 'Create Savings Goal'}
+        subtitle="Define your target reserve, monthly contribution pace, and linked account."
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setGoalModal((prev) => ({ ...prev, open: false }))}
+              disabled={savingGoal}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="savings-goal-form"
+              className="btn btn-primary"
+              disabled={savingGoal}
+            >
+              {savingGoal
+                ? 'Saving…'
+                : goalModal.editingId
+                  ? 'Save Goal'
+                  : 'Create Goal'}
+            </button>
+          </>
+        }
+      >
+        <form id="savings-goal-form" className="stack-md" onSubmit={(e) => void handleSaveGoal(e)}>
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="goal-name" className="field-label">
+                Goal Name
+              </label>
+              <input
+                id="goal-name"
+                type="text"
+                className="input"
+                placeholder="e.g., Emergency Fund, Japan Trip 2027"
+                value={goalModal.name}
+                onChange={(e) => setGoalModal({ ...goalModal, name: e.target.value })}
+                required
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="goal-account" className="field-label">
+                Linked Account (optional)
+              </label>
+              <select
+                id="goal-account"
+                className="select"
+                value={goalModal.linkedAccountId}
+                onChange={(e) =>
+                  setGoalModal({ ...goalModal, linkedAccountId: e.target.value })
+                }
+              >
+                <option value="">No linked account</option>
+                {accounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {acc.name} ({acc.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid-3">
+            <div className="field">
+              <label htmlFor="goal-current" className="field-label">
+                Current Amount (CAD)
+              </label>
+              <div className="input-group">
+                <span className="input-group-addon">$</span>
+                <input
+                  id="goal-current"
+                  type="number"
+                  step="10"
+                  min="0"
+                  className="input tabular-nums"
+                  value={goalModal.currentAmount}
+                  onChange={(e) =>
+                    setGoalModal({ ...goalModal, currentAmount: e.target.value })
+                  }
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="goal-target" className="field-label">
+                Target Amount (CAD)
+              </label>
+              <div className="input-group">
+                <span className="input-group-addon">$</span>
+                <input
+                  id="goal-target"
+                  type="number"
+                  step="10"
+                  min="1"
+                  className="input tabular-nums"
+                  value={goalModal.targetAmount}
+                  onChange={(e) =>
+                    setGoalModal({ ...goalModal, targetAmount: e.target.value })
+                  }
+                  required
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="goal-monthly" className="field-label">
+                Monthly Contribution
+              </label>
+              <div className="input-group">
+                <span className="input-group-addon">$</span>
+                <input
+                  id="goal-monthly"
+                  type="number"
+                  step="10"
+                  min="0"
+                  className="input tabular-nums"
+                  value={goalModal.monthlyContribution}
+                  onChange={(e) =>
+                    setGoalModal({ ...goalModal, monthlyContribution: e.target.value })
+                  }
+                  required
+                />
+              </div>
+            </div>
+          </div>
+
+          <div className="grid-2">
+            <div className="field">
+              <label htmlFor="goal-date" className="field-label">
+                Target Date (optional)
+              </label>
+              <input
+                id="goal-date"
+                type="date"
+                className="input tabular-nums"
+                value={goalModal.targetDate}
+                onChange={(e) => setGoalModal({ ...goalModal, targetDate: e.target.value })}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="goal-priority" className="field-label">
+                Priority Order
+              </label>
+              <input
+                id="goal-priority"
+                type="number"
+                min="1"
+                max="100"
+                className="input tabular-nums"
+                value={goalModal.priority}
+                onChange={(e) => setGoalModal({ ...goalModal, priority: e.target.value })}
+              />
+            </div>
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        open={deleteTarget !== null}
+        onClose={() => setDeleteTarget(null)}
+        title="Confirm Deletion"
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setDeleteTarget(null)}
+              disabled={deleting}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              onClick={() => void handleConfirmDelete()}
+              disabled={deleting}
+            >
+              {deleting ? 'Deleting…' : 'Delete'}
+            </button>
+          </>
+        }
+      >
+        {deleteTarget ? (
+          <p className="text-secondary">
+            Remove <strong>{deleteTarget.name}</strong> from your{' '}
+            {workspace === 'demo' ? 'Demo' : 'Live'} budget workspace? This action cannot be undone.
+          </p>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}
+
+export default BudgetPage;

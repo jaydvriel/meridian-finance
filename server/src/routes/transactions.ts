@@ -1,0 +1,480 @@
+import crypto from 'node:crypto';
+import { Router } from 'express';
+import type { DatabaseSync, SQLInputValue } from 'node:sqlite';
+import { z } from 'zod';
+import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
+import {
+  applyRulesToWorkspace,
+  getWorkspaceRules,
+  mapRuleRow,
+  matchCategorizationRule,
+} from '../services/categorizer.js';
+import { getEffectiveFxRate } from '../services/marketDataService.js';
+import { round2 } from './accounts.js';
+import { HttpError, resolveWorkspace } from './system.js';
+import { toCad } from '@shared/analytics/portfolio';
+import type { Currency, Transaction, TransactionBucket, Workspace } from '@shared/types/finance';
+import type {
+  ApplyRulesResponse,
+  BulkCategorizeResponse,
+  RuleResponse,
+  RulesListResponse,
+  TransactionResponse,
+  TransactionsListResponse,
+} from '@shared/types/api';
+
+export function mapTransactionRow(row: Record<string, unknown>): Transaction {
+  return {
+    id: String(row.id),
+    workspace: row.workspace as Workspace,
+    accountId: String(row.account_id),
+    externalTxId: row.external_tx_id ? String(row.external_tx_id) : null,
+    date: String(row.date),
+    description: String(row.description),
+    merchant: String(row.merchant),
+    amount: Number(row.amount),
+    currency: row.currency as Currency,
+    amountCad: Number(row.amount_cad),
+    category: String(row.category),
+    bucket: row.bucket as TransactionBucket,
+    isTransfer: Boolean(row.is_transfer),
+    transferPairId: row.transfer_pair_id ? String(row.transfer_pair_id) : null,
+    isRecurring: Boolean(row.is_recurring),
+    pending: Boolean(row.pending),
+    notes: row.notes ? String(row.notes) : null,
+    source: row.source as Transaction['source'],
+    importBatchId: row.import_batch_id ? String(row.import_batch_id) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
+const bucketSchema = z.enum(['needs', 'wants', 'savings', 'income', 'transfer']);
+const currencySchema = z.enum(['CAD', 'USD']);
+const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
+
+const listQuerySchema = z.object({
+  search: z.string().optional(),
+  accountId: z.string().optional(),
+  category: z.string().optional(),
+  bucket: bucketSchema.optional(),
+  includeTransfers: z.enum(['true', 'false', '1', '0']).optional(),
+  from: isoDateSchema.optional(),
+  to: isoDateSchema.optional(),
+  limit: z.coerce.number().int().min(1).max(500).optional().default(50),
+  offset: z.coerce.number().int().min(0).optional().default(0),
+});
+
+const createTransactionSchema = z.object({
+  accountId: z.string().min(1),
+  date: isoDateSchema,
+  description: z.string().trim().min(1, 'Description is required').max(300),
+  merchant: z.string().trim().max(200).optional(),
+  amount: z.number().finite(),
+  currency: currencySchema.optional(),
+  category: z.string().trim().min(1).max(100).optional(),
+  bucket: bucketSchema.optional(),
+  isTransfer: z.boolean().optional(),
+  isRecurring: z.boolean().optional().default(false),
+  pending: z.boolean().optional().default(false),
+  notes: z.string().max(1000).nullable().optional(),
+});
+
+const updateTransactionSchema = createTransactionSchema.partial();
+
+const bulkCategorizeSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+  category: z.string().trim().min(1).max(100),
+  bucket: bucketSchema,
+  isTransfer: z.boolean().optional(),
+});
+
+const createRuleSchema = z.object({
+  pattern: z.string().trim().min(1, 'Pattern is required').max(200),
+  matchType: z.enum(['contains', 'starts_with', 'regex']).optional().default('contains'),
+  category: z.string().trim().min(1).max(100),
+  bucket: bucketSchema,
+  merchantOverride: z.string().trim().max(200).nullable().optional(),
+  isTransfer: z.boolean().optional().default(false),
+  priority: z.number().int().min(0).max(10000).optional().default(100),
+  enabled: z.boolean().optional().default(true),
+});
+
+export function createTransactionsRouter(db: DatabaseSync): Router {
+  const router = Router();
+
+  router.get('/', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const query = listQuerySchema.parse(req.query);
+    const fxRate = getEffectiveFxRate(db).rate;
+
+    const conditions: string[] = ['workspace = ?'];
+    const params: SQLInputValue[] = [workspace];
+
+    if (query.search && query.search.trim() !== '') {
+      const term = `%${query.search.trim().toLowerCase()}%`;
+      conditions.push(
+        `(LOWER(description) LIKE ? OR LOWER(merchant) LIKE ? OR LOWER(category) LIKE ? OR LOWER(COALESCE(notes, '')) LIKE ?)`,
+      );
+      params.push(term, term, term, term);
+    }
+
+    if (query.accountId && query.accountId.trim() !== '') {
+      conditions.push(`account_id = ?`);
+      params.push(query.accountId.trim());
+    }
+
+    if (query.category && query.category.trim() !== '') {
+      conditions.push(`category = ?`);
+      params.push(query.category.trim());
+    }
+
+    if (query.bucket) {
+      conditions.push(`bucket = ?`);
+      params.push(query.bucket);
+    }
+
+    const includeTransfers =
+      query.includeTransfers === undefined
+        ? true
+        : query.includeTransfers === 'true' || query.includeTransfers === '1';
+    if (!includeTransfers) {
+      conditions.push(`is_transfer = 0 AND bucket != 'transfer'`);
+    }
+
+    if (query.from) {
+      conditions.push(`date >= ?`);
+      params.push(query.from);
+    }
+
+    if (query.to) {
+      conditions.push(`date <= ?`);
+      params.push(query.to);
+    }
+
+    const whereSql = conditions.join(' AND ');
+
+    const aggRow = normalizeRow<{
+      cnt: number;
+      total_outflow_cad: number;
+      total_inflow_cad: number;
+    }>(
+      db
+        .prepare(
+          `SELECT
+             COUNT(*) AS cnt,
+             COALESCE(SUM(CASE WHEN amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS total_outflow_cad,
+             COALESCE(SUM(CASE WHEN amount_cad > 0 THEN amount_cad ELSE 0 END), 0) AS total_inflow_cad
+           FROM transactions
+           WHERE ${whereSql}`,
+        )
+        .get(...params) as Record<string, unknown>,
+    )!;
+
+    const rows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT * FROM transactions
+           WHERE ${whereSql}
+           ORDER BY date DESC, created_at DESC, id DESC
+           LIMIT ? OFFSET ?`,
+        )
+        .all(...params, query.limit, query.offset) as Record<string, unknown>[],
+    );
+
+    const response: TransactionsListResponse = {
+      transactions: rows.map(mapTransactionRow),
+      totalCount: Number(aggRow.cnt),
+      totalOutflowCad: round2(Number(aggRow.total_outflow_cad)),
+      totalInflowCad: round2(Number(aggRow.total_inflow_cad)),
+      fxRate,
+    };
+    res.json(response);
+  });
+
+  router.post('/', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = createTransactionSchema.parse(req.body);
+
+    const accountRow = normalizeRow<{ id: string; currency: Currency }>(
+      db
+        .prepare(`SELECT id, currency FROM accounts WHERE id = ? AND workspace = ?`)
+        .get(body.accountId, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!accountRow) {
+      throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Target account not found in active workspace');
+    }
+
+    const rules = getWorkspaceRules(db, workspace);
+    const matchedRule = matchCategorizationRule(rules, body.description, body.merchant);
+
+    const currency: Currency = body.currency ?? accountRow.currency;
+    const fxRate = getEffectiveFxRate(db).rate;
+    const amountCad = round2(toCad(body.amount, currency, fxRate));
+
+    const merchant =
+      body.merchant && body.merchant.trim() !== ''
+        ? body.merchant.trim()
+        : matchedRule?.merchantOverride ?? body.description;
+
+    const category =
+      body.category ?? matchedRule?.category ?? (body.amount > 0 ? 'Income' : 'Uncategorized');
+    const bucket: TransactionBucket =
+      body.bucket ??
+      matchedRule?.bucket ??
+      (body.isTransfer ? 'transfer' : body.amount > 0 ? 'income' : 'wants');
+    const isTransfer =
+      body.isTransfer !== undefined
+        ? body.isTransfer
+        : bucket === 'transfer' || Boolean(matchedRule?.isTransfer);
+
+    const id = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `INSERT INTO transactions (
+         id, workspace, account_id, external_tx_id, date, description, merchant,
+         amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id,
+         is_recurring, pending, notes, source, import_batch_id, created_at, updated_at
+       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'manual', NULL, ?, ?)`,
+    ).run(
+      id,
+      workspace,
+      body.accountId,
+      body.date,
+      body.description,
+      merchant,
+      body.amount,
+      currency,
+      amountCad,
+      category,
+      bucket,
+      isTransfer ? 1 : 0,
+      body.isRecurring ? 1 : 0,
+      body.pending ? 1 : 0,
+      body.notes ?? null,
+      nowIso,
+      nowIso,
+    );
+
+    const created = mapTransactionRow(
+      normalizeRow(
+        db.prepare(`SELECT * FROM transactions WHERE id = ?`).get(id) as Record<string, unknown>,
+      )!,
+    );
+    const response: TransactionResponse = { transaction: created };
+    res.status(201).json(response);
+  });
+
+  router.post('/bulk-categorize', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = bulkCategorizeSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+    const isTransferFlag =
+      body.isTransfer !== undefined ? (body.isTransfer ? 1 : 0) : body.bucket === 'transfer' ? 1 : 0;
+
+    const updatedCount = runInTransaction(db, () => {
+      const stmt = db.prepare(
+        `UPDATE transactions
+         SET category = ?, bucket = ?, is_transfer = ?, updated_at = ?
+         WHERE id = ? AND workspace = ?`,
+      );
+      let count = 0;
+      for (const id of body.ids) {
+        const result = stmt.run(body.category, body.bucket, isTransferFlag, nowIso, id, workspace);
+        count += Number(result.changes);
+      }
+      return count;
+    });
+
+    const response: BulkCategorizeResponse = { updatedCount };
+    res.json(response);
+  });
+
+  router.get('/rules', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const rules = getWorkspaceRules(db, workspace);
+    const response: RulesListResponse = { rules };
+    res.json(response);
+  });
+
+  router.post('/rules', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = createRuleSchema.parse(req.body);
+
+    if (body.matchType === 'regex') {
+      try {
+        new RegExp(body.pattern, 'i');
+      } catch {
+        throw new HttpError(400, 'INVALID_REGEX', 'Invalid regular expression pattern');
+      }
+    }
+
+    const id = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const isTransfer = body.isTransfer || body.bucket === 'transfer';
+
+    db.prepare(
+      `INSERT INTO categorization_rules (
+         id, workspace, pattern, match_type, category, bucket, merchant_override,
+         is_transfer, priority, enabled, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      workspace,
+      body.pattern,
+      body.matchType,
+      body.category,
+      body.bucket,
+      body.merchantOverride ?? null,
+      isTransfer ? 1 : 0,
+      body.priority,
+      body.enabled ? 1 : 0,
+      nowIso,
+    );
+
+    const createdRow = normalizeRow<Record<string, unknown>>(
+      db.prepare(`SELECT * FROM categorization_rules WHERE id = ?`).get(id) as Record<
+        string,
+        unknown
+      >,
+    )!;
+    const response: RuleResponse = { rule: mapRuleRow(createdRow) };
+    res.status(201).json(response);
+  });
+
+  router.post('/rules/apply', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const updatedCount = applyRulesToWorkspace(db, workspace);
+    const response: ApplyRulesResponse = { updatedCount };
+    res.json(response);
+  });
+
+  router.delete('/rules/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const result = db
+      .prepare(`DELETE FROM categorization_rules WHERE id = ? AND workspace = ?`)
+      .run(id, workspace);
+
+    if (result.changes === 0) {
+      throw new HttpError(404, 'RULE_NOT_FOUND', 'Categorization rule not found');
+    }
+
+    res.json({ ok: true, id });
+  });
+
+  router.patch('/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const body = updateTransactionSchema.parse(req.body);
+
+    const existingRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM transactions WHERE id = ? AND workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!existingRow) {
+      throw new HttpError(404, 'TRANSACTION_NOT_FOUND', 'Transaction not found');
+    }
+    const existing = mapTransactionRow(existingRow);
+
+    const nextAccountId = body.accountId ?? existing.accountId;
+    if (nextAccountId !== existing.accountId) {
+      const targetAcc = db
+        .prepare(`SELECT id FROM accounts WHERE id = ? AND workspace = ?`)
+        .get(nextAccountId, workspace);
+      if (!targetAcc) {
+        throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Target account not found');
+      }
+    }
+
+    const nextAmount = body.amount ?? existing.amount;
+    const nextCurrency = body.currency ?? existing.currency;
+    const fxRate = getEffectiveFxRate(db).rate;
+    const nextAmountCad =
+      body.amount !== undefined || body.currency !== undefined
+        ? round2(toCad(nextAmount, nextCurrency, fxRate))
+        : existing.amountCad;
+
+    const nextBucket = body.bucket ?? existing.bucket;
+    const nextIsTransfer =
+      body.isTransfer !== undefined
+        ? body.isTransfer
+        : body.bucket !== undefined
+          ? body.bucket === 'transfer'
+          : existing.isTransfer;
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE transactions
+       SET account_id = ?,
+           date = ?,
+           description = ?,
+           merchant = ?,
+           amount = ?,
+           currency = ?,
+           amount_cad = ?,
+           category = ?,
+           bucket = ?,
+           is_transfer = ?,
+           is_recurring = ?,
+           pending = ?,
+           notes = ?,
+           updated_at = ?
+       WHERE id = ? AND workspace = ?`,
+    ).run(
+      nextAccountId,
+      body.date ?? existing.date,
+      body.description ?? existing.description,
+      body.merchant ?? existing.merchant,
+      nextAmount,
+      nextCurrency,
+      nextAmountCad,
+      body.category ?? existing.category,
+      nextBucket,
+      nextIsTransfer ? 1 : 0,
+      body.isRecurring !== undefined ? (body.isRecurring ? 1 : 0) : existing.isRecurring ? 1 : 0,
+      body.pending !== undefined ? (body.pending ? 1 : 0) : existing.pending ? 1 : 0,
+      body.notes !== undefined ? body.notes : existing.notes,
+      nowIso,
+      id,
+      workspace,
+    );
+
+    const updated = mapTransactionRow(
+      normalizeRow(
+        db.prepare(`SELECT * FROM transactions WHERE id = ?`).get(id) as Record<string, unknown>,
+      )!,
+    );
+    const response: TransactionResponse = { transaction: updated };
+    res.json(response);
+  });
+
+  router.delete('/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+
+    const existing = normalizeRow<{ id: string; transfer_pair_id: string | null }>(
+      db
+        .prepare(`SELECT id, transfer_pair_id FROM transactions WHERE id = ? AND workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!existing) {
+      throw new HttpError(404, 'TRANSACTION_NOT_FOUND', 'Transaction not found');
+    }
+
+    runInTransaction(db, () => {
+      if (existing.transfer_pair_id) {
+        db.prepare(
+          `UPDATE transactions SET transfer_pair_id = NULL, updated_at = ? WHERE id = ? AND workspace = ?`,
+        ).run(new Date().toISOString(), existing.transfer_pair_id, workspace);
+      }
+      db.prepare(`DELETE FROM transactions WHERE id = ? AND workspace = ?`).run(id, workspace);
+    });
+
+    res.json({ ok: true, id });
+  });
+
+  return router;
+}

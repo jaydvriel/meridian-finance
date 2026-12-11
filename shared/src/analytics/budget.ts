@@ -1,0 +1,506 @@
+import type {
+  BudgetCategory,
+  PayFrequency,
+  RecurringCadence,
+  SalaryProfile,
+  Transaction,
+  TransactionBucket,
+} from '../types/finance';
+import type { BudgetBucketSummary, BudgetCategoryStatus } from '../types/api';
+
+export interface SalarySummary {
+  paychecksPerYear: number;
+  monthlyGrossCad: number;
+  monthlyNetCad: number;
+  monthlyDeductionsCad: number;
+  monthlyEmployerMatchCad: number;
+  effectiveDeductionPct: number;
+}
+
+export type BudgetPacingStatus = 'on_track' | 'watch' | 'over';
+
+export interface PacingBudgetCategoryStatus extends BudgetCategoryStatus {
+  pacingRatio: number;
+  pacingStatus: BudgetPacingStatus;
+}
+
+export interface MonthlyBudgetSummary {
+  month: string;
+  actualIncomeCad: number;
+  totalSpentCad: number;
+  totalBudgetedCad: number;
+  netSavingsCad: number;
+  savingsRatePct: number;
+  monthElapsedRatio: number;
+  categories: PacingBudgetCategoryStatus[];
+  bucketBreakdown: BudgetBucketSummary[];
+  topOverspent: Array<{
+    category: string;
+    spentCad: number;
+    limitCad: number;
+  }>;
+}
+
+export interface DetectedRecurringCandidate {
+  name: string;
+  merchant: string;
+  normalizedMerchant: string;
+  amount: number;
+  isIncome: boolean;
+  cadence: RecurringCadence;
+  category: string;
+  bucket: TransactionBucket;
+  occurrences: number;
+  lastSeenDate: string;
+  nextDueDate: string;
+  accountId: string | null;
+  confidence: number;
+}
+
+const PAYCHECKS_PER_YEAR: Record<PayFrequency, number> = {
+  weekly: 52,
+  biweekly: 26,
+  semimonthly: 24,
+  monthly: 12,
+};
+
+function round2(n: number): number {
+  const rounded = Math.round((n + Number.EPSILON) * 100) / 100;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+function round4(n: number): number {
+  const rounded = Math.round((n + Number.EPSILON) * 10000) / 10000;
+  return Object.is(rounded, -0) ? 0 : rounded;
+}
+
+export function computeSalarySummary(profile: SalaryProfile | null): SalarySummary {
+  if (!profile) {
+    return {
+      paychecksPerYear: 0,
+      monthlyGrossCad: 0,
+      monthlyNetCad: 0,
+      monthlyDeductionsCad: 0,
+      monthlyEmployerMatchCad: 0,
+      effectiveDeductionPct: 0,
+    };
+  }
+
+  const paychecksPerYear = PAYCHECKS_PER_YEAR[profile.payFrequency] ?? 12;
+  const monthlyFactor = paychecksPerYear / 12;
+
+  const grossPerPay = Math.max(0, Number.isFinite(profile.grossPerPay) ? profile.grossPerPay : 0);
+  const netPerPay = Math.max(0, Number.isFinite(profile.netPerPay) ? profile.netPerPay : 0);
+
+  const employeeDeductions = profile.deductions.filter(
+    (d) => !d.isEmployerMatch && d.kind !== 'retirement_match',
+  );
+  const deductionsPerPay =
+    employeeDeductions.length > 0
+      ? employeeDeductions.reduce((sum, d) => sum + Math.max(0, d.amount), 0)
+      : Math.max(0, grossPerPay - netPerPay);
+
+  const matchDeductionsSum = profile.deductions
+    .filter((d) => d.isEmployerMatch === true || d.kind === 'retirement_match')
+    .reduce((sum, d) => sum + Math.max(0, d.amount), 0);
+
+  const employerMatchPerPay =
+    Number.isFinite(profile.employerMatchPerPay) && profile.employerMatchPerPay > 0
+      ? profile.employerMatchPerPay
+      : matchDeductionsSum;
+
+  const monthlyGrossCad = round2(grossPerPay * monthlyFactor);
+  const monthlyNetCad = round2(netPerPay * monthlyFactor);
+  const monthlyDeductionsCad = round2(deductionsPerPay * monthlyFactor);
+  const monthlyEmployerMatchCad = round2(employerMatchPerPay * monthlyFactor);
+  const effectiveDeductionPct =
+    monthlyGrossCad > 0 ? round4((monthlyDeductionsCad / monthlyGrossCad) * 100) : 0;
+
+  return {
+    paychecksPerYear,
+    monthlyGrossCad,
+    monthlyNetCad,
+    monthlyDeductionsCad,
+    monthlyEmployerMatchCad,
+    effectiveDeductionPct,
+  };
+}
+
+function computeMonthElapsedRatio(monthYYYYMM: string, asOfDate?: string): number {
+  const parts = monthYYYYMM.split('-');
+  const year = Number(parts[0]);
+  const month = Number(parts[1]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return 1;
+  }
+
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const refMonth = refDate.slice(0, 7);
+
+  if (monthYYYYMM < refMonth) {
+    return 1;
+  }
+  if (monthYYYYMM > refMonth) {
+    return 0;
+  }
+
+  const day = Number(refDate.slice(8, 10));
+  const clampedDay = Number.isFinite(day) ? Math.min(daysInMonth, Math.max(1, day)) : daysInMonth;
+  return round4(clampedDay / daysInMonth);
+}
+
+export function computeMonthlyBudgetSummary(
+  transactions: Transaction[],
+  categories: BudgetCategory[],
+  monthYYYYMM: string,
+  asOfDate?: string,
+): MonthlyBudgetSummary {
+  const monthElapsedRatio = computeMonthElapsedRatio(monthYYYYMM, asOfDate);
+
+  const nonTransferTxs = transactions.filter(
+    (tx) =>
+      tx.date.startsWith(monthYYYYMM) &&
+      !tx.isTransfer &&
+      tx.bucket !== 'transfer',
+  );
+
+  let actualIncomeCad = 0;
+  let needsNetOutflow = 0;
+  let wantsNetOutflow = 0;
+  let savingsNetOutflow = 0;
+
+  const spentByCategoryKey = new Map<string, number>();
+
+  for (const tx of nonTransferTxs) {
+    const amountCad = Number.isFinite(tx.amountCad) ? tx.amountCad : 0;
+
+    if (tx.bucket === 'income') {
+      actualIncomeCad += Math.max(0, amountCad);
+      continue;
+    }
+
+    // Outflows are negative, refunds are positive
+    const netOutflow = -amountCad;
+    if (tx.bucket === 'needs') {
+      needsNetOutflow += netOutflow;
+    } else if (tx.bucket === 'wants') {
+      wantsNetOutflow += netOutflow;
+    } else if (tx.bucket === 'savings') {
+      savingsNetOutflow += netOutflow;
+    }
+
+    const catKey = tx.category.trim().toLowerCase();
+    spentByCategoryKey.set(catKey, (spentByCategoryKey.get(catKey) ?? 0) + netOutflow);
+  }
+
+  actualIncomeCad = round2(actualIncomeCad);
+  const needsSpentCad = round2(Math.max(0, needsNetOutflow));
+  const wantsSpentCad = round2(Math.max(0, wantsNetOutflow));
+  const explicitSavingsCad = round2(Math.max(0, savingsNetOutflow));
+
+  const totalSpentCad = round2(needsSpentCad + wantsSpentCad);
+  const netSavingsCad = round2(actualIncomeCad - totalSpentCad);
+  const savingsRatePct =
+    actualIncomeCad > 0 ? round4((netSavingsCad / actualIncomeCad) * 100) : 0;
+
+  const sortedCategories = [...categories].sort((a, b) => a.sortOrder - b.sortOrder);
+
+  const enrichedCategories: PacingBudgetCategoryStatus[] = sortedCategories.map((cat) => {
+    const catKey = cat.name.trim().toLowerCase();
+    const spentCad = round2(Math.max(0, spentByCategoryKey.get(catKey) ?? 0));
+    const remainingCad = round2(cat.monthlyLimit - spentCad);
+    const utilizationPct =
+      cat.monthlyLimit > 0
+        ? round4((spentCad / cat.monthlyLimit) * 100)
+        : spentCad > 0
+          ? 100
+          : 0;
+
+    let pacingRatio = 0;
+    if (cat.monthlyLimit > 0 && monthElapsedRatio > 0) {
+      pacingRatio = round4(spentCad / (cat.monthlyLimit * monthElapsedRatio));
+    } else if (cat.monthlyLimit > 0 && monthElapsedRatio === 0) {
+      pacingRatio = spentCad > 0 ? round4(spentCad / cat.monthlyLimit) : 0;
+    } else if (spentCad > 0) {
+      pacingRatio = 1;
+    }
+
+    let pacingStatus: BudgetPacingStatus = 'on_track';
+    if (cat.monthlyLimit > 0 ? spentCad > cat.monthlyLimit : spentCad > 0) {
+      pacingStatus = 'over';
+    } else if (pacingRatio > 1.05) {
+      pacingStatus = 'watch';
+    }
+
+    return {
+      ...cat,
+      spentCad,
+      remainingCad,
+      utilizationPct,
+      pacingRatio,
+      pacingStatus,
+    };
+  });
+
+  const totalBudgetedCad = round2(
+    sortedCategories.reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+  );
+
+  const budgetedByBucket = {
+    needs: round2(
+      sortedCategories
+        .filter((c) => c.bucket === 'needs')
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+    ),
+    wants: round2(
+      sortedCategories
+        .filter((c) => c.bucket === 'wants')
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+    ),
+    savings: round2(
+      sortedCategories
+        .filter((c) => c.bucket === 'savings')
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+    ),
+  };
+
+  const savingsBucketSpentCad = round2(
+    Math.max(explicitSavingsCad, Math.max(0, netSavingsCad)),
+  );
+  const pctDenominator =
+    actualIncomeCad > 0
+      ? actualIncomeCad
+      : needsSpentCad + wantsSpentCad + savingsBucketSpentCad;
+
+  const bucketBreakdown: BudgetBucketSummary[] = [
+    {
+      bucket: 'needs',
+      targetPct: 50,
+      actualPct: pctDenominator > 0 ? round4((needsSpentCad / pctDenominator) * 100) : 0,
+      budgetedCad: budgetedByBucket.needs,
+      spentCad: needsSpentCad,
+    },
+    {
+      bucket: 'wants',
+      targetPct: 30,
+      actualPct: pctDenominator > 0 ? round4((wantsSpentCad / pctDenominator) * 100) : 0,
+      budgetedCad: budgetedByBucket.wants,
+      spentCad: wantsSpentCad,
+    },
+    {
+      bucket: 'savings',
+      targetPct: 20,
+      actualPct: pctDenominator > 0 ? round4((savingsBucketSpentCad / pctDenominator) * 100) : 0,
+      budgetedCad: budgetedByBucket.savings,
+      spentCad: savingsBucketSpentCad,
+    },
+  ];
+
+  const topOverspent = enrichedCategories
+    .filter((c) => c.monthlyLimit > 0 && c.spentCad > c.monthlyLimit)
+    .sort((a, b) => b.spentCad - b.monthlyLimit - (a.spentCad - a.monthlyLimit))
+    .slice(0, 5)
+    .map((c) => ({
+      category: c.name,
+      spentCad: c.spentCad,
+      limitCad: c.monthlyLimit,
+    }));
+
+  return {
+    month: monthYYYYMM,
+    actualIncomeCad,
+    totalSpentCad,
+    totalBudgetedCad,
+    netSavingsCad,
+    savingsRatePct,
+    monthElapsedRatio,
+    categories: enrichedCategories,
+    bucketBreakdown,
+    topOverspent,
+  };
+}
+
+function normalizeMerchantName(raw: string): string {
+  return raw
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/#\d+/g, '')
+    .replace(/\b\d{4,}\b/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function daysBetweenIso(startIso: string, endIso: string): number {
+  const startMs = Date.parse(`${startIso}T00:00:00Z`);
+  const endMs = Date.parse(`${endIso}T00:00:00Z`);
+  return Math.round((endMs - startMs) / 86_400_000);
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function addMonthsIso(isoDate: string, months: number): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+
+  const totalMonths = year * 12 + (month - 1) + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthZero = ((totalMonths % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonthZero + 1, 0)).getUTCDate();
+  const targetDay = Math.min(day, maxDay);
+
+  return `${targetYear}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+function computeNextDueDate(lastSeenDate: string, cadence: RecurringCadence): string {
+  switch (cadence) {
+    case 'weekly':
+      return addDaysIso(lastSeenDate, 7);
+    case 'biweekly':
+      return addDaysIso(lastSeenDate, 14);
+    case 'monthly':
+      return addMonthsIso(lastSeenDate, 1);
+    case 'quarterly':
+      return addMonthsIso(lastSeenDate, 3);
+    case 'annual':
+      return addMonthsIso(lastSeenDate, 12);
+  }
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) {
+    return 0;
+  }
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+interface CadenceSpec {
+  cadence: RecurringCadence;
+  targetDays: number;
+  medianMin: number;
+  medianMax: number;
+  gapMin: number;
+  gapMax: number;
+}
+
+const CADENCE_SPECS: CadenceSpec[] = [
+  { cadence: 'biweekly', targetDays: 14, medianMin: 12, medianMax: 16, gapMin: 11, gapMax: 17 },
+  { cadence: 'monthly', targetDays: 30, medianMin: 26, medianMax: 35, gapMin: 25, gapMax: 36 },
+  { cadence: 'quarterly', targetDays: 90, medianMin: 80, medianMax: 100, gapMin: 75, gapMax: 105 },
+  { cadence: 'annual', targetDays: 365, medianMin: 350, medianMax: 380, gapMin: 345, gapMax: 385 },
+];
+
+export function detectRecurringTransactions(
+  transactions: Transaction[],
+): DetectedRecurringCandidate[] {
+  const groups = new Map<string, Transaction[]>();
+
+  for (const tx of transactions) {
+    if (tx.isTransfer || tx.bucket === 'transfer') {
+      continue;
+    }
+
+    const rawName = tx.merchant.trim() || tx.description.trim();
+    const norm = normalizeMerchantName(rawName);
+    if (!norm) {
+      continue;
+    }
+
+    const direction = tx.amountCad >= 0 ? 'in' : 'out';
+    const key = `${norm}::${direction}`;
+    const list = groups.get(key);
+    if (list) {
+      list.push(tx);
+    } else {
+      groups.set(key, [tx]);
+    }
+  }
+
+  const candidates: DetectedRecurringCandidate[] = [];
+
+  for (const [key, txs] of groups.entries()) {
+    if (txs.length < 2) {
+      continue;
+    }
+
+    const sorted = [...txs].sort((a, b) => a.date.localeCompare(b.date));
+    const gaps: number[] = [];
+    for (let i = 1; i < sorted.length; i += 1) {
+      gaps.push(daysBetweenIso(sorted[i - 1].date, sorted[i].date));
+    }
+
+    const medGap = median(gaps);
+    const matchedSpec = CADENCE_SPECS.find(
+      (spec) => medGap >= spec.medianMin && medGap <= spec.medianMax,
+    );
+    if (!matchedSpec) {
+      continue;
+    }
+
+    const matchingGapsCount = gaps.filter(
+      (g) => g >= matchedSpec.gapMin && g <= matchedSpec.gapMax,
+    ).length;
+    const cadenceMatchRatio = matchingGapsCount / gaps.length;
+    if (cadenceMatchRatio < 0.75) {
+      continue;
+    }
+
+    const absAmounts = sorted.map((t) => Math.abs(t.amountCad));
+    const medAmount = median(absAmounts);
+    if (medAmount <= 0) {
+      continue;
+    }
+
+    const minAmount = Math.min(...absAmounts);
+    const maxAmount = Math.max(...absAmounts);
+    if (minAmount <= 0 || maxAmount / minAmount > 1.25) {
+      continue;
+    }
+
+    const consistentAmountCount = absAmounts.filter(
+      (a) => Math.abs(a - medAmount) / medAmount <= 0.15,
+    ).length;
+    const amountMatchRatio = consistentAmountCount / absAmounts.length;
+    if (amountMatchRatio < 0.75) {
+      continue;
+    }
+
+    const latest = sorted[sorted.length - 1];
+    const normalizedMerchant = key.split('::')[0];
+    const displayMerchant = latest.merchant.trim() || latest.description.trim();
+    const isIncome = latest.amountCad >= 0 || latest.bucket === 'income';
+    const avgDeviation =
+      absAmounts.reduce((sum, a) => sum + Math.abs(a - medAmount) / medAmount, 0) /
+      absAmounts.length;
+    const confidence = round2(
+      Math.min(0.99, Math.max(0.5, 0.55 * cadenceMatchRatio + 0.45 * (1 - avgDeviation))),
+    );
+
+    candidates.push({
+      name: displayMerchant,
+      merchant: displayMerchant,
+      normalizedMerchant,
+      amount: round2(Math.abs(latest.amountCad)),
+      isIncome,
+      cadence: matchedSpec.cadence,
+      category: latest.category,
+      bucket: latest.bucket,
+      occurrences: sorted.length,
+      lastSeenDate: latest.date,
+      nextDueDate: computeNextDueDate(latest.date, matchedSpec.cadence),
+      accountId: latest.accountId ?? null,
+      confidence,
+    });
+  }
+
+  return candidates.sort((a, b) => b.amount - a.amount || b.occurrences - a.occurrences);
+}

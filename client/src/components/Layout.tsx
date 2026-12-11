@@ -1,0 +1,227 @@
+import { useEffect, useState, type ReactNode } from 'react';
+import { Link, NavLink, useLocation } from 'react-router-dom';
+import {
+  ArrowLeftRight,
+  Building2,
+  Compass,
+  Eye,
+  EyeOff,
+  LayoutDashboard,
+  Menu,
+  Moon,
+  PieChart,
+  Settings,
+  Sun,
+  TrendingUp,
+  Upload,
+  X,
+} from 'lucide-react';
+import type { Workspace } from '@shared/types/finance';
+import { useApp } from '../context/AppContext';
+import { SegmentedControl, type SegmentedOption } from './ui';
+
+interface NavEntry {
+  to: string;
+  label: string;
+  end?: boolean;
+  icon: typeof LayoutDashboard;
+}
+
+const NAV_ITEMS: NavEntry[] = [
+  { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
+  { to: '/accounts', label: 'Accounts & Sync', icon: Building2 },
+  { to: '/budget', label: 'Budget & Salary', icon: PieChart },
+  { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { to: '/investments', label: 'Investments', icon: TrendingUp },
+  { to: '/planner', label: 'Planning Lab', icon: Compass },
+  { to: '/settings', label: 'Settings & Backup', icon: Settings },
+];
+
+export function Layout({ children }: { children: ReactNode }) {
+  const {
+    workspace,
+    theme,
+    privacyBlur,
+    fxRate,
+    pinEnabled,
+    switchWorkspace,
+    toggleTheme,
+    togglePrivacyBlur,
+  } = useApp();
+
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const location = useLocation();
+
+  // Close mobile drawer on route navigation
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [location.pathname, location.search]);
+
+  // Close mobile drawer on Escape
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileNavOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileNavOpen]);
+
+  const workspaceOptions: SegmentedOption<Workspace>[] = [
+    { value: 'demo', label: 'Demo Mode', dotTone: 'warning' },
+    {
+      value: 'live',
+      label: 'My Real Data',
+      dotTone: workspace === 'live' ? 'positive' : undefined,
+    },
+  ];
+
+  const fxDisplay = Number.isFinite(fxRate) ? fxRate.toFixed(3) : '1.385';
+
+  return (
+    <div className="app-shell">
+      <div
+        className={`sidebar-backdrop ${mobileNavOpen ? 'is-open' : ''}`}
+        onClick={() => setMobileNavOpen(false)}
+        aria-hidden="true"
+      />
+
+      <aside className={`app-sidebar ${mobileNavOpen ? 'is-open' : ''}`} aria-label="Primary navigation">
+        <div className="sidebar-brand">
+          <Link to="/" className="brand-lockup" aria-label="Meridian Home">
+            <span className="brand-mark" aria-hidden="true">
+              <Compass size={17} strokeWidth={1.9} />
+            </span>
+            <span className="brand-text">
+              <span className="brand-name">Meridian</span>
+              <span className="brand-tag">Wealth Ledger · CA</span>
+            </span>
+          </Link>
+
+          <button
+            type="button"
+            className="btn btn-ghost btn-icon btn-sm sidebar-close-btn"
+            onClick={() => setMobileNavOpen(false)}
+            aria-label="Close navigation menu"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        <nav className="sidebar-nav">
+          <div className="sidebar-section-label">Workspace</div>
+          {NAV_ITEMS.map((item) => {
+            const Icon = item.icon;
+            return (
+              <NavLink
+                key={item.to}
+                to={item.to}
+                end={item.end}
+                className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+              >
+                <Icon size={18} strokeWidth={1.85} className="nav-item-icon" />
+                <span>{item.label}</span>
+              </NavLink>
+            );
+          })}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div className="sidebar-vault-status">
+            <span
+              className={`dot-indicator ${
+                workspace === 'demo' ? 'dot-indicator--warning' : 'dot-indicator--positive'
+              }`}
+              aria-hidden="true"
+            />
+            <span>
+              {workspace === 'demo' ? 'Demo dataset active' : 'Local SQLite vault'}
+              {pinEnabled ? ' · PIN protected' : ''}
+            </span>
+          </div>
+        </div>
+      </aside>
+
+      <div className="app-main-column">
+        <header className="app-topbar">
+          <div className="topbar-left">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon mobile-menu-btn"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open navigation menu"
+            >
+              <Menu size={20} />
+            </button>
+
+            <div className="topbar-workspace-context">
+              <span
+                className={`dot-indicator ${
+                  workspace === 'demo' ? 'dot-indicator--warning' : 'dot-indicator--positive'
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {workspace === 'demo'
+                  ? 'Viewing sample NBC & NBDB ledger'
+                  : 'Viewing live local portfolio'}
+              </span>
+            </div>
+          </div>
+
+          <div className="topbar-right">
+            <SegmentedControl
+              size="sm"
+              ariaLabel="Switch workspace"
+              options={workspaceOptions}
+              value={workspace}
+              onChange={(ws) => {
+                void switchWorkspace(ws);
+              }}
+            />
+
+            <div className="fx-pill" title="Effective USD to CAD exchange rate">
+              <span className="fx-pill-rate tabular-nums">1 USD = {fxDisplay} CAD</span>
+            </div>
+
+            <Link
+              to="/accounts?tab=import"
+              className="btn btn-secondary btn-sm"
+              title="Import statements or sync institutions"
+            >
+              <Upload size={14} />
+              <span className="topbar-import-label">Import / Sync</span>
+            </Link>
+
+            <button
+              type="button"
+              className={`topbar-icon-btn ${privacyBlur ? 'is-active' : ''}`}
+              onClick={() => {
+                void togglePrivacyBlur();
+              }}
+              aria-label={privacyBlur ? 'Show dollar amounts' : 'Hide dollar amounts'}
+              aria-pressed={privacyBlur}
+              title={privacyBlur ? 'Privacy Blur on — click to reveal' : 'Privacy Blur — hide amounts'}
+            >
+              {privacyBlur ? <EyeOff size={17} /> : <Eye size={17} />}
+            </button>
+
+            <button
+              type="button"
+              className="topbar-icon-btn"
+              onClick={() => {
+                void toggleTheme();
+              }}
+              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+            >
+              {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+            </button>
+          </div>
+        </header>
+
+        <main className="app-content">{children}</main>
+      </div>
+    </div>
+  );
+}

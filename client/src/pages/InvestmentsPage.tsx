@@ -1,0 +1,2433 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { Link } from 'react-router-dom';
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  Calculator,
+  Edit3,
+  Plus,
+  RefreshCw,
+  Scale,
+  Trash2,
+  TrendingUp,
+  Upload,
+} from 'lucide-react';
+import { computeDividendSummary, computeRebalancePlan } from '@shared/analytics/portfolio';
+import type {
+  CreateHoldingRequest,
+  InvestmentsOverviewResponse,
+  RebalanceCalculateResponse,
+} from '@shared/types/api';
+import type {
+  AccountSubtype,
+  Currency,
+  EnrichedHolding,
+  HoldingAssetClass,
+  HoldingGeography,
+  MarketQuote,
+  TimeRange,
+} from '@shared/types/finance';
+import { ApiError, api } from '../api/client';
+import {
+  EmptyState,
+  KpiCard,
+  Modal,
+  MoneyText,
+  SegmentedControl,
+  StatusBadge,
+  type SegmentedOption,
+  type StatusTone,
+} from '../components/ui';
+import { useApp } from '../context/AppContext';
+import {
+  formatCompactCurrency,
+  formatDate,
+  formatNumber,
+  formatPct,
+  getAssetClassLabel,
+  getSubtypeLabel,
+} from '../utils/format';
+import './InvestmentsPage.css';
+
+type PerformanceMode = 'value' | 'benchmark';
+type AllocationAngle = 'account' | 'currency' | 'asset' | 'sector';
+type RebalanceMode = 'buy_only' | 'full';
+
+const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<TimeRange>> = [
+  { value: '1M', label: '1M' },
+  { value: '3M', label: '3M' },
+  { value: '6M', label: '6M' },
+  { value: 'YTD', label: 'YTD' },
+  { value: '1Y', label: '1Y' },
+  { value: 'ALL', label: 'ALL' },
+];
+
+const PERF_MODE_OPTIONS: ReadonlyArray<SegmentedOption<PerformanceMode>> = [
+  { value: 'value', label: 'Value vs. Contributions' },
+  { value: 'benchmark', label: 'Return % vs. Benchmarks' },
+];
+
+const ALLOCATION_OPTIONS: ReadonlyArray<SegmentedOption<AllocationAngle>> = [
+  { value: 'account', label: 'Account' },
+  { value: 'currency', label: 'Currency' },
+  { value: 'asset', label: 'Asset' },
+  { value: 'sector', label: 'Sector' },
+];
+
+const REBALANCE_MODE_OPTIONS: ReadonlyArray<SegmentedOption<RebalanceMode>> = [
+  { value: 'buy_only', label: 'Buy-Only with New Cash' },
+  { value: 'full', label: 'Full Rebalance' },
+];
+
+const CHART_COLORS = [
+  'var(--chart-1)',
+  'var(--chart-2)',
+  'var(--chart-3)',
+  'var(--chart-4)',
+  'var(--chart-5)',
+  'var(--chart-6)',
+];
+
+const SECTOR_SUGGESTIONS = [
+  'Broad Market ETF',
+  'US Equity ETF',
+  'Canadian Dividend',
+  'High Interest Cash',
+  'Financials',
+  'Technology',
+  'Energy',
+  'Industrials',
+  'Real Estate',
+  'Fixed Income',
+];
+
+interface HoldingFormState {
+  accountId: string;
+  createNewAccount: boolean;
+  newAccountName: string;
+  newAccountSubtype: AccountSubtype;
+  newAccountCurrency: Currency;
+  symbol: string;
+  name: string;
+  quantity: string;
+  avgCost: string;
+  currency: Currency;
+  assetClass: HoldingAssetClass;
+  sector: string;
+  geography: HoldingGeography;
+  targetWeight: string;
+  annualDividendPerShare: string;
+}
+
+const DEFAULT_HOLDING_FORM: HoldingFormState = {
+  accountId: '',
+  createNewAccount: false,
+  newAccountName: 'NBDB TFSA',
+  newAccountSubtype: 'tfsa',
+  newAccountCurrency: 'CAD',
+  symbol: '',
+  name: '',
+  quantity: '',
+  avgCost: '',
+  currency: 'CAD',
+  assetClass: 'equity',
+  sector: 'Broad Market ETF',
+  geography: 'Canada',
+  targetWeight: '0',
+  annualDividendPerShare: '0',
+};
+
+function getChartColor(index: number): string {
+  return CHART_COLORS[index % CHART_COLORS.length];
+}
+
+interface TooltipPayloadItem {
+  dataKey?: string | number;
+  name?: string;
+  value?: number | string | null;
+  color?: string;
+  payload?: Record<string, unknown>;
+}
+
+interface CustomTooltipProps {
+  active?: boolean;
+  payload?: TooltipPayloadItem[];
+  label?: string;
+  mode: PerformanceMode;
+}
+
+function PerformanceTooltip({ active, payload, label, mode }: CustomTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+
+  const firstPayload = payload[0]?.payload;
+  const rawDate = typeof firstPayload?.date === 'string' ? firstPayload.date : label;
+
+  if (mode === 'value') {
+    const valueCad = Number(firstPayload?.portfolioValueCad ?? 0);
+    const contribCad = Number(firstPayload?.contributionsCad ?? 0);
+    const marketGainCad = valueCad - contribCad;
+
+    return (
+      <div className="chart-tooltip">
+        <div className="chart-tooltip-title">{formatDate(rawDate, 'medium')}</div>
+        <div className="chart-tooltip-rows">
+          <div className="chart-tooltip-row">
+            <span className="chart-tooltip-name">
+              <span className="series-swatch" style={{ backgroundColor: 'var(--chart-1)' }} />
+              Portfolio Value
+            </span>
+            <span className="chart-tooltip-val">
+              <MoneyText amount={valueCad} currency="CAD" />
+            </span>
+          </div>
+          <div className="chart-tooltip-row">
+            <span className="chart-tooltip-name">
+              <span className="series-swatch" style={{ backgroundColor: 'var(--chart-2)' }} />
+              Contributions
+            </span>
+            <span className="chart-tooltip-val">
+              <MoneyText amount={contribCad} currency="CAD" />
+            </span>
+          </div>
+          <div className="chart-tooltip-row">
+            <span className="chart-tooltip-name">Market Gain</span>
+            <span className="chart-tooltip-val">
+              <MoneyText amount={marketGainCad} currency="CAD" signed colorize />
+            </span>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chart-tooltip">
+      <div className="chart-tooltip-title">{formatDate(rawDate, 'medium')}</div>
+      <div className="chart-tooltip-rows">
+        {payload.map((entry) => {
+          const val = typeof entry.value === 'number' ? entry.value : Number(entry.value);
+          if (!Number.isFinite(val)) return null;
+          return (
+            <div key={String(entry.dataKey)} className="chart-tooltip-row">
+              <span className="chart-tooltip-name">
+                <span className="series-swatch" style={{ backgroundColor: entry.color }} />
+                {entry.name}
+              </span>
+              <span
+                className={`chart-tooltip-val tabular-nums ${
+                  val > 0 ? 'text-positive' : val < 0 ? 'text-negative' : ''
+                }`}
+              >
+                {formatPct(val, true, 2)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function AllocationTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: TooltipPayloadItem[];
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const item = payload[0]?.payload as { label?: string; valueCad?: number; pct?: number } | undefined;
+  if (!item || typeof item.valueCad !== 'number') return null;
+
+  return (
+    <div className="chart-tooltip">
+      <div className="chart-tooltip-title">{item.label}</div>
+      <div className="chart-tooltip-rows">
+        <div className="chart-tooltip-row">
+          <span className="chart-tooltip-name">Value</span>
+          <span className="chart-tooltip-val">
+            <MoneyText amount={item.valueCad} currency="CAD" />
+          </span>
+        </div>
+        <div className="chart-tooltip-row">
+          <span className="chart-tooltip-name">Share</span>
+          <span className="chart-tooltip-val tabular-nums">
+            {formatPct(item.pct ?? 0, false, 1)}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DividendTooltip({
+  active,
+  payload,
+  label,
+}: {
+  active?: boolean;
+  payload?: TooltipPayloadItem[];
+  label?: string;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const amountCad = Number(payload[0]?.value ?? 0);
+
+  return (
+    <div className="chart-tooltip">
+      <div className="chart-tooltip-title">{formatDate(label, 'month')}</div>
+      <div className="chart-tooltip-rows">
+        <div className="chart-tooltip-row">
+          <span className="chart-tooltip-name">Dividends</span>
+          <span className="chart-tooltip-val">
+            <MoneyText amount={amountCad} currency="CAD" />
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function InvestmentsPage() {
+  const { workspace, refreshKey, refreshAll, notify } = useApp();
+
+  const [range, setRange] = useState<TimeRange>('1Y');
+  const [perfMode, setPerfMode] = useState<PerformanceMode>('value');
+  const [showSp500, setShowSp500] = useState<boolean>(true);
+  const [showTsx, setShowTsx] = useState<boolean>(true);
+  const [allocationAngle, setAllocationAngle] = useState<AllocationAngle>('account');
+  const [accountFilter, setAccountFilter] = useState<string>('ALL');
+
+  const [data, setData] = useState<InvestmentsOverviewResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [fetchingRange, setFetchingRange] = useState<boolean>(false);
+  const [error, setError] = useState<string | null>(null);
+  const [refreshingQuotes, setRefreshingQuotes] = useState<boolean>(false);
+
+  // Add / Edit / Delete Holding modals
+  const [holdingModalOpen, setHoldingModalOpen] = useState<boolean>(false);
+  const [editingHolding, setEditingHolding] = useState<EnrichedHolding | null>(null);
+  const [holdingForm, setHoldingForm] = useState<HoldingFormState>(DEFAULT_HOLDING_FORM);
+  const [savingHolding, setSavingHolding] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<EnrichedHolding | null>(null);
+  const [deletingHolding, setDeletingHolding] = useState<boolean>(false);
+
+  // Rebalancer state
+  const [contributionInput, setContributionInput] = useState<string>('1000');
+  const [rebalanceMode, setRebalanceMode] = useState<RebalanceMode>('buy_only');
+  const [draftTargetWeights, setDraftTargetWeights] = useState<Record<string, string>>({});
+  const [weightsDirty, setWeightsDirty] = useState<boolean>(false);
+  const [savingWeights, setSavingWeights] = useState<boolean>(false);
+  const [calculatingTrades, setCalculatingTrades] = useState<boolean>(false);
+  const [serverRebalancePlan, setServerRebalancePlan] =
+    useState<RebalanceCalculateResponse | null>(null);
+
+  const loadOverview = useCallback(
+    async (targetRange: TimeRange, isInitialOrWorkspaceSwitch: boolean) => {
+      if (isInitialOrWorkspaceSwitch) {
+        setLoading(true);
+      } else {
+        setFetchingRange(true);
+      }
+      setError(null);
+
+      try {
+        const overview = await api.investments.overview(targetRange);
+        setData(overview);
+        setServerRebalancePlan(null);
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to load investments overview.';
+        setError(msg);
+      } finally {
+        setLoading(false);
+        setFetchingRange(false);
+      }
+    },
+    [],
+  );
+
+  useEffect(() => {
+    setAccountFilter('ALL');
+  }, [workspace]);
+
+  useEffect(() => {
+    if (
+      data &&
+      accountFilter !== 'ALL' &&
+      !data.investmentAccounts.some((a) => a.id === accountFilter)
+    ) {
+      setAccountFilter('ALL');
+    }
+  }, [data, accountFilter]);
+
+  useEffect(() => {
+    void loadOverview(range, data === null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [range, refreshKey]);
+
+  // Sync draft target weights per symbol whenever holdings refresh
+  const symbolHoldingSummary = useMemo(() => {
+    if (!data) return [];
+    const map = new Map<
+      string,
+      {
+        symbol: string;
+        name: string;
+        currency: Currency;
+        holdings: EnrichedHolding[];
+        savedTargetWeight: number;
+        currentValueCad: number;
+      }
+    >();
+
+    for (const h of data.holdings) {
+      const existing = map.get(h.symbol);
+      if (existing) {
+        existing.holdings.push(h);
+        existing.savedTargetWeight += h.targetWeight;
+        existing.currentValueCad += h.marketValueCad;
+      } else {
+        map.set(h.symbol, {
+          symbol: h.symbol,
+          name: h.name,
+          currency: h.currency,
+          holdings: [h],
+          savedTargetWeight: h.targetWeight,
+          currentValueCad: h.marketValueCad,
+        });
+      }
+    }
+    return Array.from(map.values());
+  }, [data]);
+
+  useEffect(() => {
+    const nextWeights: Record<string, string> = {};
+    for (const entry of symbolHoldingSummary) {
+      nextWeights[entry.symbol] = String(Math.round(entry.savedTargetWeight * 100) / 100);
+    }
+    setDraftTargetWeights(nextWeights);
+    setWeightsDirty(false);
+  }, [symbolHoldingSummary]);
+
+  const quotesBySymbol = useMemo<Record<string, MarketQuote>>(() => {
+    if (!data) return {};
+    const record: Record<string, MarketQuote> = {};
+    for (const q of data.quotes) {
+      record[q.symbol] = q;
+    }
+    return record;
+  }, [data]);
+
+  const parsedTargetWeights = useMemo<Record<string, number>>(() => {
+    const out: Record<string, number> = {};
+    for (const entry of symbolHoldingSummary) {
+      const raw = Number(draftTargetWeights[entry.symbol] ?? entry.savedTargetWeight);
+      out[entry.symbol] = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+    }
+    return out;
+  }, [draftTargetWeights, symbolHoldingSummary]);
+
+  const targetWeightSum = useMemo(() => {
+    return Object.values(parsedTargetWeights).reduce((sum, w) => sum + w, 0);
+  }, [parsedTargetWeights]);
+
+  const isTargetSumValid = Math.abs(targetWeightSum - 100) < 0.05;
+
+  const parsedContributionCad = useMemo(() => {
+    const val = Number(contributionInput);
+    return Number.isFinite(val) && val >= 0 ? val : 0;
+  }, [contributionInput]);
+
+  const liveRebalancePlan = useMemo<RebalanceCalculateResponse | null>(() => {
+    if (!data || data.holdings.length === 0) return null;
+    if (!weightsDirty && serverRebalancePlan) {
+      return serverRebalancePlan;
+    }
+    return computeRebalancePlan(
+      data.holdings,
+      quotesBySymbol,
+      parsedContributionCad,
+      rebalanceMode === 'full',
+      data.fxRate,
+      parsedTargetWeights,
+    );
+  }, [
+    data,
+    quotesBySymbol,
+    parsedContributionCad,
+    rebalanceMode,
+    parsedTargetWeights,
+    weightsDirty,
+    serverRebalancePlan,
+  ]);
+
+  const dividendSummary = useMemo(() => {
+    if (!data) return null;
+    return computeDividendSummary(data.activities, data.holdings, data.fxRate);
+  }, [data]);
+
+  const recentDividends = useMemo(() => {
+    if (!data) return [];
+    return data.activities.filter((a) => a.type === 'dividend').slice(0, 5);
+  }, [data]);
+
+  const allocationSlices = useMemo(() => {
+    if (!data) return [];
+    switch (allocationAngle) {
+      case 'account':
+        return data.allocationByAccountType;
+      case 'currency':
+        return data.allocationByCurrency;
+      case 'asset':
+        return data.allocationByAssetClass;
+      case 'sector':
+        return data.allocationBySector;
+    }
+  }, [data, allocationAngle]);
+
+  const effectiveAccountFilter = useMemo(() => {
+    if (!data || accountFilter === 'ALL') return 'ALL';
+    return data.investmentAccounts.some((a) => a.id === accountFilter) ? accountFilter : 'ALL';
+  }, [data, accountFilter]);
+
+  const filteredHoldings = useMemo(() => {
+    if (!data) return [];
+    if (effectiveAccountFilter === 'ALL') return data.holdings;
+    return data.holdings.filter((h) => h.accountId === effectiveAccountFilter);
+  }, [data, effectiveAccountFilter]);
+
+  const filteredCashAccounts = useMemo(() => {
+    if (!data) return [];
+    if (effectiveAccountFilter === 'ALL') return data.investmentAccounts;
+    return data.investmentAccounts.filter((a) => a.id === effectiveAccountFilter);
+  }, [data, effectiveAccountFilter]);
+
+  const performanceStats = useMemo(() => {
+    if (!data || data.performanceSeries.length === 0) {
+      return null;
+    }
+    const first = data.performanceSeries[0];
+    const last = data.performanceSeries[data.performanceSeries.length - 1];
+    return {
+      latestValueCad: last.portfolioValueCad,
+      latestContribCad: last.contributionsCad,
+      marketGainCad: last.portfolioValueCad - last.contributionsCad,
+      portfolioReturnPct: last.portfolioReturnPct,
+      sp500ReturnPct: last.sp500ReturnPct,
+      tsxReturnPct: last.tsxReturnPct,
+      startDate: first.date,
+      endDate: last.date,
+    };
+  }, [data]);
+
+  const handleRefreshQuotes = async () => {
+    setRefreshingQuotes(true);
+    try {
+      const res = await api.investments.refreshQuotes();
+      notify(
+        `Refreshed ${res.updatedQuotes.length} market quotes (1 USD = ${res.fxRate.toFixed(4)} CAD)`,
+        'success',
+      );
+      await loadOverview(range, false);
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to refresh market quotes', 'error');
+    } finally {
+      setRefreshingQuotes(false);
+    }
+  };
+
+  const openAddHoldingModal = () => {
+    const accounts = data?.investmentAccounts ?? [];
+    setEditingHolding(null);
+    setFormError(null);
+    setHoldingForm({
+      ...DEFAULT_HOLDING_FORM,
+      accountId: accounts[0]?.id ?? '',
+      createNewAccount: accounts.length === 0,
+      currency: accounts[0]?.currency ?? 'CAD',
+    });
+    setHoldingModalOpen(true);
+  };
+
+  const openEditHoldingModal = (holding: EnrichedHolding) => {
+    setEditingHolding(holding);
+    setFormError(null);
+    setHoldingForm({
+      accountId: holding.accountId,
+      createNewAccount: false,
+      newAccountName: '',
+      newAccountSubtype: holding.accountSubtype,
+      newAccountCurrency: holding.currency,
+      symbol: holding.symbol,
+      name: holding.name,
+      quantity: String(holding.quantity),
+      avgCost: String(holding.avgCost),
+      currency: holding.currency,
+      assetClass: holding.assetClass,
+      sector: holding.sector,
+      geography: holding.geography,
+      targetWeight: String(holding.targetWeight),
+      annualDividendPerShare: String(holding.annualDividendPerShare),
+    });
+    setHoldingModalOpen(true);
+  };
+
+  const handleSaveHolding = async (e: FormEvent) => {
+    e.preventDefault();
+    setFormError(null);
+
+    const symbol = holdingForm.symbol.trim().toUpperCase();
+    const name = holdingForm.name.trim();
+    const quantity = Number(holdingForm.quantity);
+    const avgCost = Number(holdingForm.avgCost);
+    const targetWeight = Number(holdingForm.targetWeight || '0');
+    const annualDividendPerShare = Number(holdingForm.annualDividendPerShare || '0');
+
+    if (!symbol) {
+      setFormError('Ticker symbol is required.');
+      return;
+    }
+    if (!name) {
+      setFormError('Security name is required.');
+      return;
+    }
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      setFormError('Shares quantity must be a valid non-negative number.');
+      return;
+    }
+    if (!Number.isFinite(avgCost) || avgCost < 0) {
+      setFormError('Average cost must be a valid non-negative number.');
+      return;
+    }
+    if (!Number.isFinite(targetWeight) || targetWeight < 0 || targetWeight > 100) {
+      setFormError('Target weight must be between 0% and 100%.');
+      return;
+    }
+    if (!Number.isFinite(annualDividendPerShare) || annualDividendPerShare < 0) {
+      setFormError('Annual dividend per share must be non-negative.');
+      return;
+    }
+
+    setSavingHolding(true);
+    try {
+      let targetAccountId = holdingForm.accountId;
+
+      if (!editingHolding && holdingForm.createNewAccount) {
+        const acctName = holdingForm.newAccountName.trim() || `NBDB ${getSubtypeLabel(holdingForm.newAccountSubtype)}`;
+        const createdAcct = await api.accounts.create({
+          institution: 'National Bank Direct Brokerage',
+          name: acctName,
+          accountClass: 'investment',
+          subtype: holdingForm.newAccountSubtype,
+          currency: holdingForm.currency,
+          balance: 0,
+        });
+        targetAccountId = createdAcct.account.id;
+      }
+
+      if (!targetAccountId) {
+        setFormError('Select or create an investment account first.');
+        setSavingHolding(false);
+        return;
+      }
+
+      const payload: CreateHoldingRequest = {
+        accountId: targetAccountId,
+        symbol,
+        name,
+        quantity,
+        avgCost,
+        currency: holdingForm.currency,
+        assetClass: holdingForm.assetClass,
+        sector: holdingForm.sector.trim() || 'Other',
+        geography: holdingForm.geography,
+        targetWeight,
+        annualDividendPerShare,
+      };
+
+      if (editingHolding) {
+        await api.investments.updateHolding(editingHolding.id, payload);
+        notify(`Updated ${symbol}`, 'success');
+      } else {
+        await api.investments.createHolding(payload);
+        notify(`Added ${symbol} to portfolio`, 'success');
+      }
+
+      setHoldingModalOpen(false);
+      await loadOverview(range, false);
+      await refreshAll();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : 'Unable to save holding');
+    } finally {
+      setSavingHolding(false);
+    }
+  };
+
+  const handleConfirmDeleteHolding = async () => {
+    if (!deleteTarget) return;
+    setDeletingHolding(true);
+    try {
+      await api.investments.deleteHolding(deleteTarget.id);
+      notify(`Removed ${deleteTarget.symbol}`, 'info');
+      setDeleteTarget(null);
+      await loadOverview(range, false);
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to delete holding', 'error');
+    } finally {
+      setDeletingHolding(false);
+    }
+  };
+
+  const handleSaveTargetWeights = async () => {
+    if (!data) return;
+    if (!isTargetSumValid) {
+      notify('Target weights must sum to 100% before saving.', 'warning');
+      return;
+    }
+
+    setSavingWeights(true);
+    try {
+      const weightsPayload: Array<{ holdingId?: string; symbol?: string; targetWeight: number }> =
+        [];
+
+      for (const entry of symbolHoldingSummary) {
+        const target = Math.round((parsedTargetWeights[entry.symbol] ?? 0) * 100) / 100;
+        if (entry.holdings.length === 1) {
+          weightsPayload.push({
+            holdingId: entry.holdings[0].id,
+            targetWeight: target,
+          });
+        } else {
+          const totalVal = entry.holdings.reduce((s, h) => s + h.marketValueCad, 0);
+          let assigned = 0;
+          entry.holdings.forEach((h, idx) => {
+            if (idx === entry.holdings.length - 1) {
+              weightsPayload.push({
+                holdingId: h.id,
+                targetWeight: Math.max(0, Math.round((target - assigned) * 100) / 100),
+              });
+            } else {
+              const share =
+                totalVal > 0
+                  ? (h.marketValueCad / totalVal) * target
+                  : target / entry.holdings.length;
+              const roundedShare = Math.round(share * 100) / 100;
+              assigned += roundedShare;
+              weightsPayload.push({
+                holdingId: h.id,
+                targetWeight: roundedShare,
+              });
+            }
+          });
+        }
+      }
+
+      await api.investments.updateTargetWeights({ weights: weightsPayload });
+      notify('Saved portfolio target weights', 'success');
+      setWeightsDirty(false);
+      await loadOverview(range, false);
+      const calc = await api.investments.calculateRebalance({
+        contributionCad: parsedContributionCad,
+        allowSells: rebalanceMode === 'full',
+      });
+      setServerRebalancePlan(calc);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save target weights', 'error');
+    } finally {
+      setSavingWeights(false);
+    }
+  };
+
+  const handleNormalizeTargetWeights = () => {
+    if (targetWeightSum <= 0 || symbolHoldingSummary.length === 0) return;
+    const normalized: Record<string, string> = {};
+    let running = 0;
+    symbolHoldingSummary.forEach((entry, idx) => {
+      if (idx === symbolHoldingSummary.length - 1) {
+        normalized[entry.symbol] = String(Math.max(0, Math.round((100 - running) * 10) / 10));
+      } else {
+        const scaled = Math.round(((parsedTargetWeights[entry.symbol] ?? 0) / targetWeightSum) * 1000) / 10;
+        running += scaled;
+        normalized[entry.symbol] = String(scaled);
+      }
+    });
+    setDraftTargetWeights(normalized);
+    setWeightsDirty(true);
+    setServerRebalancePlan(null);
+  };
+
+  const handleCalculateTrades = async () => {
+    if (!data) return;
+    if (weightsDirty) {
+      const plan = computeRebalancePlan(
+        data.holdings,
+        quotesBySymbol,
+        parsedContributionCad,
+        rebalanceMode === 'full',
+        data.fxRate,
+        parsedTargetWeights,
+      );
+      setServerRebalancePlan(plan);
+      notify('Calculated trades with updated target weights (click Save Target Weights to persist)', 'info');
+      return;
+    }
+
+    setCalculatingTrades(true);
+    try {
+      const plan = await api.investments.calculateRebalance({
+        contributionCad: parsedContributionCad,
+        allowSells: rebalanceMode === 'full',
+      });
+      setServerRebalancePlan(plan);
+      notify('Rebalance trade plan updated', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to calculate rebalance plan', 'error');
+    } finally {
+      setCalculatingTrades(false);
+    }
+  };
+
+  const hasHoldings = Boolean(data && data.holdings.length > 0);
+  const hasCashOrAccounts = Boolean(
+    data && (data.investmentAccounts.length > 0 || data.totalCashCad > 0),
+  );
+
+  return (
+    <div className="investments-page">
+      <div className="page-header">
+        <div className="page-header-copy">
+          <h1 className="page-title">Investments</h1>
+          <p className="page-subtitle">
+            NBDB holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
+          </p>
+        </div>
+
+        <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              void handleRefreshQuotes();
+            }}
+            disabled={refreshingQuotes || loading}
+          >
+            <RefreshCw size={15} className={refreshingQuotes ? 'spin' : undefined} />
+            <span>{refreshingQuotes ? 'Refreshing…' : 'Refresh Live Prices'}</span>
+          </button>
+
+          <button type="button" className="btn btn-primary" onClick={openAddHoldingModal}>
+            <Plus size={15} />
+            <span>Add Holding</span>
+          </button>
+        </div>
+      </div>
+
+      {loading && !data ? (
+        <div className="stack-lg">
+          <div className="kpi-grid">
+            {[0, 1, 2, 3].map((idx) => (
+              <div key={idx} className="kpi-card">
+                <div className="skeleton-block" style={{ height: 14, width: '55%' }} />
+                <div className="skeleton-block" style={{ height: 32, width: '75%' }} />
+                <div className="skeleton-block" style={{ height: 14, width: '60%' }} />
+              </div>
+            ))}
+          </div>
+          <div className="card card-body">
+            <div className="skeleton-block investments-skeleton-chart" />
+          </div>
+        </div>
+      ) : error && !data ? (
+        <div className="card">
+          <EmptyState
+            icon={<TrendingUp size={20} />}
+            title="Could not load portfolio"
+            description={error}
+            action={
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  void loadOverview(range, true);
+                }}
+              >
+                Retry
+              </button>
+            }
+          />
+        </div>
+      ) : data && !hasHoldings && !hasCashOrAccounts ? (
+        <div className="card">
+          <EmptyState
+            icon={<TrendingUp size={22} />}
+            title={
+              workspace === 'live'
+                ? 'Your live investment ledger has no holdings yet'
+                : 'No holdings in this workspace'
+            }
+            description="Import your National Bank Direct Brokerage (NBDB) 15-column activity CSV, connect SnapTrade for live holdings sync, or enter a position manually."
+            action={
+              <div className="investments-empty-actions">
+                <Link to="/accounts?tab=import" className="btn btn-primary">
+                  <Upload size={15} />
+                  <span>Import NBDB CSV</span>
+                </Link>
+                <Link to="/accounts?tab=sync" className="btn btn-secondary">
+                  <RefreshCw size={15} />
+                  <span>Sync SnapTrade</span>
+                </Link>
+                <button type="button" className="btn btn-secondary" onClick={openAddHoldingModal}>
+                  <Plus size={15} />
+                  <span>Add Manual Holding</span>
+                </button>
+              </div>
+            }
+          />
+        </div>
+      ) : data ? (
+        <>
+          {/* Portfolio KPI Row */}
+          <section className="kpi-grid" aria-label="Portfolio summary">
+            <KpiCard
+              label="Total Portfolio Value"
+              amount={data.totalPortfolioCad}
+              currency="CAD"
+              subtitle={
+                <span>
+                  Incl. <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Day Change"
+              value={
+                <MoneyText
+                  amount={data.dayChangeCad}
+                  currency="CAD"
+                  signed
+                  colorize
+                />
+              }
+              deltaPct={data.dayChangePct}
+              deltaLabel="vs. prev close"
+              subtitle={
+                <span>
+                  1 USD = <span className="tabular-nums">{data.fxRate.toFixed(4)}</span> CAD
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Total Unrealized Gain / Loss"
+              value={
+                <MoneyText
+                  amount={data.unrealizedGainCad}
+                  currency="CAD"
+                  signed
+                  colorize
+                />
+              }
+              deltaPct={data.unrealizedGainPct}
+              subtitle={
+                <span>
+                  Cost basis <MoneyText amount={data.totalCostBasisCad} currency="CAD" />
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Forward Annual Dividends"
+              amount={data.estimatedAnnualDividendCad}
+              currency="CAD"
+              delta={`${formatPct(data.portfolioYieldPct, false, 2)} yield`}
+              deltaTone={data.estimatedAnnualDividendCad > 0 ? 'positive' : 'neutral'}
+              subtitle={
+                <span>
+                  <MoneyText amount={data.estimatedAnnualDividendCad / 12} currency="CAD" /> / mo est.
+                </span>
+              }
+            />
+          </section>
+
+          {/* Empty holdings banner when investment accounts/cash exist in live mode */}
+          {!hasHoldings ? (
+            <div className="card">
+              <EmptyState
+                compact
+                icon={<TrendingUp size={20} />}
+                title="No securities held yet"
+                description="Your investment accounts are set up. Import an NBDB CSV, sync via SnapTrade, or add a holding manually to unlock benchmark tracking and rebalancing."
+                action={
+                  <div className="investments-empty-actions">
+                    <Link to="/accounts?tab=import" className="btn btn-primary btn-sm">
+                      Import NBDB CSV
+                    </Link>
+                    <Link to="/accounts?tab=sync" className="btn btn-secondary btn-sm">
+                      Sync SnapTrade
+                    </Link>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={openAddHoldingModal}
+                    >
+                      Add Manual Holding
+                    </button>
+                  </div>
+                }
+              />
+            </div>
+          ) : null}
+
+          {/* Performance Chart & Multi-Angle Allocation */}
+          <section className="investments-top-grid">
+            <div className="card">
+              <div className="card-header chart-card-header">
+                <div>
+                  <h2 className="card-title">Performance &amp; Benchmarks</h2>
+                  <p className="card-subtitle">
+                    {perfMode === 'value'
+                      ? 'Total portfolio market value compared with net capital deposited'
+                      : 'Time-aligned cumulative return rebased to 0.0% at start of selected range'}
+                  </p>
+                </div>
+
+                <div className="chart-controls-stack">
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel="Chart display mode"
+                    options={PERF_MODE_OPTIONS}
+                    value={perfMode}
+                    onChange={setPerfMode}
+                  />
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel="Performance time range"
+                    options={TIME_RANGE_OPTIONS}
+                    value={range}
+                    onChange={setRange}
+                  />
+                </div>
+              </div>
+
+              <div className="card-body">
+                {data.performanceSeries.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title="No performance history for this range"
+                    description="Historical snapshots accumulate automatically as your portfolio syncs or updates."
+                  />
+                ) : (
+                  <>
+                    <div className="chart-subbar">
+                      {perfMode === 'benchmark' ? (
+                        <div className="benchmark-toggles">
+                          <span className="series-chip is-active" style={{ cursor: 'default' }}>
+                            <span
+                              className="series-swatch"
+                              style={{ backgroundColor: 'var(--chart-1)' }}
+                            />
+                            <span>Meridian Portfolio</span>
+                          </span>
+                          <label className={`series-chip ${showSp500 ? 'is-active' : ''}`}>
+                            <input
+                              type="checkbox"
+                              checked={showSp500}
+                              onChange={(e) => setShowSp500(e.target.checked)}
+                            />
+                            <span
+                              className="series-swatch"
+                              style={{ backgroundColor: 'var(--chart-2)' }}
+                            />
+                            <span>S&amp;P 500 (^GSPC)</span>
+                          </label>
+                          <label className={`series-chip ${showTsx ? 'is-active' : ''}`}>
+                            <input
+                              type="checkbox"
+                              checked={showTsx}
+                              onChange={(e) => setShowTsx(e.target.checked)}
+                            />
+                            <span
+                              className="series-swatch"
+                              style={{ backgroundColor: 'var(--chart-3)' }}
+                            />
+                            <span>S&amp;P/TSX (^GSPTSE)</span>
+                          </label>
+                        </div>
+                      ) : (
+                        <div className="benchmark-toggles">
+                          <span className="series-chip is-active" style={{ cursor: 'default' }}>
+                            <span
+                              className="series-swatch"
+                              style={{ backgroundColor: 'var(--chart-1)' }}
+                            />
+                            <span>Portfolio Value</span>
+                          </span>
+                          <span className="series-chip is-active" style={{ cursor: 'default' }}>
+                            <span
+                              className="series-swatch"
+                              style={{ backgroundColor: 'var(--chart-2)' }}
+                            />
+                            <span>Net Contributions</span>
+                          </span>
+                        </div>
+                      )}
+
+                      {performanceStats ? (
+                        <div className="perf-summary-strip">
+                          {perfMode === 'value' ? (
+                            <>
+                              <span className="perf-stat">
+                                <span className="perf-stat-label">Deposited:</span>
+                                <span className="perf-stat-value">
+                                  <MoneyText amount={performanceStats.latestContribCad} currency="CAD" />
+                                </span>
+                              </span>
+                              <span className="perf-stat">
+                                <span className="perf-stat-label">Market Gain:</span>
+                                <span className="perf-stat-value">
+                                  <MoneyText
+                                    amount={performanceStats.marketGainCad}
+                                    currency="CAD"
+                                    signed
+                                    colorize
+                                  />
+                                </span>
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="perf-stat">
+                                <span className="perf-stat-label">Portfolio:</span>
+                                <span
+                                  className={`perf-stat-value tabular-nums ${
+                                    performanceStats.portfolioReturnPct >= 0
+                                      ? 'text-positive'
+                                      : 'text-negative'
+                                  }`}
+                                >
+                                  {formatPct(performanceStats.portfolioReturnPct, true, 2)}
+                                </span>
+                              </span>
+                              {showSp500 && performanceStats.sp500ReturnPct !== null ? (
+                                <span className="perf-stat">
+                                  <span className="perf-stat-label">S&amp;P 500:</span>
+                                  <span className="perf-stat-value tabular-nums text-benchmark">
+                                    {formatPct(performanceStats.sp500ReturnPct, true, 2)}
+                                  </span>
+                                </span>
+                              ) : null}
+                              {showTsx && performanceStats.tsxReturnPct !== null ? (
+                                <span className="perf-stat">
+                                  <span className="perf-stat-label">TSX:</span>
+                                  <span className="perf-stat-value tabular-nums text-warning">
+                                    {formatPct(performanceStats.tsxReturnPct, true, 2)}
+                                  </span>
+                                </span>
+                              ) : null}
+                            </>
+                          )}
+                          {fetchingRange ? (
+                            <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                              Updating…
+                            </span>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </div>
+
+                    <div className="perf-chart-wrap">
+                      <ResponsiveContainer width="100%" height="100%">
+                        {perfMode === 'value' ? (
+                          <AreaChart
+                            data={data.performanceSeries}
+                            margin={{ top: 8, right: 10, left: 4, bottom: 2 }}
+                          >
+                            <defs>
+                              <linearGradient id="meridianPortfolioFill" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.22} />
+                                <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0.01} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                            <XAxis
+                              dataKey="date"
+                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                              stroke="var(--text-muted)"
+                              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                              tickLine={false}
+                              axisLine={{ stroke: 'var(--border-hairline)' }}
+                              minTickGap={28}
+                            />
+                            <YAxis
+                              tickFormatter={(val: number) => formatCompactCurrency(val, 'CAD')}
+                              stroke="var(--text-muted)"
+                              tick={{
+                                className: 'money-value tabular-nums',
+                                fill: 'var(--text-muted)',
+                                fontSize: 11,
+                              }}
+                              tickLine={false}
+                              axisLine={false}
+                              width={70}
+                              domain={['auto', 'auto']}
+                            />
+                            <Tooltip content={<PerformanceTooltip mode="value" />} />
+                            <Area
+                              type="monotone"
+                              dataKey="portfolioValueCad"
+                              name="Portfolio Value"
+                              stroke="var(--chart-1)"
+                              strokeWidth={2.25}
+                              fill="url(#meridianPortfolioFill)"
+                              dot={data.performanceSeries.length <= 2}
+                              activeDot={{ r: 4, fill: 'var(--chart-1)', stroke: 'var(--bg-surface)', strokeWidth: 2 }}
+                            />
+                            <Area
+                              type="stepAfter"
+                              dataKey="contributionsCad"
+                              name="Contributions"
+                              stroke="var(--chart-2)"
+                              strokeWidth={1.75}
+                              strokeDasharray="4 4"
+                              fill="none"
+                              dot={data.performanceSeries.length <= 2}
+                              activeDot={{ r: 3.5, fill: 'var(--chart-2)' }}
+                            />
+                          </AreaChart>
+                        ) : (
+                          <LineChart
+                            data={data.performanceSeries}
+                            margin={{ top: 8, right: 10, left: 4, bottom: 2 }}
+                          >
+                            <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                            <ReferenceLine
+                              y={0}
+                              stroke="var(--border-strong)"
+                              strokeDasharray="3 3"
+                            />
+                            <XAxis
+                              dataKey="date"
+                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                              stroke="var(--text-muted)"
+                              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                              tickLine={false}
+                              axisLine={{ stroke: 'var(--border-hairline)' }}
+                              minTickGap={28}
+                            />
+                            <YAxis
+                              tickFormatter={(val: number) => formatPct(val, true, 1)}
+                              stroke="var(--text-muted)"
+                              tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                              tickLine={false}
+                              axisLine={false}
+                              width={58}
+                              domain={['auto', 'auto']}
+                            />
+                            <Tooltip content={<PerformanceTooltip mode="benchmark" />} />
+                            <Line
+                              type="monotone"
+                              dataKey="portfolioReturnPct"
+                              name="Meridian Portfolio"
+                              stroke="var(--chart-1)"
+                              strokeWidth={2.35}
+                              dot={data.performanceSeries.length <= 2}
+                              activeDot={{ r: 4, fill: 'var(--chart-1)' }}
+                            />
+                            {showSp500 ? (
+                              <Line
+                                type="monotone"
+                                dataKey="sp500ReturnPct"
+                                name="S&P 500 (^GSPC)"
+                                stroke="var(--chart-2)"
+                                strokeWidth={1.85}
+                                dot={data.performanceSeries.length <= 2}
+                                connectNulls
+                                activeDot={{ r: 3.5, fill: 'var(--chart-2)' }}
+                              />
+                            ) : null}
+                            {showTsx ? (
+                              <Line
+                                type="monotone"
+                                dataKey="tsxReturnPct"
+                                name="S&P/TSX (^GSPTSE)"
+                                stroke="var(--chart-3)"
+                                strokeWidth={1.85}
+                                strokeDasharray="5 3"
+                                dot={data.performanceSeries.length <= 2}
+                                connectNulls
+                                activeDot={{ r: 3.5, fill: 'var(--chart-3)' }}
+                              />
+                            ) : null}
+                          </LineChart>
+                        )}
+                      </ResponsiveContainer>
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Multi-Angle Allocation Panel */}
+            <div className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Multi-Angle Allocation</h2>
+                  <p className="card-subtitle">Holdings &amp; investment cash in CAD</p>
+                </div>
+              </div>
+
+              <div className="card-body allocation-card-body">
+                <div className="allocation-tabs-wrap">
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel="Allocation breakdown angle"
+                    options={ALLOCATION_OPTIONS}
+                    value={allocationAngle}
+                    onChange={setAllocationAngle}
+                  />
+                </div>
+
+                {allocationSlices.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title="No allocation data"
+                    description="Add holdings or cash in an investment account to view portfolio weights."
+                  />
+                ) : (
+                  <>
+                    <div className="allocation-donut-stage">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <PieChart>
+                          <Pie
+                            data={allocationSlices}
+                            dataKey="valueCad"
+                            nameKey="label"
+                            cx="50%"
+                            cy="50%"
+                            innerRadius={56}
+                            outerRadius={82}
+                            paddingAngle={2}
+                            stroke="var(--bg-surface)"
+                            strokeWidth={2}
+                          >
+                            {allocationSlices.map((slice, idx) => (
+                              <Cell key={slice.key} fill={getChartColor(idx)} />
+                            ))}
+                          </Pie>
+                          <Tooltip content={<AllocationTooltip />} />
+                        </PieChart>
+                      </ResponsiveContainer>
+                      <div className="allocation-donut-center">
+                        <span className="allocation-center-label">Total</span>
+                        <span className="allocation-center-value">
+                          <MoneyText amount={data.totalPortfolioCad} currency="CAD" compact />
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="allocation-list">
+                      {allocationSlices.map((slice, idx) => (
+                        <div key={slice.key} className="allocation-row">
+                          <div className="allocation-label-cell">
+                            <span
+                              className="series-swatch"
+                              style={{ backgroundColor: getChartColor(idx) }}
+                            />
+                            <span className="allocation-label-text" title={slice.label}>
+                              {slice.label}
+                            </span>
+                          </div>
+                          <span className="allocation-pct tabular-nums">
+                            {formatPct(slice.pct, false, 1)}
+                          </span>
+                          <span className="allocation-val">
+                            <MoneyText amount={slice.valueCad} currency="CAD" />
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Holdings & Uninvested Cash Table */}
+          <section className="card">
+            <div className="card-header chart-card-header">
+              <div>
+                <h2 className="card-title">Holdings &amp; Uninvested Cash</h2>
+                <p className="card-subtitle">
+                  <span>
+                    {data.holdings.length} {data.holdings.length === 1 ? 'position' : 'positions'} across{' '}
+                    {data.investmentAccounts.length}{' '}
+                    {data.investmentAccounts.length === 1 ? 'account' : 'accounts'} ·{' '}
+                    <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
+                  </span>
+                </p>
+              </div>
+
+              <div className="holdings-header-tools">
+                {data.investmentAccounts.length > 1 ? (
+                  <select
+                    className="select select-sm holdings-account-select"
+                    aria-label="Filter by investment account"
+                    value={effectiveAccountFilter}
+                    onChange={(e) => setAccountFilter(e.target.value)}
+                  >
+                    <option value="ALL">All Investment Accounts</option>
+                    {data.investmentAccounts.map((acct) => (
+                      <option key={acct.id} value={acct.id}>
+                        {acct.name} ({acct.currency})
+                      </option>
+                    ))}
+                  </select>
+                ) : null}
+
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={openAddHoldingModal}
+                >
+                  <Plus size={14} />
+                  <span>Add Holding</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="card-body-flush table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Symbol</th>
+                    <th>Security &amp; Account</th>
+                    <th className="num">Shares</th>
+                    <th className="num">Avg Cost</th>
+                    <th className="num">Live Price</th>
+                    <th className="num">Market Value</th>
+                    <th className="num">Unrealized G/L</th>
+                    <th className="num">Weight / Target</th>
+                    <th className="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredHoldings.length === 0 ? (
+                    <tr>
+                      <td colSpan={9} className="text-center text-secondary" style={{ padding: 24 }}>
+                        No holdings in this account view.
+                      </td>
+                    </tr>
+                  ) : (
+                    filteredHoldings.map((h) => {
+                      const dayTone =
+                        h.dayChangePct > 0
+                          ? 'text-positive'
+                          : h.dayChangePct < 0
+                            ? 'text-negative'
+                            : 'text-muted';
+                      const glTone =
+                        h.unrealizedGainCad > 0
+                          ? 'text-positive'
+                          : h.unrealizedGainCad < 0
+                            ? 'text-negative'
+                            : 'text-muted';
+                      const driftTone =
+                        Math.abs(h.weightDrift) >= 2.5 ? 'text-warning' : 'text-muted';
+
+                      return (
+                        <tr key={h.id}>
+                          <td>
+                            <div className="holding-symbol-cell">
+                              <span className="holding-ticker">{h.symbol}</span>
+                              <span className="holding-meta-line">
+                                {getAssetClassLabel(h.assetClass)} · {h.sector}
+                              </span>
+                            </div>
+                          </td>
+                          <td>
+                            <div className="holding-name-cell">
+                              <span className="holding-name">{h.name}</span>
+                              <span className="holding-sub">
+                                {h.accountName} · {h.currency}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="num">
+                            {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
+                          </td>
+                          <td className="num">
+                            <MoneyText amount={h.avgCost} currency={h.currency} />
+                          </td>
+                          <td className="num">
+                            <div className="holding-stack-num">
+                              <MoneyText amount={h.currentPrice} currency={h.currency} />
+                              <span className={`holding-sub-num tabular-nums ${dayTone}`}>
+                                {formatPct(h.dayChangePct, true, 2)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="num">
+                            <div className="holding-stack-num">
+                              <MoneyText amount={h.marketValueCad} currency="CAD" />
+                              {h.currency === 'USD' ? (
+                                <span className="holding-sub-num">
+                                  <MoneyText
+                                    amount={h.marketValue}
+                                    currency="USD"
+                                    showCurrencyCode
+                                  />
+                                </span>
+                              ) : null}
+                            </div>
+                          </td>
+                          <td className="num">
+                            <div className="holding-stack-num">
+                              <MoneyText
+                                amount={h.unrealizedGainCad}
+                                currency="CAD"
+                                signed
+                                colorize
+                              />
+                              <span className={`holding-sub-num tabular-nums ${glTone}`}>
+                                {formatPct(h.unrealizedGainPct, true, 2)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="num">
+                            <div className="holding-stack-num">
+                              <span className="tabular-nums">
+                                {formatPct(h.actualWeight, false, 1)}
+                              </span>
+                              <span className={`holding-sub-num tabular-nums ${driftTone}`}>
+                                Target {formatPct(h.targetWeight, false, 1)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="num">
+                            <div className="table-row-actions">
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm"
+                                onClick={() => openEditHoldingModal(h)}
+                                aria-label={`Edit ${h.symbol}`}
+                                title={`Edit ${h.symbol}`}
+                              >
+                                <Edit3 size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-icon btn-sm"
+                                onClick={() => setDeleteTarget(h)}
+                                aria-label={`Delete ${h.symbol}`}
+                                title={`Delete ${h.symbol}`}
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+
+                  {filteredCashAccounts.length > 0 ? (
+                    <>
+                      <tr className="cash-section-divider-row">
+                        <td colSpan={9}>Uninvested Cash Balances</td>
+                      </tr>
+                      {filteredCashAccounts.map((acct) => {
+                        const weightPct =
+                          data.totalPortfolioCad > 0
+                            ? (acct.cashBalanceCad / data.totalPortfolioCad) * 100
+                            : 0;
+                        return (
+                          <tr key={acct.id} className="cash-balance-row">
+                            <td>
+                              <span className="holding-ticker">CASH</span>
+                            </td>
+                            <td>
+                              <div className="holding-name-cell">
+                                <span className="holding-name">{acct.name}</span>
+                                <span className="holding-sub">
+                                  {getSubtypeLabel(acct.subtype)} · {acct.currency} cash
+                                </span>
+                              </div>
+                            </td>
+                            <td className="num text-muted">—</td>
+                            <td className="num text-muted">—</td>
+                            <td className="num text-muted">
+                              {acct.currency === 'USD'
+                                ? `FX ${data.fxRate.toFixed(4)}`
+                                : '1.00'}
+                            </td>
+                            <td className="num">
+                              <div className="holding-stack-num">
+                                <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
+                                {acct.currency === 'USD' ? (
+                                  <span className="holding-sub-num">
+                                    <MoneyText
+                                      amount={acct.balance}
+                                      currency="USD"
+                                      showCurrencyCode
+                                    />
+                                  </span>
+                                ) : null}
+                              </div>
+                            </td>
+                            <td className="num text-muted">—</td>
+                            <td className="num">
+                              <span className="tabular-nums text-secondary">
+                                {formatPct(weightPct, false, 1)}
+                              </span>
+                            </td>
+                            <td className="num text-muted">—</td>
+                          </tr>
+                        );
+                      })}
+                    </>
+                  ) : null}
+
+                  <tr className="portfolio-total-row">
+                    <td colSpan={5}>
+                      {effectiveAccountFilter === 'ALL'
+                        ? 'Total Portfolio (Holdings + Cash)'
+                        : 'Filtered Account Total'}
+                    </td>
+                    <td className="num">
+                      <MoneyText
+                        amount={
+                          effectiveAccountFilter === 'ALL'
+                            ? data.totalPortfolioCad
+                            : filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
+                              filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)
+                        }
+                        currency="CAD"
+                      />
+                    </td>
+                    <td className="num">
+                      <MoneyText
+                        amount={filteredHoldings.reduce((s, h) => s + h.unrealizedGainCad, 0)}
+                        currency="CAD"
+                        signed
+                        colorize
+                      />
+                    </td>
+                    <td className="num tabular-nums">
+                      {effectiveAccountFilter === 'ALL'
+                        ? '100.0%'
+                        : formatPct(
+                            data.totalPortfolioCad > 0
+                              ? ((filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
+                                  filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)) /
+                                  data.totalPortfolioCad) *
+                                  100
+                              : 0,
+                            false,
+                            1,
+                          )}
+                    </td>
+                    <td />
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          {/* Target Allocation & Rebalancing Calculator */}
+          {hasHoldings && liveRebalancePlan ? (
+            <section className="card">
+              <div className="card-header chart-card-header">
+                <div>
+                  <h2 className="card-title">Target Allocation &amp; Rebalancing Calculator</h2>
+                  <p className="card-subtitle">
+                    Deploy new CAD cash toward underweight ETFs &amp; equities or compute full rebalance trades.
+                  </p>
+                </div>
+
+                <div className="row-sm row-wrap">
+                  <StatusBadge
+                    dot
+                    tone={isTargetSumValid ? 'positive' : 'warning'}
+                    label={
+                      isTargetSumValid
+                        ? `Target Sum: ${targetWeightSum.toFixed(1)}%`
+                        : `Target Sum: ${targetWeightSum.toFixed(1)}% (must equal 100%)`
+                    }
+                  />
+                  {!isTargetSumValid && targetWeightSum > 0 ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleNormalizeTargetWeights}
+                    >
+                      Normalize to 100%
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="card-body">
+                <div className="rebalance-controls">
+                  <div className="rebalance-control-group">
+                    <div className="field rebalance-cash-field">
+                      <label htmlFor="rebalance-cash-input" className="field-label">
+                        New Cash Contribution
+                      </label>
+                      <div className="input-group">
+                        <span className="input-group-addon">$</span>
+                        <input
+                          id="rebalance-cash-input"
+                          type="number"
+                          min="0"
+                          step="50"
+                          className="input input-sm tabular-nums"
+                          value={contributionInput}
+                          onChange={(e) => {
+                            setContributionInput(e.target.value);
+                            setServerRebalancePlan(null);
+                          }}
+                        />
+                        <span className="input-group-addon">CAD</span>
+                      </div>
+                    </div>
+
+                    <div className="rebalance-presets">
+                      {[500, 1000, 2500].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          className={`btn btn-sm ${
+                            Number(contributionInput) === preset ? 'btn-secondary' : 'btn-ghost'
+                          }`}
+                          onClick={() => {
+                            setContributionInput(String(preset));
+                            setServerRebalancePlan(null);
+                          }}
+                        >
+                          <MoneyText amount={preset} currency="CAD" decimals={0} />
+                        </button>
+                      ))}
+                      {data.totalCashCad > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => {
+                            setContributionInput(String(Math.round(data.totalCashCad)));
+                            setServerRebalancePlan(null);
+                          }}
+                        >
+                          Use Cash (<MoneyText amount={data.totalCashCad} currency="CAD" decimals={0} />)
+                        </button>
+                      ) : null}
+                    </div>
+
+                    <div className="field">
+                      <span className="field-label">Rebalance Mode</span>
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="Rebalance mode"
+                        options={REBALANCE_MODE_OPTIONS}
+                        value={rebalanceMode}
+                        onChange={(next) => {
+                          setRebalanceMode(next);
+                          setServerRebalancePlan(null);
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="rebalance-actions-group">
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={!isTargetSumValid || savingWeights || !weightsDirty}
+                      onClick={() => {
+                        void handleSaveTargetWeights();
+                      }}
+                    >
+                      <Scale size={14} />
+                      <span>{savingWeights ? 'Saving…' : 'Save Target Weights'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={calculatingTrades}
+                      onClick={() => {
+                        void handleCalculateTrades();
+                      }}
+                    >
+                      <Calculator size={14} />
+                      <span>{calculatingTrades ? 'Calculating…' : 'Calculate Trades'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="table-wrap">
+                  <table className="data-table">
+                    <thead>
+                      <tr>
+                        <th>Ticker</th>
+                        <th className="num">Current Value</th>
+                        <th className="num">Current %</th>
+                        <th className="num">Target Weight %</th>
+                        <th className="num">Drift</th>
+                        <th>Action</th>
+                        <th className="num">Trade Amount (CAD)</th>
+                        <th className="num">Est. Shares</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {liveRebalancePlan.suggestions.map((s) => {
+                        const badgeTone: StatusTone =
+                          s.action === 'buy'
+                            ? 'positive'
+                            : s.action === 'sell'
+                              ? 'negative'
+                              : 'neutral';
+                        const driftClass =
+                          s.driftPct > 0.5
+                            ? 'text-warning'
+                            : s.driftPct < -0.5
+                              ? 'text-positive'
+                              : 'text-muted';
+
+                        return (
+                          <tr key={s.symbol}>
+                            <td>
+                              <div className="holding-symbol-cell">
+                                <span className="holding-ticker">{s.symbol}</span>
+                                <span className="holding-meta-line">
+                                  {s.name} ·{' '}
+                                  <MoneyText amount={s.currentPrice} currency={s.currency} />{' '}
+                                  {s.currency}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="num">
+                              <MoneyText amount={s.currentValueCad} currency="CAD" />
+                            </td>
+                            <td className="num tabular-nums">
+                              {formatPct(s.currentWeightPct, false, 1)}
+                            </td>
+                            <td className="num">
+                              <div className="target-weight-input-wrap">
+                                <div className="input-group">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    max="100"
+                                    step="0.5"
+                                    aria-label={`Target weight percentage for ${s.symbol}`}
+                                    className="input input-sm target-weight-input"
+                                    value={draftTargetWeights[s.symbol] ?? '0'}
+                                    onChange={(e) => {
+                                      setDraftTargetWeights((prev) => ({
+                                        ...prev,
+                                        [s.symbol]: e.target.value,
+                                      }));
+                                      setWeightsDirty(true);
+                                      setServerRebalancePlan(null);
+                                    }}
+                                  />
+                                  <span className="input-group-addon">%</span>
+                                </div>
+                              </div>
+                            </td>
+                            <td className={`num tabular-nums ${driftClass}`}>
+                              {formatPct(s.driftPct, true, 1)}
+                            </td>
+                            <td>
+                              <StatusBadge tone={badgeTone} label={s.action.toUpperCase()} />
+                            </td>
+                            <td className="num">
+                              {s.action === 'hold' ? (
+                                <span className="text-muted">—</span>
+                              ) : (
+                                <MoneyText amount={s.amountCad} currency="CAD" />
+                              )}
+                            </td>
+                            <td className="num tabular-nums">
+                              {s.action === 'hold' ? (
+                                <span className="text-muted">—</span>
+                              ) : (
+                                `${formatNumber(s.estimatedShares, 2)} sh`
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="rebalance-summary-bar">
+                  <div className="rebalance-summary-stats">
+                    <span className="rebalance-summary-item">
+                      <span className="text-secondary">Holdings After Contribution:</span>
+                      <strong>
+                        <MoneyText
+                          amount={liveRebalancePlan.totalPortfolioAfterContributionCad}
+                          currency="CAD"
+                        />
+                      </strong>
+                    </span>
+                    <span className="rebalance-summary-item">
+                      <span className="text-secondary">Total Buys:</span>
+                      <strong className="text-positive">
+                        <MoneyText
+                          amount={liveRebalancePlan.suggestions
+                            .filter((s) => s.action === 'buy')
+                            .reduce((sum, s) => sum + s.amountCad, 0)}
+                          currency="CAD"
+                        />
+                      </strong>
+                    </span>
+                    {rebalanceMode === 'full' ? (
+                      <span className="rebalance-summary-item">
+                        <span className="text-secondary">Total Sells:</span>
+                        <strong className="text-negative">
+                          <MoneyText
+                            amount={liveRebalancePlan.suggestions
+                              .filter((s) => s.action === 'sell')
+                              .reduce((sum, s) => sum + s.amountCad, 0)}
+                            currency="CAD"
+                          />
+                        </strong>
+                      </span>
+                    ) : null}
+                  </div>
+                  {weightsDirty ? (
+                    <span className="text-warning" style={{ fontSize: '0.78125rem' }}>
+                      Unsaved target weight edits — previewing live via shared rebalance engine.
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+            </section>
+          ) : null}
+
+          {/* Dividend Income Tracker */}
+          {dividendSummary ? (
+            <section className="card">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Dividend Income Tracker</h2>
+                  <p className="card-subtitle">
+                    Monthly CAD-equivalent distributions across TFSA, RRSP, FHSA, and Non-Registered accounts
+                  </p>
+                </div>
+                <StatusBadge
+                  tone="positive"
+                  label={`Portfolio Yield ${formatPct(dividendSummary.portfolioYieldPct, false, 2)}`}
+                />
+              </div>
+
+              <div className="card-body dividend-layout">
+                <div>
+                  <div className="dividend-metrics-grid">
+                    <div className="dividend-stat-box">
+                      <span className="micro-label">YTD Dividends</span>
+                      <div className="dividend-stat-value">
+                        <MoneyText amount={dividendSummary.ytdDividendsCad} currency="CAD" />
+                      </div>
+                      <span className="dividend-stat-note">Recorded distributions YTD</span>
+                    </div>
+
+                    <div className="dividend-stat-box">
+                      <span className="micro-label">Trailing 12 Months</span>
+                      <div className="dividend-stat-value">
+                        <MoneyText amount={dividendSummary.trailing12mDividendsCad} currency="CAD" />
+                      </div>
+                      <span className="dividend-stat-note">
+                        <MoneyText amount={dividendSummary.trailing12mDividendsCad / 12} currency="CAD" /> / mo avg
+                      </span>
+                    </div>
+
+                    <div className="dividend-stat-box">
+                      <span className="micro-label">Forward Annual Est.</span>
+                      <div className="dividend-stat-value">
+                        <MoneyText amount={dividendSummary.estimatedAnnualDividendCad} currency="CAD" />
+                      </div>
+                      <span className="dividend-stat-note">
+                        <MoneyText amount={dividendSummary.estimatedAnnualDividendCad / 12} currency="CAD" /> / mo run-rate
+                      </span>
+                    </div>
+
+                    <div className="dividend-stat-box">
+                      <span className="micro-label">Forward Yield</span>
+                      <div className="dividend-stat-value tabular-nums">
+                        {formatPct(dividendSummary.portfolioYieldPct, false, 2)}
+                      </div>
+                      <span className="dividend-stat-note">On invested market value</span>
+                    </div>
+                  </div>
+
+                  {recentDividends.length > 0 ? (
+                    <div className="dividend-recent-list">
+                      <div className="micro-label" style={{ marginBottom: 8 }}>
+                        Recent Distributions
+                      </div>
+                      <div className="list-rows">
+                        {recentDividends.map((act) => (
+                          <div key={act.id} className="list-row">
+                            <div className="stack-xs">
+                              <span style={{ fontWeight: 500, fontSize: '0.84375rem' }}>
+                                {act.symbol ?? 'Dividend'} · {formatDate(act.date, 'medium')}
+                              </span>
+                              <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                {act.description}
+                              </span>
+                            </div>
+                            <MoneyText
+                              amount={Math.abs(act.amount)}
+                              currency={act.currency}
+                              showCurrencyCode={act.currency === 'USD'}
+                              signed
+                              colorize
+                            />
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                <div>
+                  <div className="row-between" style={{ marginBottom: 12 }}>
+                    <span className="micro-label">Monthly Dividend Cashflow (CAD)</span>
+                    <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                      {dividendSummary.monthlyDividends.length} months tracked
+                    </span>
+                  </div>
+
+                  {dividendSummary.monthlyDividends.length === 0 ? (
+                    <EmptyState
+                      compact
+                      title="No dividend distributions recorded yet"
+                      description="Import NBDB activity CSVs or sync SnapTrade to plot historical monthly dividend cashflows."
+                    />
+                  ) : (
+                    <div className="dividend-chart-wrap">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={dividendSummary.monthlyDividends}
+                          margin={{ top: 8, right: 8, left: 0, bottom: 2 }}
+                        >
+                          <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                          <XAxis
+                            dataKey="month"
+                            tickFormatter={(val: string) => formatDate(val, 'short')}
+                            stroke="var(--text-muted)"
+                            tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                            tickLine={false}
+                            axisLine={{ stroke: 'var(--border-hairline)' }}
+                          />
+                          <YAxis
+                            tickFormatter={(val: number) => formatCompactCurrency(val, 'CAD')}
+                            stroke="var(--text-muted)"
+                            tick={{
+                              className: 'money-value tabular-nums',
+                              fill: 'var(--text-muted)',
+                              fontSize: 11,
+                            }}
+                            tickLine={false}
+                            axisLine={false}
+                            width={58}
+                          />
+                          <Tooltip
+                            content={<DividendTooltip />}
+                            cursor={{ fill: 'var(--bg-subtle)', opacity: 0.6 }}
+                          />
+                          <Bar
+                            dataKey="amountCad"
+                            name="Dividends (CAD)"
+                            fill="var(--chart-1)"
+                            radius={[5, 5, 0, 0]}
+                            maxBarSize={38}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+          ) : null}
+        </>
+      ) : null}
+
+      {/* Add / Edit Holding Modal */}
+      <Modal
+        open={holdingModalOpen}
+        onClose={() => {
+          if (!savingHolding) setHoldingModalOpen(false);
+        }}
+        title={editingHolding ? `Edit ${editingHolding.symbol}` : 'Add Portfolio Holding'}
+        subtitle={
+          editingHolding
+            ? 'Update share count, average cost basis, target weight, or annual dividend per share.'
+            : 'Record an equity, ETF, fixed-income, or cash-equivalent position in an investment account.'
+        }
+        size="md"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingHolding}
+              onClick={() => setHoldingModalOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="holding-modal-form"
+              className="btn btn-primary"
+              disabled={savingHolding}
+            >
+              {savingHolding
+                ? 'Saving…'
+                : editingHolding
+                  ? 'Save Changes'
+                  : 'Add Holding'}
+            </button>
+          </>
+        }
+      >
+        <form id="holding-modal-form" className="holding-form-grid" onSubmit={(e) => void handleSaveHolding(e)}>
+          {formError ? (
+            <div className="holding-form-full field-error" role="alert">
+              {formError}
+            </div>
+          ) : null}
+
+          {!editingHolding && (data?.investmentAccounts.length ?? 0) === 0 ? (
+            <div className="holding-form-full subtle-panel stack-sm">
+              <span className="field-label">Create First Investment Account</span>
+              <div className="holding-form-grid">
+                <div className="field">
+                  <label htmlFor="new-acct-name" className="field-label">
+                    Account Name
+                  </label>
+                  <input
+                    id="new-acct-name"
+                    type="text"
+                    className="input"
+                    value={holdingForm.newAccountName}
+                    onChange={(e) =>
+                      setHoldingForm((prev) => ({
+                        ...prev,
+                        createNewAccount: true,
+                        newAccountName: e.target.value,
+                      }))
+                    }
+                    placeholder="NBDB TFSA"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="new-acct-subtype" className="field-label">
+                    Account Type
+                  </label>
+                  <select
+                    id="new-acct-subtype"
+                    className="select"
+                    value={holdingForm.newAccountSubtype}
+                    onChange={(e) =>
+                      setHoldingForm((prev) => ({
+                        ...prev,
+                        newAccountSubtype: e.target.value as AccountSubtype,
+                      }))
+                    }
+                  >
+                    <option value="tfsa">TFSA</option>
+                    <option value="rrsp">RRSP</option>
+                    <option value="fhsa">FHSA</option>
+                    <option value="non_reg">Non-Registered</option>
+                    <option value="resp">RESP</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="field holding-form-full">
+              <label htmlFor="holding-account" className="field-label">
+                Investment Account
+              </label>
+              <select
+                id="holding-account"
+                className="select"
+                value={holdingForm.accountId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  const acct = data?.investmentAccounts.find((a) => a.id === nextId);
+                  setHoldingForm((prev) => ({
+                    ...prev,
+                    accountId: nextId,
+                    currency: acct ? acct.currency : prev.currency,
+                  }));
+                }}
+              >
+                {(data?.investmentAccounts ?? []).map((acct) => (
+                  <option key={acct.id} value={acct.id}>
+                    {acct.name} ({getSubtypeLabel(acct.subtype)} · {acct.currency})
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="field">
+            <label htmlFor="holding-symbol" className="field-label">
+              Ticker Symbol
+            </label>
+            <input
+              id="holding-symbol"
+              type="text"
+              className="input font-mono"
+              value={holdingForm.symbol}
+              onChange={(e) =>
+                setHoldingForm((prev) => ({ ...prev, symbol: e.target.value.toUpperCase() }))
+              }
+              placeholder="XEQT.TO"
+              required
+            />
+            <span className="field-hint">Use .TO for TSX tickers (e.g. XEQT.TO, VFV.TO)</span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-currency" className="field-label">
+              Currency
+            </label>
+            <select
+              id="holding-currency"
+              className="select"
+              value={holdingForm.currency}
+              onChange={(e) =>
+                setHoldingForm((prev) => ({ ...prev, currency: e.target.value as Currency }))
+              }
+            >
+              <option value="CAD">CAD</option>
+              <option value="USD">USD</option>
+            </select>
+          </div>
+
+          <div className="field holding-form-full">
+            <label htmlFor="holding-name" className="field-label">
+              Security Name
+            </label>
+            <input
+              id="holding-name"
+              type="text"
+              className="input"
+              value={holdingForm.name}
+              onChange={(e) => setHoldingForm((prev) => ({ ...prev, name: e.target.value }))}
+              placeholder="iShares Core Equity ETF Portfolio"
+              required
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-qty" className="field-label">
+              Shares Quantity
+            </label>
+            <input
+              id="holding-qty"
+              type="number"
+              min="0"
+              step="any"
+              className="input tabular-nums"
+              value={holdingForm.quantity}
+              onChange={(e) => setHoldingForm((prev) => ({ ...prev, quantity: e.target.value }))}
+              placeholder="100"
+              required
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-cost" className="field-label">
+              Average Cost ({holdingForm.currency})
+            </label>
+            <input
+              id="holding-cost"
+              type="number"
+              min="0"
+              step="any"
+              className="input tabular-nums"
+              value={holdingForm.avgCost}
+              onChange={(e) => setHoldingForm((prev) => ({ ...prev, avgCost: e.target.value }))}
+              placeholder="34.50"
+              required
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-asset-class" className="field-label">
+              Asset Class
+            </label>
+            <select
+              id="holding-asset-class"
+              className="select"
+              value={holdingForm.assetClass}
+              onChange={(e) =>
+                setHoldingForm((prev) => ({
+                  ...prev,
+                  assetClass: e.target.value as HoldingAssetClass,
+                }))
+              }
+            >
+              <option value="equity">Equities</option>
+              <option value="fixed_income">Fixed Income</option>
+              <option value="cash_equiv">Cash &amp; Equivalents</option>
+              <option value="reit">REITs</option>
+              <option value="crypto">Crypto</option>
+              <option value="other">Other</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-geo" className="field-label">
+              Geography
+            </label>
+            <select
+              id="holding-geo"
+              className="select"
+              value={holdingForm.geography}
+              onChange={(e) =>
+                setHoldingForm((prev) => ({
+                  ...prev,
+                  geography: e.target.value as HoldingGeography,
+                }))
+              }
+            >
+              <option value="Canada">Canada</option>
+              <option value="US">United States</option>
+              <option value="International">International</option>
+              <option value="Global">Global</option>
+            </select>
+          </div>
+
+          <div className="field holding-form-full">
+            <label htmlFor="holding-sector" className="field-label">
+              Sector / Category
+            </label>
+            <input
+              id="holding-sector"
+              type="text"
+              list="meridian-sector-suggestions"
+              className="input"
+              value={holdingForm.sector}
+              onChange={(e) => setHoldingForm((prev) => ({ ...prev, sector: e.target.value }))}
+              placeholder="Broad Market ETF"
+            />
+            <datalist id="meridian-sector-suggestions">
+              {SECTOR_SUGGESTIONS.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-target-weight" className="field-label">
+              Target Weight (%)
+            </label>
+            <input
+              id="holding-target-weight"
+              type="number"
+              min="0"
+              max="100"
+              step="0.5"
+              className="input tabular-nums"
+              value={holdingForm.targetWeight}
+              onChange={(e) =>
+                setHoldingForm((prev) => ({ ...prev, targetWeight: e.target.value }))
+              }
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="holding-div-per-share" className="field-label">
+              Annual Dividend / Share ({holdingForm.currency})
+            </label>
+            <input
+              id="holding-div-per-share"
+              type="number"
+              min="0"
+              step="0.01"
+              className="input tabular-nums"
+              value={holdingForm.annualDividendPerShare}
+              onChange={(e) =>
+                setHoldingForm((prev) => ({
+                  ...prev,
+                  annualDividendPerShare: e.target.value,
+                }))
+              }
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete Holding Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deletingHolding) setDeleteTarget(null);
+        }}
+        title="Remove Holding"
+        subtitle="This removes the position from your local portfolio ledger."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={deletingHolding}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={deletingHolding}
+              onClick={() => {
+                void handleConfirmDeleteHolding();
+              }}
+            >
+              {deletingHolding ? 'Removing…' : 'Remove Holding'}
+            </button>
+          </>
+        }
+      >
+        {deleteTarget ? (
+          <p style={{ fontSize: '0.9rem', lineHeight: 1.5 }}>
+            Remove{' '}
+            <strong className="font-mono">{deleteTarget.symbol}</strong> ({deleteTarget.name},{' '}
+            <MoneyText amount={deleteTarget.marketValueCad} currency="CAD" />) from{' '}
+            <strong>{deleteTarget.accountName}</strong>?
+          </p>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}
+
+export default InvestmentsPage;

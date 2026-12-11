@@ -1,0 +1,98 @@
+.settings-workspace-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+.settings-workspace-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 16px 18px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  text-align: left;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.settings-workspace-card:hover {
+  border-color: var(--border-strong);
+}
+
+.settings-workspace-card.is-active {
+  background-color: var(--accent-primary-soft);
+  border-color: var(--accent-primary);
+}
+
+.settings-workspace-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--text-primary);
+}
+
+.settings-workspace-desc {
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.settings-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.settings-toggle-row:first-child {
+  padding-top: 2px;
+}
+
+.settings-toggle-row:last-child {
+  padding-bottom: 2px;
+  border-bottom: 0;
+}
+
+.settings-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-toggle-label {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.settings-toggle-hint {
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.settings-receipt-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--positive-soft);
+  border: 1px solid rgba(20, 99, 75, 0.25);
+  font-size: 0.84rem;
+  color: var(--text-primary);
+}
+
+.settings-backup-summary {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.8125rem;
+}
+
+@media (max-width: 640px) {
+  .settings-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

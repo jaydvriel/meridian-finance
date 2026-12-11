@@ -1,0 +1,308 @@
+.accounts-summary-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.accounts-group-header-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.accounts-group-total {
+  font-family: var(--font-display);
+  font-size: 1.15rem;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.accounts-group-total .money-value {
+  font-family: var(--font-display);
+  font-weight: 500;
+}
+
+.accounts-ledger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 15px 22px;
+  border-bottom: 1px solid var(--border-hairline);
+  transition: background-color var(--transition-fast);
+}
+
+.accounts-ledger-row:last-child {
+  border-bottom: 0;
+}
+
+.accounts-ledger-row:hover {
+  background-color: var(--bg-hover);
+}
+
+.accounts-ledger-row.is-hidden-account {
+  opacity: 0.68;
+}
+
+.accounts-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+
+.accounts-row-title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.accounts-row-name {
+  font-size: 0.95rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.accounts-row-mask {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.accounts-row-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: var(--text-secondary);
+}
+
+.accounts-row-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+}
+
+.accounts-row-balances {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.accounts-row-cad {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.accounts-row-native {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.accounts-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+/* Registered Room Tracker */
+.accounts-room-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 18px 20px;
+  border-radius: var(--radius-lg);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-sm);
+}
+
+.accounts-room-remaining {
+  font-family: var(--font-display);
+  font-size: 1.55rem;
+  font-weight: 500;
+  line-height: 1.15;
+  color: var(--text-primary);
+}
+
+.accounts-room-remaining .money-value {
+  font-family: var(--font-display);
+  font-weight: 500;
+}
+
+.accounts-room-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-2) var(--space-4);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+  font-size: 0.8rem;
+}
+
+.accounts-room-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+/* Live Sync Tab */
+.sync-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sync-step-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 0.835rem;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.sync-step-num {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.sync-callout {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.8125rem;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.sync-callout strong {
+  color: var(--text-primary);
+}
+
+.sync-token-panel {
+  padding: 14px 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.sync-token-code {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  word-break: break-all;
+  color: var(--text-primary);
+}
+
+.sync-conn-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--border-hairline);
+  flex-wrap: wrap;
+}
+
+.sync-conn-row:last-child {
+  border-bottom: 0;
+}
+
+/* Importer Tab */
+.import-dropzone {
+  border: 1.5px dashed var(--border-strong);
+  border-radius: var(--radius-lg);
+  background-color: var(--bg-subtle);
+  padding: 28px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.import-dropzone:hover,
+.import-dropzone.is-dragover {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-soft);
+}
+
+.import-dropzone-icon {
+  width: 42px;
+  height: 42px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  color: var(--accent-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.import-preview-row-dup {
+  opacity: 0.65;
+}
+
+.import-warnings-box {
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--warning-soft);
+  border: 1px solid rgba(180, 123, 43, 0.25);
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+}
+
+@media (max-width: 960px) {
+  .accounts-summary-bar {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .accounts-ledger-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .accounts-row-right {
+    justify-content: space-between;
+  }
+
+  .accounts-row-balances {
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 520px) {
+  .accounts-summary-bar {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

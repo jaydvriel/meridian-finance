@@ -1,0 +1,277 @@
+import type { DatabaseSync } from 'node:sqlite';
+
+export function initSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS connections (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      provider TEXT NOT NULL CHECK (provider IN ('plaid', 'snaptrade')),
+      institution_name TEXT NOT NULL,
+      institution_id TEXT,
+      status TEXT NOT NULL CHECK (status IN ('connected', 'needs_reauth', 'error', 'disconnected')),
+      encrypted_credentials TEXT NOT NULL,
+      cursor TEXT,
+      last_sync_at TEXT,
+      last_error TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_connections_workspace ON connections(workspace);
+
+    CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      connection_id TEXT REFERENCES connections(id) ON DELETE SET NULL,
+      external_account_id TEXT,
+      institution TEXT NOT NULL,
+      name TEXT NOT NULL,
+      mask TEXT,
+      account_class TEXT NOT NULL CHECK (account_class IN ('banking', 'credit', 'investment', 'liability', 'asset')),
+      subtype TEXT NOT NULL CHECK (subtype IN ('chequing', 'savings', 'credit_card', 'tfsa', 'rrsp', 'fhsa', 'non_reg', 'resp', 'mortgage', 'loan', 'loc', 'property', 'other')),
+      currency TEXT NOT NULL CHECK (currency IN ('CAD', 'USD')),
+      balance REAL NOT NULL DEFAULT 0,
+      credit_limit REAL,
+      apr REAL,
+      minimum_payment REAL,
+      is_hidden INTEGER NOT NULL DEFAULT 0 CHECK (is_hidden IN (0, 1)),
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'plaid', 'snaptrade', 'import', 'seed')),
+      last_synced_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_accounts_workspace ON accounts(workspace);
+    CREATE INDEX IF NOT EXISTS idx_accounts_connection ON accounts(connection_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_accounts_workspace_external ON accounts(workspace, external_account_id) WHERE external_account_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS transactions (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      external_tx_id TEXT,
+      date TEXT NOT NULL,
+      description TEXT NOT NULL,
+      merchant TEXT NOT NULL,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL CHECK (currency IN ('CAD', 'USD')),
+      amount_cad REAL NOT NULL,
+      category TEXT NOT NULL,
+      bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
+      is_transfer INTEGER NOT NULL DEFAULT 0 CHECK (is_transfer IN (0, 1)),
+      transfer_pair_id TEXT,
+      is_recurring INTEGER NOT NULL DEFAULT 0 CHECK (is_recurring IN (0, 1)),
+      pending INTEGER NOT NULL DEFAULT 0 CHECK (pending IN (0, 1)),
+      notes TEXT,
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'plaid', 'snaptrade', 'import', 'seed')),
+      import_batch_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_transactions_workspace ON transactions(workspace);
+    CREATE INDEX IF NOT EXISTS idx_transactions_workspace_date ON transactions(workspace, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_transactions_workspace_external ON transactions(workspace, external_tx_id) WHERE external_tx_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS holdings (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      symbol TEXT NOT NULL,
+      name TEXT NOT NULL,
+      quantity REAL NOT NULL,
+      avg_cost REAL NOT NULL,
+      currency TEXT NOT NULL CHECK (currency IN ('CAD', 'USD')),
+      asset_class TEXT NOT NULL CHECK (asset_class IN ('equity', 'fixed_income', 'cash_equiv', 'reit', 'crypto', 'other')),
+      sector TEXT NOT NULL,
+      geography TEXT NOT NULL CHECK (geography IN ('Canada', 'US', 'International', 'Global')),
+      target_weight REAL NOT NULL DEFAULT 0,
+      annual_dividend_per_share REAL NOT NULL DEFAULT 0,
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'plaid', 'snaptrade', 'import', 'seed')),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_holdings_workspace ON holdings(workspace);
+    CREATE INDEX IF NOT EXISTS idx_holdings_account ON holdings(account_id);
+    CREATE INDEX IF NOT EXISTS idx_holdings_workspace_symbol ON holdings(workspace, symbol);
+
+    CREATE TABLE IF NOT EXISTS investment_activities (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+      date TEXT NOT NULL,
+      type TEXT NOT NULL CHECK (type IN ('buy', 'sell', 'dividend', 'deposit', 'withdrawal', 'fee', 'interest', 'split')),
+      symbol TEXT,
+      description TEXT NOT NULL,
+      quantity REAL,
+      price REAL,
+      amount REAL NOT NULL,
+      currency TEXT NOT NULL CHECK (currency IN ('CAD', 'USD')),
+      fees REAL NOT NULL DEFAULT 0,
+      external_activity_id TEXT,
+      source TEXT NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'plaid', 'snaptrade', 'import', 'seed')),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_investment_activities_workspace ON investment_activities(workspace);
+    CREATE INDEX IF NOT EXISTS idx_investment_activities_workspace_date ON investment_activities(workspace, date DESC);
+    CREATE INDEX IF NOT EXISTS idx_investment_activities_account ON investment_activities(account_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_investment_activities_workspace_external ON investment_activities(workspace, external_activity_id) WHERE external_activity_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS market_quotes (
+      symbol TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      price REAL NOT NULL,
+      previous_close REAL NOT NULL,
+      change_pct REAL NOT NULL DEFAULT 0,
+      currency TEXT NOT NULL CHECK (currency IN ('CAD', 'USD')),
+      asset_type TEXT NOT NULL CHECK (asset_type IN ('etf', 'equity', 'fx', 'index')),
+      source TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS benchmark_history (
+      symbol TEXT NOT NULL,
+      date TEXT NOT NULL,
+      close REAL NOT NULL,
+      PRIMARY KEY (symbol, date)
+    );
+    CREATE INDEX IF NOT EXISTS idx_benchmark_history_symbol_date ON benchmark_history(symbol, date ASC);
+
+    CREATE TABLE IF NOT EXISTS portfolio_snapshots (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      date TEXT NOT NULL,
+      total_value_cad REAL NOT NULL,
+      contributions_cad REAL NOT NULL,
+      cash_cad REAL NOT NULL DEFAULT 0,
+      fx_rate REAL NOT NULL DEFAULT 1.385
+    );
+    CREATE INDEX IF NOT EXISTS idx_portfolio_snapshots_workspace ON portfolio_snapshots(workspace);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_portfolio_snapshots_workspace_date ON portfolio_snapshots(workspace, date);
+
+    CREATE TABLE IF NOT EXISTS salary_profiles (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      name TEXT NOT NULL,
+      pay_frequency TEXT NOT NULL CHECK (pay_frequency IN ('weekly', 'biweekly', 'semimonthly', 'monthly')),
+      gross_per_pay REAL NOT NULL,
+      net_per_pay REAL NOT NULL,
+      deductions_json TEXT NOT NULL,
+      employer_match_per_pay REAL NOT NULL DEFAULT 0,
+      province TEXT NOT NULL DEFAULT 'QC',
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_salary_profiles_workspace ON salary_profiles(workspace);
+
+    CREATE TABLE IF NOT EXISTS budget_categories (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      name TEXT NOT NULL,
+      bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
+      monthly_limit REAL NOT NULL,
+      color TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_budget_categories_workspace ON budget_categories(workspace);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_budget_categories_workspace_name ON budget_categories(workspace, name);
+
+    CREATE TABLE IF NOT EXISTS categorization_rules (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      pattern TEXT NOT NULL,
+      match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('contains', 'starts_with', 'regex')),
+      category TEXT NOT NULL,
+      bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
+      merchant_override TEXT,
+      is_transfer INTEGER NOT NULL DEFAULT 0 CHECK (is_transfer IN (0, 1)),
+      priority INTEGER NOT NULL DEFAULT 100,
+      enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_categorization_rules_workspace ON categorization_rules(workspace);
+
+    CREATE TABLE IF NOT EXISTS recurring_items (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      name TEXT NOT NULL,
+      merchant TEXT NOT NULL,
+      amount REAL NOT NULL,
+      is_income INTEGER NOT NULL DEFAULT 0 CHECK (is_income IN (0, 1)),
+      cadence TEXT NOT NULL CHECK (cadence IN ('weekly', 'biweekly', 'monthly', 'quarterly', 'annual')),
+      category TEXT NOT NULL,
+      bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
+      next_due_date TEXT NOT NULL,
+      last_seen_date TEXT,
+      account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+      auto_detected INTEGER NOT NULL DEFAULT 0 CHECK (auto_detected IN (0, 1)),
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_recurring_items_workspace ON recurring_items(workspace);
+
+    CREATE TABLE IF NOT EXISTS savings_goals (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      name TEXT NOT NULL,
+      target_amount REAL NOT NULL,
+      current_amount REAL NOT NULL DEFAULT 0,
+      monthly_contribution REAL NOT NULL DEFAULT 0,
+      target_date TEXT,
+      linked_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+      priority INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_savings_goals_workspace ON savings_goals(workspace);
+
+    CREATE TABLE IF NOT EXISTS registered_rooms (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      tax_year INTEGER NOT NULL,
+      account_type TEXT NOT NULL CHECK (account_type IN ('tfsa', 'rrsp', 'fhsa')),
+      annual_limit REAL NOT NULL,
+      carry_forward_room REAL NOT NULL DEFAULT 0,
+      ytd_contributions REAL NOT NULL DEFAULT 0,
+      ytd_withdrawals REAL NOT NULL DEFAULT 0,
+      notes TEXT,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_registered_rooms_workspace ON registered_rooms(workspace);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_rooms_workspace_year_type ON registered_rooms(workspace, tax_year, account_type);
+
+    CREATE TABLE IF NOT EXISTS planning_scenarios (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      name TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      monthly_income REAL NOT NULL,
+      monthly_expenses REAL NOT NULL,
+      monthly_contribution REAL NOT NULL,
+      current_net_worth REAL NOT NULL,
+      current_invested REAL NOT NULL,
+      current_debt REAL NOT NULL,
+      debt_apr REAL NOT NULL,
+      monthly_debt_payment REAL NOT NULL,
+      expected_return_pct REAL NOT NULL,
+      inflation_pct REAL NOT NULL,
+      horizon_years INTEGER NOT NULL,
+      extra_monthly_savings REAL NOT NULL DEFAULT 0,
+      extra_debt_payment REAL NOT NULL DEFAULT 0,
+      tfsa_annual_contribution REAL NOT NULL DEFAULT 0,
+      rrsp_annual_contribution REAL NOT NULL DEFAULT 0,
+      fhsa_annual_contribution REAL NOT NULL DEFAULT 0,
+      retirement_age INTEGER,
+      current_age INTEGER,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_planning_scenarios_workspace ON planning_scenarios(workspace);
+  `);
+}

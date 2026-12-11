@@ -1,0 +1,1929 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
+  BookmarkPlus,
+  Compass,
+  RotateCcw,
+  Save,
+  Trash2,
+} from 'lucide-react';
+import {
+  compareDebtVsInvest,
+  runSimulation,
+  scenarioToSimulationInputs,
+  type SimulationInputs,
+  type SimulationResult,
+} from '@shared/simulation/engine';
+import type {
+  CreatePlanningScenarioRequest,
+  PlannerDefaultsResponse,
+} from '@shared/types/api';
+import type { PlanningScenario } from '@shared/types/finance';
+import { ApiError, api } from '../api/client';
+import {
+  EmptyState,
+  Modal,
+  MoneyText,
+  SegmentedControl,
+  StatusBadge,
+  type SegmentedOption,
+} from '../components/ui';
+import { useApp } from '../context/AppContext';
+import { formatCompactCurrency, formatDate, formatPct } from '../utils/format';
+import './PlannerPage.css';
+
+type ValuationMode = 'real' | 'nominal';
+
+const VALUATION_OPTIONS: ReadonlyArray<SegmentedOption<ValuationMode>> = [
+  { value: 'real', label: "Real (Today's CAD)" },
+  { value: 'nominal', label: 'Nominal CAD' },
+];
+
+const RETURN_PRESETS = [
+  { label: 'Conservative 5%', value: 5.0 },
+  { label: 'Balanced 7%', value: 7.0 },
+  { label: 'Growth 9%', value: 9.0 },
+];
+
+const COMPARE_COLORS = ['var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)'];
+const MAX_OVERLAY_SCENARIOS = 3;
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function defaultsToSimulationInputs(d: PlannerDefaultsResponse): SimulationInputs {
+  const currentCashCad = round2(d.currentNetWorth - d.currentInvested + d.currentDebt);
+  const firstScenario = d.scenarios[0];
+  return {
+    currentCashCad,
+    currentInvestedCad: d.currentInvested,
+    currentDebtCad: d.currentDebt,
+    debtAprPct: d.weightedDebtApr,
+    monthlyDebtPayment: d.monthlyDebtPayment,
+    extraDebtPayment: 0,
+    monthlyIncome: d.monthlyIncome,
+    monthlyExpenses: d.monthlyExpenses,
+    monthlyContribution: d.monthlyContribution,
+    extraMonthlySavings: 0,
+    expectedReturnPct: 7.0,
+    inflationPct: 2.1,
+    horizonYears: 20,
+    safeWithdrawalRatePct: 4.0,
+    startDate: '2026-12-11',
+    tfsaAnnualContribution:
+      d.registeredRooms.find((r) => r.accountType === 'tfsa')?.ytdContributions ?? 0,
+    rrspAnnualContribution:
+      d.registeredRooms.find((r) => r.accountType === 'rrsp')?.ytdContributions ?? 0,
+    fhsaAnnualContribution:
+      d.registeredRooms.find((r) => r.accountType === 'fhsa')?.ytdContributions ?? 0,
+    currentAge: firstScenario?.currentAge ?? 31,
+    retirementAge: firstScenario?.retirementAge ?? 60,
+  };
+}
+
+function formatMonthOffset(startDate: string, months: number): string {
+  const [yStr, mStr] = startDate.split('-');
+  const startYear = Number(yStr) || 2026;
+  const startMonthZero = (Number(mStr) || 12) - 1;
+  const totalMonths = startYear * 12 + startMonthZero + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = (totalMonths % 12) + 1;
+  return formatDate(`${targetYear}-${String(targetMonth).padStart(2, '0')}`, 'short');
+}
+
+interface OverlaySeriesMeta {
+  key: string;
+  id: string;
+  label: string;
+  color: string;
+  result: SimulationResult;
+}
+
+interface PlannerTooltipProps {
+  active?: boolean;
+  payload?: Array<{
+    dataKey?: string | number;
+    name?: string;
+    value?: number;
+    color?: string;
+    payload?: Record<string, unknown>;
+  }>;
+  currentAge?: number | null;
+}
+
+function PlannerChartTooltip({ active, payload, currentAge }: PlannerTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+
+  const row = payload[0]?.payload;
+  const year = Number(row?.year ?? 0);
+  const calendarYear = String(row?.calendarYear ?? '');
+  const ageAtYear =
+    currentAge !== null && currentAge !== undefined ? Math.round(currentAge + year) : null;
+
+  return (
+    <div className="planner-tooltip">
+      <div className="planner-tooltip-header">
+        <span>
+          Year {year} ({calendarYear})
+        </span>
+        {ageAtYear !== null ? <span>Age {ageAtYear}</span> : null}
+      </div>
+      <div className="planner-tooltip-list">
+        {payload.map((entry) => {
+          const val = Number(entry.value ?? 0);
+          if (!Number.isFinite(val)) return null;
+          return (
+            <div key={String(entry.dataKey)} className="planner-tooltip-row">
+              <span className="planner-tooltip-name">
+                <span
+                  className="planner-legend-swatch"
+                  style={{ backgroundColor: entry.color }}
+                />
+                {entry.name}
+              </span>
+              <span className="planner-tooltip-val">
+                <MoneyText amount={val} currency="CAD" />
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+export function PlannerPage() {
+  const { refreshKey, notify } = useApp();
+
+  const [defaults, setDefaults] = useState<PlannerDefaultsResponse | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [inputs, setInputs] = useState<SimulationInputs | null>(null);
+  const [valuationMode, setValuationMode] = useState<ValuationMode>('real');
+  const [showContributionsLine, setShowContributionsLine] = useState<boolean>(true);
+  const [annualRetirementSpending, setAnnualRetirementSpending] = useState<number>(41400);
+  const [retirementSpendingSynced, setRetirementSpendingSynced] = useState<boolean>(true);
+
+  const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
+  const [comparedIds, setComparedIds] = useState<string[]>([]);
+  const [isDirty, setIsDirty] = useState<boolean>(false);
+
+  // Scenario Modals
+  const [saveModalOpen, setSaveModalOpen] = useState<boolean>(false);
+  const [saveName, setSaveName] = useState<string>('');
+  const [saveDescription, setSaveDescription] = useState<string>('');
+  const [savingScenario, setSavingScenario] = useState<boolean>(false);
+  const [deleteTarget, setDeleteTarget] = useState<PlanningScenario | null>(null);
+  const [deletingScenario, setDeletingScenario] = useState<boolean>(false);
+
+  const loadDefaults = useCallback(async (preserveEdits = false) => {
+    setLoading((prev) => (preserveEdits ? prev : true));
+    setError(null);
+    try {
+      const res = await api.planner.defaults();
+      setDefaults(res);
+
+      if (!preserveEdits) {
+        const baseInputs = defaultsToSimulationInputs(res);
+        setInputs(baseInputs);
+        setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
+        setRetirementSpendingSynced(true);
+        setActiveScenarioId(null);
+        setIsDirty(false);
+
+        // Pre-select up to 2 saved scenarios for immediate side-by-side visual context
+        const defaultCompared = res.scenarios
+          .slice(1, 3)
+          .map((s) => s.id);
+        if (defaultCompared.length === 0 && res.scenarios.length > 0) {
+          defaultCompared.push(res.scenarios[0].id);
+        }
+        setComparedIds(defaultCompared);
+      } else {
+        setComparedIds((prev) =>
+          prev.filter((id) => res.scenarios.some((s) => s.id === id)),
+        );
+      }
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to load planning defaults.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadDefaults(false);
+  }, [refreshKey, loadDefaults]);
+
+  const updateInput = useCallback(<K extends keyof SimulationInputs>(
+    key: K,
+    value: SimulationInputs[K],
+  ) => {
+    setInputs((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, [key]: value };
+      return next;
+    });
+    if (key === 'monthlyExpenses' && retirementSpendingSynced && typeof value === 'number') {
+      setAnnualRetirementSpending(Math.round(value * 12));
+    }
+    setIsDirty(true);
+  }, [retirementSpendingSynced]);
+
+  const swrPct = inputs?.safeWithdrawalRatePct ?? 4.0;
+  const effectiveFireTargetCad = useMemo(() => {
+    if (!inputs) return 0;
+    const annual = retirementSpendingSynced
+      ? inputs.monthlyExpenses * 12
+      : annualRetirementSpending;
+    return swrPct > 0 ? round2(annual / (swrPct / 100)) : 0;
+  }, [inputs, retirementSpendingSynced, annualRetirementSpending, swrPct]);
+
+  // Primary simulation runs instantaneously on client
+  const primaryResult = useMemo<SimulationResult | null>(() => {
+    if (!inputs) return null;
+    return runSimulation(inputs);
+  }, [inputs]);
+
+  // Overlaid comparison simulations (up to 3 saved scenarios alongside Working Model = 4 total)
+  const overlayScenarios = useMemo<OverlaySeriesMeta[]>(() => {
+    if (!defaults || !inputs) return [];
+    const selected = comparedIds
+      .map((id) => defaults.scenarios.find((s) => s.id === id))
+      .filter((s): s is PlanningScenario => Boolean(s))
+      .slice(0, MAX_OVERLAY_SCENARIOS);
+
+    return selected.map((scen, idx) => {
+      const scenInputs = scenarioToSimulationInputs(scen, {
+        horizonYears: inputs.horizonYears,
+        startDate: inputs.startDate,
+      });
+      return {
+        key: `scen_${idx}`,
+        id: scen.id,
+        label: scen.name,
+        color: COMPARE_COLORS[idx % COMPARE_COLORS.length],
+        result: runSimulation(scenInputs),
+      };
+    });
+  }, [defaults, comparedIds, inputs]);
+
+  // Chart data sampled at annual intervals (month % 12 === 0) for crisp 60fps interaction
+  const chartData = useMemo(() => {
+    if (!primaryResult) return [];
+    const primaryYearly = primaryResult.points.filter((p) => p.month % 12 === 0);
+
+    return primaryYearly.map((pt, idx) => {
+      const primaryVal = valuationMode === 'real' ? pt.realNetWorthCad : pt.netWorthCad;
+      const inflationFactor = Math.pow(1 + (inputs?.inflationPct ?? 0) / 100, pt.year);
+      const contribVal =
+        valuationMode === 'real' && inflationFactor > 0
+          ? round2(pt.cumulativeContributionsCad / inflationFactor)
+          : pt.cumulativeContributionsCad;
+
+      const row: Record<string, number | string> = {
+        year: pt.year,
+        calendarYear: pt.date.slice(0, 4),
+        primary: primaryVal,
+        contributions: contribVal,
+      };
+
+      for (const overlay of overlayScenarios) {
+        const overlayPt =
+          overlay.result.points.find((p) => p.month === pt.month) ??
+          overlay.result.points[idx * 12];
+        if (overlayPt) {
+          row[overlay.key] =
+            valuationMode === 'real' ? overlayPt.realNetWorthCad : overlayPt.netWorthCad;
+        }
+      }
+
+      return row;
+    });
+  }, [primaryResult, overlayScenarios, valuationMode, inputs?.inflationPct]);
+
+  // Debt vs Invest comparison
+  const debtVsInvest = useMemo(() => {
+    if (!inputs) return null;
+    const comparisonExtra = inputs.extraDebtPayment > 0 ? inputs.extraDebtPayment : 300;
+    return compareDebtVsInvest(inputs, comparisonExtra);
+  }, [inputs]);
+
+  const handleLoadScenario = (scenario: PlanningScenario) => {
+    const nextInputs = scenarioToSimulationInputs(scenario, {
+      startDate: '2026-12-11',
+    });
+    setInputs(nextInputs);
+    setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
+    setRetirementSpendingSynced(true);
+    setActiveScenarioId(scenario.id);
+    setIsDirty(false);
+  };
+
+  const handleResetToDefaults = () => {
+    if (!defaults) return;
+    const baseInputs = defaultsToSimulationInputs(defaults);
+    setInputs(baseInputs);
+    setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
+    setRetirementSpendingSynced(true);
+    setActiveScenarioId(null);
+    setIsDirty(false);
+    notify('Reset sliders to your live workspace cash flow & balances', 'info');
+  };
+
+  const handleToggleOverlay = (scenarioId: string) => {
+    setComparedIds((prev) => {
+      if (prev.includes(scenarioId)) {
+        return prev.filter((id) => id !== scenarioId);
+      }
+      if (prev.length >= MAX_OVERLAY_SCENARIOS) {
+        notify(
+          `Up to ${MAX_OVERLAY_SCENARIOS} saved scenarios can be overlaid alongside your Working Model (4 total).`,
+          'warning',
+        );
+        return prev;
+      }
+      return [...prev, scenarioId];
+    });
+  };
+
+  const buildScenarioRequest = (
+    name: string,
+    description: string,
+  ): CreatePlanningScenarioRequest => {
+    const inp = inputs!;
+    return {
+      name,
+      description,
+      monthlyIncome: inp.monthlyIncome,
+      monthlyExpenses: inp.monthlyExpenses,
+      monthlyContribution: inp.monthlyContribution,
+      currentNetWorth: round2(inp.currentCashCad + inp.currentInvestedCad - inp.currentDebtCad),
+      currentInvested: inp.currentInvestedCad,
+      currentDebt: inp.currentDebtCad,
+      debtApr: inp.debtAprPct,
+      monthlyDebtPayment: inp.monthlyDebtPayment,
+      expectedReturnPct: inp.expectedReturnPct,
+      inflationPct: inp.inflationPct,
+      horizonYears: inp.horizonYears,
+      extraMonthlySavings: inp.extraMonthlySavings,
+      extraDebtPayment: inp.extraDebtPayment,
+      tfsaAnnualContribution: inp.tfsaAnnualContribution ?? 0,
+      rrspAnnualContribution: inp.rrspAnnualContribution ?? 0,
+      fhsaAnnualContribution: inp.fhsaAnnualContribution ?? 0,
+      retirementAge: inp.retirementAge ?? null,
+      currentAge: inp.currentAge ?? null,
+    };
+  };
+
+  const handleSaveActiveScenario = async () => {
+    if (!inputs || !defaults) return;
+    const existing = activeScenarioId
+      ? defaults.scenarios.find((s) => s.id === activeScenarioId)
+      : null;
+
+    if (!existing) {
+      setSaveName('');
+      setSaveDescription('');
+      setSaveModalOpen(true);
+      return;
+    }
+
+    setSavingScenario(true);
+    try {
+      const payload = buildScenarioRequest(existing.name, existing.description);
+      const res = await api.planner.updateScenario(existing.id, payload);
+      setDefaults((prev) =>
+        prev
+          ? {
+              ...prev,
+              scenarios: prev.scenarios.map((s) => (s.id === res.scenario.id ? res.scenario : s)),
+            }
+          : prev,
+      );
+      setIsDirty(false);
+      notify(`Updated "${res.scenario.name}"`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save scenario', 'error');
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const openSaveAsNewModal = () => {
+    const active = activeScenarioId
+      ? defaults?.scenarios.find((s) => s.id === activeScenarioId)
+      : null;
+    setSaveName(active ? `${active.name} (Copy)` : 'Custom Projection');
+    setSaveDescription(active?.description ?? '');
+    setSaveModalOpen(true);
+  };
+
+  const handleCreateScenarioSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!inputs) return;
+    const trimmedName = saveName.trim();
+    if (!trimmedName) {
+      notify('Please enter a scenario name', 'warning');
+      return;
+    }
+
+    setSavingScenario(true);
+    try {
+      const res = await api.planner.createScenario(
+        buildScenarioRequest(trimmedName, saveDescription.trim()),
+      );
+      setDefaults((prev) =>
+        prev
+          ? { ...prev, scenarios: [...prev.scenarios, res.scenario] }
+          : prev,
+      );
+      setActiveScenarioId(res.scenario.id);
+      setIsDirty(false);
+      setSaveModalOpen(false);
+      notify(`Saved scenario "${res.scenario.name}"`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create scenario', 'error');
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const handleConfirmDeleteScenario = async () => {
+    if (!deleteTarget) return;
+    setDeletingScenario(true);
+    try {
+      await api.planner.deleteScenario(deleteTarget.id);
+      const deletedId = deleteTarget.id;
+      setDefaults((prev) =>
+        prev
+          ? {
+              ...prev,
+              scenarios: prev.scenarios.filter((s) => s.id !== deletedId),
+            }
+          : prev,
+      );
+      setComparedIds((prev) => prev.filter((id) => id !== deletedId));
+      if (activeScenarioId === deletedId) {
+        setActiveScenarioId(null);
+      }
+      setDeleteTarget(null);
+      notify(`Deleted scenario "${deleteTarget.name}"`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to delete scenario', 'error');
+    } finally {
+      setDeletingScenario(false);
+    }
+  };
+
+  // Derived left-column metrics
+  const monthlySurplus = useMemo(() => {
+    if (!inputs) return 0;
+    const debtOut = inputs.currentDebtCad > 0 ? inputs.monthlyDebtPayment + inputs.extraDebtPayment : 0;
+    return inputs.monthlyIncome - inputs.monthlyExpenses - debtOut;
+  }, [inputs]);
+
+  const totalMonthlyInvested = useMemo(() => {
+    if (!inputs) return 0;
+    return inputs.monthlyContribution + inputs.extraMonthlySavings;
+  }, [inputs]);
+
+  const savingsRatePct = useMemo(() => {
+    if (!inputs || inputs.monthlyIncome <= 0) return 0;
+    return (totalMonthlyInvested / inputs.monthlyIncome) * 100;
+  }, [inputs, totalMonthlyInvested]);
+
+  const expensesDeltaPct = useMemo(() => {
+    if (!defaults || !inputs || defaults.monthlyExpenses <= 0) return null;
+    return ((inputs.monthlyExpenses - defaults.monthlyExpenses) / defaults.monthlyExpenses) * 100;
+  }, [defaults, inputs]);
+
+  // Compound summary metrics
+  const compoundSummary = useMemo(() => {
+    if (!primaryResult || !inputs) return null;
+    const inflationFactor = Math.pow(1 + inputs.inflationPct / 100, inputs.horizonYears);
+
+    const displayNetWorth =
+      valuationMode === 'real'
+        ? primaryResult.finalRealNetWorthCad
+        : primaryResult.finalNetWorthCad;
+    const alternateNetWorth =
+      valuationMode === 'real'
+        ? primaryResult.finalNetWorthCad
+        : primaryResult.finalRealNetWorthCad;
+
+    const displayContributions =
+      valuationMode === 'real' && inflationFactor > 0
+        ? round2(primaryResult.totalContributionsCad / inflationFactor)
+        : primaryResult.totalContributionsCad;
+
+    const displayInvested =
+      valuationMode === 'real' && inflationFactor > 0
+        ? round2(primaryResult.finalInvestedCad / inflationFactor)
+        : primaryResult.finalInvestedCad;
+
+    const displayGrowth = round2(displayInvested - displayContributions);
+
+    const contribSharePct =
+      displayInvested > 0
+        ? Math.min(100, Math.max(0, (displayContributions / displayInvested) * 100))
+        : 100;
+    const growthSharePct = Math.max(0, 100 - contribSharePct);
+
+    const monthlyPassiveIncome = round2((displayInvested * (swrPct / 100)) / 12);
+
+    return {
+      displayNetWorth,
+      alternateNetWorth,
+      displayContributions,
+      displayGrowth,
+      displayInvested,
+      contribSharePct,
+      growthSharePct,
+      monthlyPassiveIncome,
+    };
+  }, [primaryResult, inputs, valuationMode, swrPct]);
+
+  // Milestones enriched with custom FIRE target support
+  const displayMilestones = useMemo(() => {
+    if (!primaryResult || !inputs) return [];
+    const baseMilestones = primaryResult.milestones.filter((m) => m.id !== 'fire');
+
+    const firePoint =
+      effectiveFireTargetCad > 0
+        ? primaryResult.points.find((p) => p.investedCad >= effectiveFireTargetCad)
+        : undefined;
+
+    const fireMilestone = {
+      id: 'fire',
+      label: 'FIRE Target',
+      targetValueCad: effectiveFireTargetCad,
+      reached: Boolean(firePoint),
+      month: firePoint ? firePoint.month : null,
+      year: firePoint ? firePoint.year : null,
+      date: firePoint ? firePoint.date : null,
+    };
+
+    const debtFree = baseMilestones.find((m) => m.id === 'debt-free');
+    const netWorthOnes = baseMilestones.filter((m) => m.id !== 'debt-free');
+    return [...(debtFree ? [debtFree] : []), ...netWorthOnes, fireMilestone];
+  }, [primaryResult, inputs, effectiveFireTargetCad]);
+
+  const activeScenario = useMemo(() => {
+    if (!defaults || !activeScenarioId) return null;
+    return defaults.scenarios.find((s) => s.id === activeScenarioId) ?? null;
+  }, [defaults, activeScenarioId]);
+
+  const totalRegisteredRoomRemaining = useMemo(() => {
+    if (!defaults) return 0;
+    return defaults.registeredRooms.reduce((sum, r) => sum + Math.max(0, r.remainingRoom), 0);
+  }, [defaults]);
+
+  return (
+    <div className="planner-page">
+      <div className="page-header">
+        <div className="page-header-copy">
+          <h1 className="page-title">Planning Lab</h1>
+          <p className="page-subtitle">
+            Interactive wealth trajectories, FIRE target modeling, and debt-vs-invest tradeoffs powered by your live ledger.
+          </p>
+        </div>
+      </div>
+
+      {loading && !inputs ? (
+        <div className="card card-body">
+          <div className="skeleton-block" style={{ height: 320 }} />
+        </div>
+      ) : error && !inputs ? (
+        <div className="card">
+          <EmptyState
+            icon={<Compass size={20} />}
+            title="Could not load Planning Lab"
+            description={error}
+            action={
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  void loadDefaults(false);
+                }}
+              >
+                Retry
+              </button>
+            }
+          />
+        </div>
+      ) : defaults && inputs && primaryResult ? (
+        <>
+          {/* Scenario Toolbar */}
+          <section className="card scenario-toolbar" aria-label="Planning scenarios">
+            <div className="scenario-toolbar-top">
+              <div className="row-sm row-wrap">
+                <span className="micro-label">Saved Scenarios &amp; Overlay Comparison</span>
+                <StatusBadge
+                  tone="neutral"
+                  label={`${comparedIds.length + 1}/4 on chart`}
+                />
+                {isDirty ? (
+                  <StatusBadge dot tone="warning" label="Unsaved slider tweaks" />
+                ) : activeScenario ? (
+                  <StatusBadge dot tone="positive" label={`Loaded: ${activeScenario.name}`} />
+                ) : (
+                  <StatusBadge dot tone="benchmark" label="Live Workspace Baseline" />
+                )}
+              </div>
+
+              <div className="scenario-toolbar-actions">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={handleResetToDefaults}
+                >
+                  <RotateCcw size={14} />
+                  <span>Reset to My Real Numbers</span>
+                </button>
+
+                {activeScenario ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={savingScenario}
+                    onClick={() => {
+                      void handleSaveActiveScenario();
+                    }}
+                  >
+                    <Save size={14} />
+                    <span>{savingScenario ? 'Saving…' : 'Save Scenario'}</span>
+                  </button>
+                ) : null}
+
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={openSaveAsNewModal}
+                >
+                  <BookmarkPlus size={14} />
+                  <span>{activeScenario ? 'Save As New' : 'Save Scenario'}</span>
+                </button>
+
+                {activeScenario ? (
+                  <button
+                    type="button"
+                    className="btn btn-danger btn-sm"
+                    onClick={() => setDeleteTarget(activeScenario)}
+                  >
+                    <Trash2 size={14} />
+                    <span>Delete</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="scenario-chips-row">
+              {defaults.scenarios.length === 0 ? (
+                <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
+                  No saved scenarios yet. Adjust the sliders below and click Save Scenario to compare projections.
+                </span>
+              ) : (
+                defaults.scenarios.map((scen) => {
+                  const isLoaded = activeScenarioId === scen.id;
+                  const overlayIdx = comparedIds.indexOf(scen.id);
+                  const isOverlaid = overlayIdx !== -1;
+                  const swatchColor = isOverlaid
+                    ? COMPARE_COLORS[overlayIdx % COMPARE_COLORS.length]
+                    : undefined;
+
+                  return (
+                    <div
+                      key={scen.id}
+                      className={`scenario-chip ${isLoaded ? 'is-active' : ''}`}
+                      title={scen.description || scen.name}
+                    >
+                      <label
+                        className="scenario-chip-check"
+                        title="Toggle overlay comparison on chart"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={isOverlaid}
+                          onChange={() => handleToggleOverlay(scen.id)}
+                          aria-label={`Overlay ${scen.name} on comparison chart`}
+                        />
+                        {isOverlaid && swatchColor ? (
+                          <span
+                            className="scenario-chip-swatch"
+                            style={{ backgroundColor: swatchColor }}
+                          />
+                        ) : null}
+                      </label>
+
+                      <button
+                        type="button"
+                        className="scenario-chip-btn"
+                        onClick={() => handleLoadScenario(scen)}
+                      >
+                        {scen.name}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="scenario-chip-delete"
+                        onClick={() => setDeleteTarget(scen)}
+                        aria-label={`Delete ${scen.name}`}
+                        title={`Delete ${scen.name}`}
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </section>
+
+          {/* Main Left Controls / Right Live Canvas */}
+          <div className="planner-workspace-grid">
+            {/* Left Controls Column */}
+            <aside className="card planner-controls-card" aria-label="Simulation parameters">
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">Model Controls</h2>
+                  <p className="card-subtitle">
+                    Zero-latency sandbox — real balances are never mutated
+                  </p>
+                </div>
+              </div>
+
+              <div className="card-body planner-controls-body">
+                {/* 1. Monthly Net Salary */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-income" className="control-label">
+                      Monthly Net Salary
+                    </label>
+                    <div className="input-group control-inline-input">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        id="ctrl-income"
+                        type="number"
+                        min={0}
+                        max={25000}
+                        step={100}
+                        className="input input-sm"
+                        value={Math.round(inputs.monthlyIncome)}
+                        onChange={(e) =>
+                          updateInput('monthlyIncome', Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Monthly Net Salary slider"
+                    className="planner-range"
+                    min={0}
+                    max={25000}
+                    step={100}
+                    value={Math.min(25000, inputs.monthlyIncome)}
+                    onChange={(e) => updateInput('monthlyIncome', Number(e.target.value))}
+                  />
+                  <div className="control-meta-row">
+                    <span>$0</span>
+                    <span>
+                      Real baseline: <MoneyText amount={defaults.monthlyIncome} currency="CAD" decimals={0} />
+                    </span>
+                    <span>$25,000</span>
+                  </div>
+                </div>
+
+                {/* 2. Monthly Living Expenses & Budget Adjustment */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-expenses" className="control-label">
+                      Monthly Living Expenses
+                    </label>
+                    <div className="input-group control-inline-input">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        id="ctrl-expenses"
+                        type="number"
+                        min={0}
+                        max={20000}
+                        step={50}
+                        className="input input-sm"
+                        value={Math.round(inputs.monthlyExpenses)}
+                        onChange={(e) =>
+                          updateInput('monthlyExpenses', Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Monthly Living Expenses slider"
+                    className="planner-range"
+                    min={0}
+                    max={Math.max(12000, Math.ceil((defaults.monthlyExpenses * 2) / 500) * 500)}
+                    step={50}
+                    value={inputs.monthlyExpenses}
+                    onChange={(e) => updateInput('monthlyExpenses', Number(e.target.value))}
+                  />
+                  <div className="control-presets-row">
+                    {defaults.monthlyExpenses > 0 ? (
+                      <>
+                        {[-50, -25, -10, 0, 10].map((pct) => {
+                          const targetVal = Math.round(defaults.monthlyExpenses * (1 + pct / 100));
+                          const active = Math.abs(inputs.monthlyExpenses - targetVal) < 5;
+                          return (
+                            <button
+                              key={pct}
+                              type="button"
+                              className={`preset-pill-btn ${active ? 'is-active' : ''}`}
+                              onClick={() => updateInput('monthlyExpenses', targetVal)}
+                            >
+                              {pct === 0 ? 'Real Base' : `${pct > 0 ? '+' : ''}${pct}%`}
+                            </button>
+                          );
+                        })}
+                      </>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="preset-pill-btn"
+                      onClick={() =>
+                        updateInput('monthlyExpenses', Math.max(0, Math.round(inputs.monthlyExpenses - 250)))
+                      }
+                    >
+                      -$250
+                    </button>
+                    <button
+                      type="button"
+                      className="preset-pill-btn"
+                      onClick={() =>
+                        updateInput('monthlyExpenses', Math.round(inputs.monthlyExpenses + 250))
+                      }
+                    >
+                      +$250
+                    </button>
+                  </div>
+
+                  <div className="surplus-readout-strip">
+                    <div className="surplus-readout-item">
+                      <span className="micro-label">Monthly Surplus</span>
+                      <span className="surplus-readout-val">
+                        <MoneyText amount={monthlySurplus} currency="CAD" signed colorize />
+                      </span>
+                    </div>
+                    <div className="surplus-readout-item">
+                      <span className="micro-label">Savings Rate</span>
+                      <span
+                        className={`surplus-readout-val tabular-nums ${
+                          savingsRatePct >= 20
+                            ? 'text-positive'
+                            : savingsRatePct > 0
+                              ? 'text-primary'
+                              : 'text-negative'
+                        }`}
+                      >
+                        {formatPct(savingsRatePct, false, 1)}
+                        {expensesDeltaPct !== null && Math.abs(expensesDeltaPct) >= 1 ? (
+                          <span className="text-muted" style={{ fontSize: '0.7rem', marginLeft: 5 }}>
+                            ({formatPct(expensesDeltaPct, true, 0)} exp)
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* 3. Monthly Investment Contribution */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-contrib" className="control-label">
+                      Monthly Investment Contribution
+                    </label>
+                    <div className="input-group control-inline-input">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        id="ctrl-contrib"
+                        type="number"
+                        min={0}
+                        max={15000}
+                        step={50}
+                        className="input input-sm"
+                        value={Math.round(inputs.monthlyContribution)}
+                        onChange={(e) =>
+                          updateInput('monthlyContribution', Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Monthly Investment Contribution slider"
+                    className="planner-range"
+                    min={0}
+                    max={Math.max(8000, Math.ceil((inputs.monthlyIncome || 5000) / 500) * 500)}
+                    step={50}
+                    value={inputs.monthlyContribution}
+                    onChange={(e) => updateInput('monthlyContribution', Number(e.target.value))}
+                  />
+                  <div className="control-meta-row">
+                    <span>
+                      {inputs.extraMonthlySavings > 0 ? (
+                        <>
+                          Total:{' '}
+                          <MoneyText amount={totalMonthlyInvested} currency="CAD" decimals={0} />{' '}
+                          (incl. +
+                          <MoneyText
+                            amount={inputs.extraMonthlySavings}
+                            currency="CAD"
+                            decimals={0}
+                          />{' '}
+                          extra)
+                        </>
+                      ) : (
+                        <>
+                          Current pace:{' '}
+                          <MoneyText amount={defaults.monthlyContribution} currency="CAD" decimals={0} />
+                        </>
+                      )}
+                    </span>
+                    {totalRegisteredRoomRemaining > 0 ? (
+                      <span>
+                        2026 reg. room:{' '}
+                        <MoneyText amount={totalRegisteredRoomRemaining} currency="CAD" compact />
+                      </span>
+                    ) : null}
+                  </div>
+                  {totalMonthlyInvested > monthlySurplus && inputs.monthlyIncome > 0 ? (
+                    <span className="field-hint text-warning">
+                      Contributions exceed monthly surplus by{' '}
+                      <MoneyText
+                        amount={totalMonthlyInvested - monthlySurplus}
+                        currency="CAD"
+                        decimals={0}
+                      />{' '}
+                      (draws from cash reserve).
+                    </span>
+                  ) : null}
+                </div>
+
+                {/* 4. Expected Annual Return */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-return" className="control-label">
+                      Expected Annual Return
+                    </label>
+                    <div className="input-group control-inline-input control-inline-input--narrow">
+                      <input
+                        id="ctrl-return"
+                        type="number"
+                        min={1}
+                        max={12}
+                        step={0.1}
+                        className="input input-sm"
+                        value={inputs.expectedReturnPct}
+                        onChange={(e) =>
+                          updateInput(
+                            'expectedReturnPct',
+                            Math.min(12, Math.max(1, Number(e.target.value) || 1)),
+                          )
+                        }
+                      />
+                      <span className="input-group-addon">%</span>
+                    </div>
+                  </div>
+                  <div className="control-presets-row">
+                    {RETURN_PRESETS.map((preset) => {
+                      const active = Math.abs(inputs.expectedReturnPct - preset.value) < 0.05;
+                      return (
+                        <button
+                          key={preset.value}
+                          type="button"
+                          className={`preset-pill-btn ${active ? 'is-active' : ''}`}
+                          onClick={() => updateInput('expectedReturnPct', preset.value)}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Expected Annual Return slider"
+                    className="planner-range"
+                    min={1}
+                    max={12}
+                    step={0.1}
+                    value={inputs.expectedReturnPct}
+                    onChange={(e) => updateInput('expectedReturnPct', Number(e.target.value))}
+                  />
+                  <div className="control-meta-row">
+                    <span>1%</span>
+                    <span>6.5%</span>
+                    <span>12%</span>
+                  </div>
+                </div>
+
+                {/* 5. Inflation Rate & Real vs Nominal Toggle */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-inflation" className="control-label">
+                      Inflation Rate
+                    </label>
+                    <div className="input-group control-inline-input control-inline-input--narrow">
+                      <input
+                        id="ctrl-inflation"
+                        type="number"
+                        min={0}
+                        max={6}
+                        step={0.1}
+                        className="input input-sm"
+                        value={inputs.inflationPct}
+                        onChange={(e) =>
+                          updateInput(
+                            'inflationPct',
+                            Math.min(6, Math.max(0, Number(e.target.value) || 0)),
+                          )
+                        }
+                      />
+                      <span className="input-group-addon">%</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Inflation Rate slider"
+                    className="planner-range"
+                    min={0}
+                    max={6}
+                    step={0.1}
+                    value={inputs.inflationPct}
+                    onChange={(e) => updateInput('inflationPct', Number(e.target.value))}
+                  />
+                  <div style={{ marginTop: 4 }}>
+                    <SegmentedControl
+                      size="sm"
+                      ariaLabel="Real vs Nominal CAD projection mode"
+                      options={VALUATION_OPTIONS}
+                      value={valuationMode}
+                      onChange={setValuationMode}
+                    />
+                  </div>
+                </div>
+
+                {/* 6. Time Horizon */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-horizon" className="control-label">
+                      Time Horizon
+                    </label>
+                    <div className="input-group control-inline-input control-inline-input--narrow">
+                      <input
+                        id="ctrl-horizon"
+                        type="number"
+                        min={5}
+                        max={40}
+                        step={1}
+                        className="input input-sm"
+                        value={inputs.horizonYears}
+                        onChange={(e) =>
+                          updateInput(
+                            'horizonYears',
+                            Math.min(40, Math.max(5, Math.round(Number(e.target.value) || 5))),
+                          )
+                        }
+                      />
+                      <span className="input-group-addon">yrs</span>
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Time Horizon slider"
+                    className="planner-range"
+                    min={5}
+                    max={40}
+                    step={1}
+                    value={inputs.horizonYears}
+                    onChange={(e) => updateInput('horizonYears', Number(e.target.value))}
+                  />
+                  <div className="control-meta-row">
+                    <span>5 yrs</span>
+                    <span>
+                      Target year: {2026 + inputs.horizonYears}
+                      {inputs.currentAge ? ` (Age ${inputs.currentAge + inputs.horizonYears})` : ''}
+                    </span>
+                    <span>40 yrs</span>
+                  </div>
+                </div>
+
+                {/* 7. Extra Debt Payment & Debt APR */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-extra-debt" className="control-label">
+                      Extra Monthly Debt Payment
+                    </label>
+                    <div className="input-group control-inline-input">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        id="ctrl-extra-debt"
+                        type="number"
+                        min={0}
+                        max={2000}
+                        step={25}
+                        className="input input-sm"
+                        value={Math.round(inputs.extraDebtPayment)}
+                        onChange={(e) =>
+                          updateInput('extraDebtPayment', Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </div>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="Extra Monthly Debt Payment slider"
+                    className="planner-range"
+                    min={0}
+                    max={2000}
+                    step={25}
+                    value={Math.min(2000, inputs.extraDebtPayment)}
+                    onChange={(e) => updateInput('extraDebtPayment', Number(e.target.value))}
+                  />
+                  <div className="control-header" style={{ marginTop: 4 }}>
+                    <label htmlFor="ctrl-debt-apr" className="field-label">
+                      Weighted Debt APR
+                    </label>
+                    <div className="input-group control-inline-input control-inline-input--narrow">
+                      <input
+                        id="ctrl-debt-apr"
+                        type="number"
+                        min={0}
+                        max={30}
+                        step={0.1}
+                        className="input input-sm"
+                        value={inputs.debtAprPct}
+                        onChange={(e) =>
+                          updateInput(
+                            'debtAprPct',
+                            Math.min(30, Math.max(0, Number(e.target.value) || 0)),
+                          )
+                        }
+                      />
+                      <span className="input-group-addon">%</span>
+                    </div>
+                  </div>
+                  <div className="control-meta-row">
+                    <span>
+                      Debt: <MoneyText amount={inputs.currentDebtCad} currency="CAD" decimals={0} />
+                    </span>
+                    <span>
+                      Base min: <MoneyText amount={inputs.monthlyDebtPayment} currency="CAD" decimals={0} />/mo
+                    </span>
+                  </div>
+                </div>
+
+                {/* 8. Annual Retirement Spending / FIRE Target & Ages */}
+                <div className="control-block">
+                  <div className="control-header">
+                    <label htmlFor="ctrl-retire-spend" className="control-label">
+                      Annual Retirement Spending
+                    </label>
+                    <div className="input-group control-inline-input">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        id="ctrl-retire-spend"
+                        type="number"
+                        min={0}
+                        step={1000}
+                        className="input input-sm"
+                        value={Math.round(annualRetirementSpending)}
+                        onChange={(e) => {
+                          setRetirementSpendingSynced(false);
+                          setAnnualRetirementSpending(Math.max(0, Number(e.target.value) || 0));
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="control-header">
+                    <label htmlFor="ctrl-swr" className="field-label">
+                      Safe Withdrawal Rate (SWR)
+                    </label>
+                    <div className="input-group control-inline-input control-inline-input--narrow">
+                      <input
+                        id="ctrl-swr"
+                        type="number"
+                        min={2.5}
+                        max={6}
+                        step={0.25}
+                        className="input input-sm"
+                        value={swrPct}
+                        onChange={(e) =>
+                          updateInput(
+                            'safeWithdrawalRatePct',
+                            Math.min(6, Math.max(2.5, Number(e.target.value) || 4)),
+                          )
+                        }
+                      />
+                      <span className="input-group-addon">%</span>
+                    </div>
+                  </div>
+
+                  <div className="control-meta-row">
+                    <span>
+                      FIRE Target:{' '}
+                      <strong className="text-primary">
+                        <MoneyText amount={effectiveFireTargetCad} currency="CAD" compact />
+                      </strong>
+                    </span>
+                    {!retirementSpendingSynced ? (
+                      <button
+                        type="button"
+                        className="preset-pill-btn"
+                        onClick={() => {
+                          setRetirementSpendingSynced(true);
+                          setAnnualRetirementSpending(Math.round(inputs.monthlyExpenses * 12));
+                        }}
+                      >
+                        Sync to Expenses
+                      </button>
+                    ) : null}
+                  </div>
+
+                  <div className="age-inputs-grid" style={{ marginTop: 4 }}>
+                    <div className="field">
+                      <label htmlFor="ctrl-current-age" className="field-label">
+                        Current Age
+                      </label>
+                      <input
+                        id="ctrl-current-age"
+                        type="number"
+                        min={18}
+                        max={95}
+                        className="input input-sm tabular-nums"
+                        value={inputs.currentAge ?? ''}
+                        placeholder="31"
+                        onChange={(e) => {
+                          const v = e.target.value.trim();
+                          updateInput('currentAge', v === '' ? null : Number(v));
+                        }}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="ctrl-retire-age" className="field-label">
+                        Target Retire Age
+                      </label>
+                      <input
+                        id="ctrl-retire-age"
+                        type="number"
+                        min={25}
+                        max={100}
+                        className="input input-sm tabular-nums"
+                        value={inputs.retirementAge ?? ''}
+                        placeholder="60"
+                        onChange={(e) => {
+                          const v = e.target.value.trim();
+                          updateInput('retirementAge', v === '' ? null : Number(v));
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </aside>
+
+            {/* Right Live Canvas */}
+            <div className="planner-canvas">
+              {/* Side-by-Side Scenario Comparison Chart */}
+              <section className="card">
+                <div className="card-header planner-chart-header">
+                  <div>
+                    <h2 className="card-title">Side-by-Side Wealth Trajectory</h2>
+                    <p className="card-subtitle">
+                      {valuationMode === 'real'
+                        ? `Inflation-adjusted purchasing power in 2026 CAD (${inputs.inflationPct.toFixed(1)}% CPI)`
+                        : 'Nominal future CAD balances across selected planning horizon'}
+                    </p>
+                  </div>
+
+                  <span className="engine-editorial-tag">
+                    Deterministic Engine · Monte Carlo &amp; Stress-Test Extensible
+                  </span>
+                </div>
+
+                <div className="card-body">
+                  <div className="planner-chart-legend">
+                    <div className="planner-legend-items">
+                      <span className="planner-legend-item">
+                        <span
+                          className="planner-legend-swatch"
+                          style={{ backgroundColor: 'var(--chart-1)' }}
+                        />
+                        <strong style={{ color: 'var(--text-primary)' }}>
+                          {activeScenario ? `${activeScenario.name}${isDirty ? ' *' : ''}` : 'Working Model'}
+                        </strong>
+                      </span>
+
+                      {overlayScenarios.map((ov) => (
+                        <span key={ov.id} className="planner-legend-item">
+                          <span
+                            className="planner-legend-swatch"
+                            style={{ backgroundColor: ov.color }}
+                          />
+                          <span>{ov.label}</span>
+                        </span>
+                      ))}
+
+                      {effectiveFireTargetCad > 0 ? (
+                        <span className="planner-legend-item">
+                          <span
+                            className="planner-legend-swatch"
+                            style={{ backgroundColor: 'var(--warning)' }}
+                          />
+                          <span>
+                            FIRE Target (<MoneyText amount={effectiveFireTargetCad} currency="CAD" compact />)
+                          </span>
+                        </span>
+                      ) : null}
+                    </div>
+
+                    <label className="checkbox-row" style={{ fontSize: '0.78125rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={showContributionsLine}
+                        onChange={(e) => setShowContributionsLine(e.target.checked)}
+                      />
+                      <span>Show Cumulative Contributions</span>
+                    </label>
+                  </div>
+
+                  <div className="planner-chart-wrap">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart
+                        data={chartData}
+                        margin={{ top: 10, right: 12, left: 6, bottom: 2 }}
+                      >
+                        <defs>
+                          <linearGradient id="meridianPlannerPrimary" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="0%" stopColor="var(--chart-1)" stopOpacity={0.2} />
+                            <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0.01} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                        <XAxis
+                          dataKey="calendarYear"
+                          stroke="var(--text-muted)"
+                          tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
+                          tickLine={false}
+                          axisLine={{ stroke: 'var(--border-hairline)' }}
+                          minTickGap={24}
+                        />
+                        <YAxis
+                          tickFormatter={(val: number) => formatCompactCurrency(val, 'CAD')}
+                          stroke="var(--text-muted)"
+                          tick={{
+                            className: 'money-value tabular-nums',
+                            fill: 'var(--text-muted)',
+                            fontSize: 11,
+                          }}
+                          tickLine={false}
+                          axisLine={false}
+                          width={74}
+                          domain={['auto', 'auto']}
+                        />
+                        <Tooltip
+                          content={<PlannerChartTooltip currentAge={inputs.currentAge} />}
+                        />
+                        {effectiveFireTargetCad > 0 ? (
+                          <ReferenceLine
+                            y={effectiveFireTargetCad}
+                            stroke="var(--warning)"
+                            strokeDasharray="5 4"
+                            strokeWidth={1.5}
+                          />
+                        ) : null}
+
+                        {showContributionsLine ? (
+                          <Area
+                            type="monotone"
+                            dataKey="contributions"
+                            name="Cumulative Contributions"
+                            stroke="var(--text-muted)"
+                            strokeWidth={1.5}
+                            strokeDasharray="3 3"
+                            fill="none"
+                            isAnimationActive={false}
+                          />
+                        ) : null}
+
+                        {overlayScenarios.map((ov, idx) => (
+                          <Area
+                            key={ov.id}
+                            type="monotone"
+                            dataKey={ov.key}
+                            name={ov.label}
+                            stroke={ov.color}
+                            strokeWidth={1.9}
+                            strokeDasharray={idx === 1 ? '6 3' : undefined}
+                            fill="none"
+                            isAnimationActive={false}
+                            activeDot={{ r: 3.5, fill: ov.color }}
+                          />
+                        ))}
+
+                        <Area
+                          type="monotone"
+                          dataKey="primary"
+                          name={activeScenario ? activeScenario.name : 'Working Model'}
+                          stroke="var(--chart-1)"
+                          strokeWidth={2.5}
+                          fill="url(#meridianPlannerPrimary)"
+                          isAnimationActive={false}
+                          activeDot={{
+                            r: 4.5,
+                            fill: 'var(--chart-1)',
+                            stroke: 'var(--bg-surface)',
+                            strokeWidth: 2,
+                          }}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              </section>
+
+              {/* Compound Breakdown Summary */}
+              {compoundSummary ? (
+                <section className="card">
+                  <div className="card-header">
+                    <div>
+                      <h2 className="card-title">
+                        Compound Breakdown at Year {inputs.horizonYears}
+                      </h2>
+                      <p className="card-subtitle">
+                        Starting from{' '}
+                        <MoneyText amount={inputs.currentCashCad + inputs.currentInvestedCad - inputs.currentDebtCad} currency="CAD" />{' '}
+                        net worth with <MoneyText amount={totalMonthlyInvested} currency="CAD" decimals={0} />/mo invested at{' '}
+                        {formatPct(inputs.expectedReturnPct, false, 1)}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="card-body">
+                    <div className="compound-summary-grid">
+                      <div className="compound-stat">
+                        <span className="micro-label">
+                          Final Net Worth ({valuationMode === 'real' ? 'Real' : 'Nominal'})
+                        </span>
+                        <div className="compound-stat-value">
+                          <MoneyText amount={compoundSummary.displayNetWorth} currency="CAD" />
+                        </div>
+                        <span className="compound-stat-sub">
+                          {valuationMode === 'real' ? 'Nominal:' : 'Today’s CAD:'}{' '}
+                          <MoneyText amount={compoundSummary.alternateNetWorth} currency="CAD" compact />
+                        </span>
+                      </div>
+
+                      <div className="compound-stat">
+                        <span className="micro-label">Total Contributions</span>
+                        <div className="compound-stat-value">
+                          <MoneyText amount={compoundSummary.displayContributions} currency="CAD" />
+                        </div>
+                        <span className="compound-stat-sub tabular-nums">
+                          {formatPct(compoundSummary.contribSharePct, false, 1)} of portfolio
+                        </span>
+                      </div>
+
+                      <div className="compound-stat">
+                        <span className="micro-label">Compound Growth</span>
+                        <div className="compound-stat-value text-positive">
+                          <MoneyText
+                            amount={compoundSummary.displayGrowth}
+                            currency="CAD"
+                            signed
+                            colorize
+                          />
+                        </div>
+                        <span className="compound-stat-sub tabular-nums">
+                          {formatPct(compoundSummary.growthSharePct, false, 1)} of portfolio
+                        </span>
+                      </div>
+
+                      <div className="compound-stat">
+                        <span className="micro-label">Monthly Passive Income</span>
+                        <div className="compound-stat-value">
+                          <MoneyText amount={compoundSummary.monthlyPassiveIncome} currency="CAD" />
+                        </div>
+                        <span className="compound-stat-sub">
+                          At {formatPct(swrPct, false, 1)} SWR ({valuationMode === 'real' ? '2026 CAD' : 'Nominal'})
+                        </span>
+                      </div>
+                    </div>
+
+                    <div
+                      className="compound-split-bar"
+                      aria-label="Contributions vs compound growth proportion"
+                    >
+                      <div
+                        className="compound-split-contrib"
+                        style={{ width: `${compoundSummary.contribSharePct}%` }}
+                      />
+                      <div
+                        className="compound-split-growth"
+                        style={{ width: `${compoundSummary.growthSharePct}%` }}
+                      />
+                    </div>
+                    <div className="compound-split-legend">
+                      <span className="row-sm">
+                        <span
+                          className="planner-legend-swatch"
+                          style={{ backgroundColor: 'var(--chart-2)' }}
+                        />
+                        <span>
+                          Contributions ({formatPct(compoundSummary.contribSharePct, false, 1)})
+                        </span>
+                      </span>
+                      <span className="row-sm">
+                        <span
+                          className="planner-legend-swatch"
+                          style={{ backgroundColor: 'var(--chart-1)' }}
+                        />
+                        <span>
+                          Investment Growth ({formatPct(compoundSummary.growthSharePct, false, 1)})
+                        </span>
+                      </span>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+
+              {/* Milestone Timeline Strip */}
+              <section className="card">
+                <div className="card-header">
+                  <div>
+                    <h2 className="card-title">Milestone Timeline</h2>
+                    <p className="card-subtitle">
+                      Estimated month, year{inputs.currentAge ? ', and age' : ''} to clear debt and cross key net-worth thresholds
+                    </p>
+                  </div>
+                  {valuationMode === 'real' ? (
+                    <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                      Thresholds in nominal CAD
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="card-body">
+                  <div className="milestones-grid">
+                    {displayMilestones.map((m) => {
+                      const reachedNow = m.reached && m.month === 0;
+                      const reachedFuture = m.reached && m.month !== null && m.month > 0;
+                      const ageAtHit =
+                        m.reached && m.month !== null && inputs.currentAge
+                          ? Math.floor(inputs.currentAge + m.month / 12)
+                          : null;
+
+                      return (
+                        <div
+                          key={m.id}
+                          className={`milestone-card ${m.reached ? 'is-reached' : ''}`}
+                        >
+                          <div className="milestone-card-top">
+                            <span className="milestone-title">
+                              {m.id === 'fire' ? (
+                                <>
+                                  FIRE (<MoneyText amount={m.targetValueCad} currency="CAD" compact />)
+                                </>
+                              ) : (
+                                m.label
+                              )}
+                            </span>
+                            <StatusBadge
+                              tone={
+                                m.id === 'fire' && m.targetValueCad <= 0
+                                  ? 'neutral'
+                                  : reachedNow
+                                    ? 'positive'
+                                    : reachedFuture
+                                      ? 'benchmark'
+                                      : 'neutral'
+                              }
+                              label={
+                                m.id === 'fire' && m.targetValueCad <= 0
+                                  ? 'Unset'
+                                  : reachedNow
+                                    ? 'Reached'
+                                    : reachedFuture
+                                      ? `${m.year?.toFixed(1)} yrs`
+                                      : `>${inputs.horizonYears} yrs`
+                              }
+                            />
+                          </div>
+
+                          <div className="milestone-date">
+                            {m.id === 'fire' && m.targetValueCad <= 0
+                              ? 'Set Spending'
+                              : reachedNow
+                                ? m.id === 'debt-free'
+                                  ? 'Debt-Free Now'
+                                  : 'Already Reached'
+                                : reachedFuture && m.date
+                                  ? formatDate(m.date.slice(0, 7), 'short')
+                                  : 'Beyond Horizon'}
+                          </div>
+
+                          <div className="milestone-meta">
+                            {m.id === 'fire' && m.targetValueCad <= 0 ? (
+                              <span>Enter retirement spending to track</span>
+                            ) : m.reached && m.month !== null ? (
+                              <span>
+                                Month {m.month}
+                                {ageAtHit !== null ? ` · Age ${ageAtHit}` : ''}
+                              </span>
+                            ) : (
+                              <span>Extend horizon or raise contributions</span>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+
+              {/* Debt vs. Invest Comparison Card */}
+              {debtVsInvest ? (
+                <section className="card">
+                  <div className="card-header chart-card-header">
+                    <div>
+                      <h2 className="card-title">Debt Paydown vs. Invest Comparison</h2>
+                      <p className="card-subtitle">
+                        Deploying an extra{' '}
+                        <MoneyText amount={debtVsInvest.extraMonthlyCad} currency="CAD" decimals={0} />
+                        /mo toward {formatPct(debtVsInvest.debtAprPct, false, 2)} APR debt vs investing at{' '}
+                        {formatPct(debtVsInvest.expectedReturnPct, false, 1)}
+                        {inputs.extraDebtPayment === 0 ? ' (illustrative $300/mo)' : ''}
+                      </p>
+                    </div>
+
+                    <StatusBadge
+                      dot
+                      tone={
+                        debtVsInvest.recommendedStrategy === 'pay_debt'
+                          ? 'warning'
+                          : debtVsInvest.recommendedStrategy === 'invest'
+                            ? 'positive'
+                            : 'neutral'
+                      }
+                      label={
+                        debtVsInvest.recommendedStrategy === 'pay_debt'
+                          ? 'Pay Debt Wins (20y)'
+                          : debtVsInvest.recommendedStrategy === 'invest'
+                            ? 'Invest Wins (20y)'
+                            : 'Virtual Tie (20y)'
+                      }
+                    />
+                  </div>
+
+                  <div className="card-body">
+                    <div className="debt-invest-callouts">
+                      <div className="debt-invest-callout">
+                        <span className="micro-label">Interest Saved (Accelerated Paydown)</span>
+                        <div className="debt-invest-callout-val">
+                          <MoneyText
+                            amount={debtVsInvest.interestSavedCad}
+                            currency="CAD"
+                            colorize={debtVsInvest.interestSavedCad > 0}
+                          />
+                        </div>
+                        <span className="milestone-meta">
+                          Pay debt interest{' '}
+                          <MoneyText amount={debtVsInvest.payDebtTotalInterestCad} currency="CAD" /> vs
+                          minimum-only{' '}
+                          <MoneyText amount={debtVsInvest.investTotalInterestCad} currency="CAD" />
+                        </span>
+                      </div>
+
+                      <div className="debt-invest-callout">
+                        <span className="micro-label">Debt-Free Timeline</span>
+                        <div className="debt-invest-callout-val">
+                          {inputs.currentDebtCad <= 0
+                            ? 'Debt-Free Now'
+                            : debtVsInvest.payDebtFreeMonth !== null
+                              ? formatMonthOffset(
+                                  inputs.startDate ?? '2026-12-11',
+                                  debtVsInvest.payDebtFreeMonth,
+                                )
+                              : 'Beyond 20y'}
+                        </div>
+                        <span className="milestone-meta">
+                          {inputs.currentDebtCad <= 0
+                            ? 'Both paths direct extra cash directly into NBDB.'
+                            : debtVsInvest.investDebtFreeMonth !== null
+                              ? `vs ${formatMonthOffset(
+                                  inputs.startDate ?? '2026-12-11',
+                                  debtVsInvest.investDebtFreeMonth,
+                                )} paying minimums only`
+                              : 'Minimum payments extend past 20y'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="table-wrap">
+                      <table className="data-table">
+                        <thead>
+                          <tr>
+                            <th>Horizon</th>
+                            <th className="num">Pay Debt First</th>
+                            <th className="num">Invest in NBDB</th>
+                            <th>Visual Split</th>
+                            <th className="num">Net Advantage</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {debtVsInvest.horizons.map((h) => {
+                            const maxVal = Math.max(1, h.payDebtNetWorthCad, h.investNetWorthCad);
+                            const debtPct = Math.max(0, (h.payDebtNetWorthCad / maxVal) * 100);
+                            const invPct = Math.max(0, (h.investNetWorthCad / maxVal) * 100);
+                            const advAmount = Math.abs(h.differenceCad);
+
+                            return (
+                              <tr key={h.years}>
+                                <td>
+                                  <strong>{h.years}-Year Net Worth</strong>
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={h.payDebtNetWorthCad} currency="CAD" />
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={h.investNetWorthCad} currency="CAD" />
+                                </td>
+                                <td>
+                                  <div className="comparison-bars-stack">
+                                    <div className="comparison-bar-row">
+                                      <div className="comparison-bar-track">
+                                        <div
+                                          className="comparison-bar-fill--debt"
+                                          style={{ width: `${debtPct}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                    <div className="comparison-bar-row">
+                                      <div className="comparison-bar-track">
+                                        <div
+                                          className="comparison-bar-fill--invest"
+                                          style={{ width: `${invPct}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                </td>
+                                <td className="num">
+                                  {h.winner === 'tie' ? (
+                                    <StatusBadge tone="neutral" label="Tie" />
+                                  ) : (
+                                    <span
+                                      className={`row-sm ${
+                                        h.winner === 'invest' ? 'text-positive' : 'text-warning'
+                                      }`}
+                                      style={{ justifyContent: 'flex-end', fontWeight: 600 }}
+                                    >
+                                      <span>{h.winner === 'invest' ? 'Invest +' : 'Pay Debt +'}</span>
+                                      <MoneyText amount={advAmount} currency="CAD" decimals={0} />
+                                    </span>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+            </div>
+          </div>
+        </>
+      ) : null}
+
+      {/* Save As New Scenario Modal */}
+      <Modal
+        open={saveModalOpen}
+        onClose={() => {
+          if (!savingScenario) setSaveModalOpen(false);
+        }}
+        title="Save Planning Scenario"
+        subtitle="Store your current assumptions in the local SQLite ledger for side-by-side comparison."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingScenario}
+              onClick={() => setSaveModalOpen(false)}
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="save-scenario-form"
+              className="btn btn-primary"
+              disabled={savingScenario}
+            >
+              {savingScenario ? 'Saving…' : 'Save Scenario'}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="save-scenario-form"
+          className="stack-md"
+          onSubmit={(e) => void handleCreateScenarioSubmit(e)}
+        >
+          <div className="field">
+            <label htmlFor="scen-name-input" className="field-label">
+              Scenario Name
+            </label>
+            <input
+              id="scen-name-input"
+              type="text"
+              className="input"
+              value={saveName}
+              onChange={(e) => setSaveName(e.target.value)}
+              placeholder="e.g. Max TFSA + 8% Growth"
+              required
+            />
+          </div>
+
+          <div className="field">
+            <label htmlFor="scen-desc-input" className="field-label">
+              Notes (optional)
+            </label>
+            <textarea
+              id="scen-desc-input"
+              className="textarea"
+              value={saveDescription}
+              onChange={(e) => setSaveDescription(e.target.value)}
+              placeholder="Summary of contribution or payoff assumptions…"
+            />
+          </div>
+        </form>
+      </Modal>
+
+      {/* Delete Scenario Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteTarget)}
+        onClose={() => {
+          if (!deletingScenario) setDeleteTarget(null);
+        }}
+        title="Delete Scenario"
+        subtitle="This removes the saved planning scenario from your workspace."
+        size="sm"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={deletingScenario}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger"
+              disabled={deletingScenario}
+              onClick={() => {
+                void handleConfirmDeleteScenario();
+              }}
+            >
+              {deletingScenario ? 'Deleting…' : 'Delete Scenario'}
+            </button>
+          </>
+        }
+      >
+        {deleteTarget ? (
+          <p style={{ fontSize: '0.9rem', lineHeight: 1.5 }}>
+            Delete saved scenario <strong>{deleteTarget.name}</strong>? Your actual account balances
+            and transactions remain untouched.
+          </p>
+        ) : null}
+      </Modal>
+    </div>
+  );
+}
+
+export default PlannerPage;

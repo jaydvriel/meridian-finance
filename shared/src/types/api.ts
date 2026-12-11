@@ -1,0 +1,595 @@
+import type {
+  Account,
+  AccountClass,
+  AccountSubtype,
+  BackupPayload,
+  BudgetCategory,
+  CategorizationRule,
+  ConnectionItem,
+  Currency,
+  EnrichedHolding,
+  Holding,
+  HoldingAssetClass,
+  HoldingGeography,
+  ImportPreviewResult,
+  ImportRow,
+  ImportSourceType,
+  InvestmentActivity,
+  MarketQuote,
+  PayFrequency,
+  PlanningScenario,
+  RecurringCadence,
+  RecurringItem,
+  RegisteredAccountType,
+  RegisteredRoom,
+  SalaryDeduction,
+  SalaryProfile,
+  SavingsGoal,
+  ThemeMode,
+  TimeRange,
+  Transaction,
+  TransactionBucket,
+  Workspace,
+} from './finance';
+
+// ---------------------------------------------------------------------------
+// /api/system
+// ---------------------------------------------------------------------------
+
+export interface SystemStatusResponse {
+  activeWorkspace: Workspace;
+  theme: ThemeMode;
+  privacyBlur: boolean;
+  pinEnabled: boolean;
+  pinLocked: boolean;
+  fxRate: number;
+  fxSource: string;
+  fxOverride: number | null;
+}
+
+export interface SwitchWorkspaceRequest {
+  workspace: Workspace;
+}
+
+export interface PatchPreferencesRequest {
+  theme?: ThemeMode;
+  privacyBlur?: boolean;
+  fxOverride?: number | null;
+}
+
+export interface SetPinRequest {
+  pin: string;
+  currentPin?: string;
+}
+
+export interface UnlockPinRequest {
+  pin: string;
+}
+
+export interface DisablePinRequest {
+  pin: string;
+}
+
+export interface PinActionResponse {
+  ok: boolean;
+  status: SystemStatusResponse;
+}
+
+export interface DemoResetResponse {
+  ok: boolean;
+  status: SystemStatusResponse;
+  counts: {
+    accounts: number;
+    transactions: number;
+    holdings: number;
+  };
+}
+
+export interface BackupImportRequest {
+  payload: BackupPayload;
+  targetWorkspace?: Workspace;
+  mode?: 'replace' | 'merge';
+}
+
+export interface BackupImportResponse {
+  ok: boolean;
+  workspace: Workspace;
+  imported: {
+    accounts: number;
+    transactions: number;
+    holdings: number;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// /api/dashboard
+// ---------------------------------------------------------------------------
+
+export interface NetWorthHistoryPoint {
+  date: string;
+  netWorthCad: number;
+  assetsCad: number;
+  liabilitiesCad: number;
+  investmentsCad: number;
+}
+
+export interface CashFlowMonthSummary {
+  month: string;
+  incomeCad: number;
+  expensesCad: number;
+  netSavingsCad: number;
+  savingsRatePct: number;
+}
+
+export interface BudgetBucketSummary {
+  bucket: 'needs' | 'wants' | 'savings';
+  targetPct: number;
+  actualPct: number;
+  budgetedCad: number;
+  spentCad: number;
+}
+
+export interface DashboardAccountSummary extends Account {
+  holdingsValueCad: number;
+  cashBalanceCad: number;
+  totalValueCad: number;
+}
+
+export interface DashboardRegisteredRoomSummary extends RegisteredRoom {
+  totalRoom: number;
+  remainingRoom: number;
+  utilizationPct: number;
+}
+
+export interface DashboardConnectionsHealth {
+  total: number;
+  connected: number;
+  needsReauth: number;
+  error: number;
+  items: ConnectionItem[];
+}
+
+export interface DashboardResponse {
+  workspace: Workspace;
+  netWorthCad: number;
+  totalAssetsCad: number;
+  totalLiabilitiesCad: number;
+  liquidCashCad: number;
+  totalInvestmentsCad: number;
+  usdExposureCad: number;
+  netWorthDelta30dCad: number;
+  netWorthDelta30dPct: number;
+  netWorthHistory: NetWorthHistoryPoint[];
+  cashFlowThisMonth: CashFlowMonthSummary;
+  budgetSummary: {
+    totalBudgetedCad: number;
+    totalSpentCad: number;
+    buckets: BudgetBucketSummary[];
+    topOverspent: Array<{
+      category: string;
+      spentCad: number;
+      limitCad: number;
+    }>;
+  };
+  registeredRooms: DashboardRegisteredRoomSummary[];
+  accountsSummary: DashboardAccountSummary[];
+  recentTransactions: Transaction[];
+  connectionsHealth: DashboardConnectionsHealth;
+  fxRate: number;
+}
+
+// ---------------------------------------------------------------------------
+// /api/accounts
+// ---------------------------------------------------------------------------
+
+export interface AccountsListResponse {
+  accounts: DashboardAccountSummary[];
+  registeredRooms: DashboardRegisteredRoomSummary[];
+  fxRate: number;
+}
+
+export interface CreateAccountRequest {
+  institution: string;
+  name: string;
+  mask?: string | null;
+  accountClass: AccountClass;
+  subtype: AccountSubtype;
+  currency: Currency;
+  balance: number;
+  creditLimit?: number | null;
+  apr?: number | null;
+  minimumPayment?: number | null;
+  isHidden?: boolean;
+}
+
+export type UpdateAccountRequest = Partial<CreateAccountRequest>;
+
+export interface AccountResponse {
+  account: DashboardAccountSummary;
+}
+
+export interface RegisteredRoomsResponse {
+  registeredRooms: DashboardRegisteredRoomSummary[];
+}
+
+export interface UpsertRegisteredRoomRequest {
+  taxYear: number;
+  accountType: RegisteredAccountType;
+  annualLimit: number;
+  carryForwardRoom: number;
+  ytdContributions: number;
+  ytdWithdrawals?: number;
+  notes?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// /api/transactions
+// ---------------------------------------------------------------------------
+
+export interface TransactionsQuery {
+  search?: string;
+  accountId?: string;
+  category?: string;
+  bucket?: TransactionBucket;
+  includeTransfers?: boolean;
+  from?: string;
+  to?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface TransactionsListResponse {
+  transactions: Transaction[];
+  totalCount: number;
+  totalOutflowCad: number;
+  totalInflowCad: number;
+  fxRate: number;
+}
+
+export interface CreateTransactionRequest {
+  accountId: string;
+  date: string;
+  description: string;
+  merchant?: string;
+  amount: number;
+  currency?: Currency;
+  category?: string;
+  bucket?: TransactionBucket;
+  isTransfer?: boolean;
+  isRecurring?: boolean;
+  pending?: boolean;
+  notes?: string | null;
+}
+
+export type UpdateTransactionRequest = Partial<CreateTransactionRequest>;
+
+export interface TransactionResponse {
+  transaction: Transaction;
+}
+
+export interface BulkCategorizeRequest {
+  ids: string[];
+  category: string;
+  bucket: TransactionBucket;
+  isTransfer?: boolean;
+}
+
+export interface BulkCategorizeResponse {
+  updatedCount: number;
+}
+
+export interface RulesListResponse {
+  rules: CategorizationRule[];
+}
+
+export interface CreateRuleRequest {
+  pattern: string;
+  matchType?: CategorizationRule['matchType'];
+  category: string;
+  bucket: TransactionBucket;
+  merchantOverride?: string | null;
+  isTransfer?: boolean;
+  priority?: number;
+  enabled?: boolean;
+}
+
+export interface RuleResponse {
+  rule: CategorizationRule;
+}
+
+export interface ApplyRulesResponse {
+  updatedCount: number;
+}
+
+// ---------------------------------------------------------------------------
+// /api/budget
+// ---------------------------------------------------------------------------
+
+export interface BudgetCategoryStatus extends BudgetCategory {
+  spentCad: number;
+  remainingCad: number;
+  utilizationPct: number;
+}
+
+export interface BudgetOverviewResponse {
+  month: string;
+  salaryProfile: SalaryProfile | null;
+  monthlyGrossCad: number;
+  monthlyNetIncomeCad: number;
+  actualIncomeThisMonthCad: number;
+  totalSpentThisMonthCad: number;
+  totalBudgetedCad: number;
+  bucketBreakdown: BudgetBucketSummary[];
+  categories: BudgetCategoryStatus[];
+  recurringItems: RecurringItem[];
+  monthlyRecurringTotalCad: number;
+  savingsGoals: SavingsGoal[];
+}
+
+export interface UpsertSalaryProfileRequest {
+  name: string;
+  payFrequency: PayFrequency;
+  grossPerPay: number;
+  netPerPay: number;
+  deductions: SalaryDeduction[];
+  employerMatchPerPay?: number;
+  province?: string;
+}
+
+export interface CreateBudgetCategoryRequest {
+  name: string;
+  bucket: TransactionBucket;
+  monthlyLimit: number;
+  color?: string;
+  sortOrder?: number;
+}
+
+export type UpdateBudgetCategoryRequest = Partial<CreateBudgetCategoryRequest>;
+
+export interface CreateRecurringItemRequest {
+  name: string;
+  merchant: string;
+  amount: number;
+  isIncome?: boolean;
+  cadence: RecurringCadence;
+  category: string;
+  bucket: TransactionBucket;
+  nextDueDate: string;
+  accountId?: string | null;
+  active?: boolean;
+}
+
+export type UpdateRecurringItemRequest = Partial<CreateRecurringItemRequest>;
+
+export interface AutoDetectRecurringResponse {
+  detected: RecurringItem[];
+  addedCount: number;
+}
+
+export interface CreateSavingsGoalRequest {
+  name: string;
+  targetAmount: number;
+  currentAmount?: number;
+  monthlyContribution?: number;
+  targetDate?: string | null;
+  linkedAccountId?: string | null;
+  priority?: number;
+}
+
+export type UpdateSavingsGoalRequest = Partial<CreateSavingsGoalRequest>;
+
+// ---------------------------------------------------------------------------
+// /api/investments
+// ---------------------------------------------------------------------------
+
+export interface PortfolioPerformancePoint {
+  date: string;
+  portfolioValueCad: number;
+  contributionsCad: number;
+  portfolioReturnPct: number;
+  sp500ReturnPct: number | null;
+  tsxReturnPct: number | null;
+}
+
+export interface AllocationSlice {
+  key: string;
+  label: string;
+  valueCad: number;
+  pct: number;
+}
+
+export interface InvestmentsOverviewResponse {
+  range: TimeRange;
+  fxRate: number;
+  totalMarketValueCad: number;
+  totalCashCad: number;
+  totalPortfolioCad: number;
+  totalCostBasisCad: number;
+  unrealizedGainCad: number;
+  unrealizedGainPct: number;
+  dayChangeCad: number;
+  dayChangePct: number;
+  estimatedAnnualDividendCad: number;
+  portfolioYieldPct: number;
+  holdings: EnrichedHolding[];
+  investmentAccounts: DashboardAccountSummary[];
+  activities: InvestmentActivity[];
+  performanceSeries: PortfolioPerformancePoint[];
+  allocationByAccountType: AllocationSlice[];
+  allocationByAssetClass: AllocationSlice[];
+  allocationByCurrency: AllocationSlice[];
+  allocationBySector: AllocationSlice[];
+  quotes: MarketQuote[];
+}
+
+export interface CreateHoldingRequest {
+  accountId: string;
+  symbol: string;
+  name: string;
+  quantity: number;
+  avgCost: number;
+  currency: Currency;
+  assetClass: HoldingAssetClass;
+  sector: string;
+  geography: HoldingGeography;
+  targetWeight?: number;
+  annualDividendPerShare?: number;
+}
+
+export type UpdateHoldingRequest = Partial<CreateHoldingRequest>;
+
+export interface HoldingResponse {
+  holding: Holding;
+}
+
+export interface RefreshQuotesResponse {
+  updatedQuotes: MarketQuote[];
+  fxRate: number;
+  refreshedAt: string;
+}
+
+export interface RebalanceCalculateRequest {
+  contributionCad: number;
+  allowSells?: boolean;
+  accountId?: string | null;
+}
+
+export interface RebalanceTradeSuggestion {
+  symbol: string;
+  name: string;
+  currency: Currency;
+  currentValueCad: number;
+  currentWeightPct: number;
+  targetWeightPct: number;
+  driftPct: number;
+  action: 'buy' | 'sell' | 'hold';
+  amountCad: number;
+  estimatedShares: number;
+  currentPrice: number;
+}
+
+export interface RebalanceCalculateResponse {
+  totalPortfolioAfterContributionCad: number;
+  contributionCad: number;
+  fxRate: number;
+  suggestions: RebalanceTradeSuggestion[];
+}
+
+export interface UpdateTargetWeightsRequest {
+  weights: Array<{
+    symbol?: string;
+    holdingId?: string;
+    targetWeight: number;
+  }>;
+}
+
+// ---------------------------------------------------------------------------
+// /api/planner
+// ---------------------------------------------------------------------------
+
+export interface PlannerDefaultsResponse {
+  activeWorkspace: Workspace;
+  monthlyIncome: number;
+  monthlyExpenses: number;
+  monthlyContribution: number;
+  currentNetWorth: number;
+  currentInvested: number;
+  currentDebt: number;
+  weightedDebtApr: number;
+  monthlyDebtPayment: number;
+  registeredRooms: DashboardRegisteredRoomSummary[];
+  scenarios: PlanningScenario[];
+}
+
+export type CreatePlanningScenarioRequest = Omit<
+  PlanningScenario,
+  'id' | 'workspace' | 'createdAt' | 'updatedAt'
+>;
+
+export type UpdatePlanningScenarioRequest = Partial<CreatePlanningScenarioRequest>;
+
+export interface PlanningScenarioResponse {
+  scenario: PlanningScenario;
+}
+
+// ---------------------------------------------------------------------------
+// /api/connections
+// ---------------------------------------------------------------------------
+
+export interface CredentialsStatusResponse {
+  plaidConfigured: boolean;
+  plaidEnv: 'sandbox' | 'development' | 'production';
+  plaidClientIdMasked: string | null;
+  snaptradeConfigured: boolean;
+  snaptradeClientIdMasked: string | null;
+  vaultKeyPresent: boolean;
+}
+
+export interface SaveCredentialsRequest {
+  plaidClientId?: string;
+  plaidSecret?: string;
+  plaidEnv?: 'sandbox' | 'development' | 'production';
+  snaptradeClientId?: string;
+  snaptradeConsumerKey?: string;
+}
+
+export interface ConnectionsListResponse {
+  connections: ConnectionItem[];
+  credentials: CredentialsStatusResponse;
+}
+
+export interface PlaidLinkTokenRequest {
+  mode: 'connect' | 'update';
+  connectionId?: string;
+}
+
+export interface PlaidLinkTokenResponse {
+  linkToken: string;
+  expiration: string;
+  mode: 'connect' | 'update';
+}
+
+export interface PlaidExchangeRequest {
+  publicToken: string;
+  institutionId?: string;
+  institutionName?: string;
+}
+
+export interface SnapTradePortalUrlRequest {
+  broker?: string;
+  connectionPortalVersion?: string;
+}
+
+export interface SnapTradePortalUrlResponse {
+  redirectUri: string;
+}
+
+export interface ConnectionSyncResponse {
+  connection: ConnectionItem;
+  accountsSynced: number;
+  transactionsSynced: number;
+  holdingsSynced: number;
+  activitiesSynced: number;
+}
+
+export interface ImportPreviewRequest {
+  content: string;
+  fileName?: string;
+  sourceType?: ImportSourceType;
+  accountId?: string | null;
+}
+
+export type ImportPreviewResponse = ImportPreviewResult;
+
+export interface ImportConfirmRequest {
+  accountId: string;
+  sourceType: ImportSourceType;
+  rows: ImportRow[];
+  skipDuplicates?: boolean;
+}
+
+export interface ImportConfirmResponse {
+  importedTransactions: number;
+  importedActivities: number;
+  skippedDuplicates: number;
+}

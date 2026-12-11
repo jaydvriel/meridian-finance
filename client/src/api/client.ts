@@ -1,0 +1,446 @@
+import type {
+  AccountResponse,
+  AccountsListResponse,
+  ApplyRulesResponse,
+  AutoDetectRecurringResponse,
+  BackupImportRequest,
+  BackupImportResponse,
+  BudgetOverviewResponse,
+  BulkCategorizeRequest,
+  BulkCategorizeResponse,
+  ConnectionSyncResponse,
+  ConnectionsListResponse,
+  CreateAccountRequest,
+  CreateBudgetCategoryRequest,
+  CreateHoldingRequest,
+  CreatePlanningScenarioRequest,
+  CreateRecurringItemRequest,
+  CreateRuleRequest,
+  CreateSavingsGoalRequest,
+  CreateTransactionRequest,
+  CredentialsStatusResponse,
+  DashboardResponse,
+  DemoResetResponse,
+  DisablePinRequest,
+  HoldingResponse,
+  ImportConfirmRequest,
+  ImportConfirmResponse,
+  ImportPreviewRequest,
+  ImportPreviewResponse,
+  InvestmentsOverviewResponse,
+  PatchPreferencesRequest,
+  PinActionResponse,
+  PlaidExchangeRequest,
+  PlaidLinkTokenRequest,
+  PlaidLinkTokenResponse,
+  PlannerDefaultsResponse,
+  PlanningScenarioResponse,
+  RebalanceCalculateRequest,
+  RebalanceCalculateResponse,
+  RefreshQuotesResponse,
+  RegisteredRoomsResponse,
+  RuleResponse,
+  RulesListResponse,
+  SaveCredentialsRequest,
+  SetPinRequest,
+  SnapTradePortalUrlRequest,
+  SnapTradePortalUrlResponse,
+  SwitchWorkspaceRequest,
+  SystemStatusResponse,
+  TransactionResponse,
+  TransactionsListResponse,
+  TransactionsQuery,
+  UnlockPinRequest,
+  UpdateAccountRequest,
+  UpdateBudgetCategoryRequest,
+  UpdateHoldingRequest,
+  UpdatePlanningScenarioRequest,
+  UpdateRecurringItemRequest,
+  UpdateSavingsGoalRequest,
+  UpdateTargetWeightsRequest,
+  UpdateTransactionRequest,
+  UpsertRegisteredRoomRequest,
+  UpsertSalaryProfileRequest,
+} from '@shared/types/api';
+import type {
+  BackupPayload,
+  BudgetCategory,
+  RecurringItem,
+  SalaryProfile,
+  SavingsGoal,
+  TimeRange,
+  Workspace,
+} from '@shared/types/finance';
+
+export class ApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, details?: unknown) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+type PinLockedHandler = () => void;
+
+const pinLockedListeners = new Set<PinLockedHandler>();
+
+export function onPinLocked(handler: PinLockedHandler): () => void {
+  pinLockedListeners.add(handler);
+  return () => {
+    pinLockedListeners.delete(handler);
+  };
+}
+
+function notifyPinLocked(): void {
+  for (const listener of pinLockedListeners) {
+    listener();
+  }
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('meridian:pin-locked'));
+  }
+}
+
+function buildQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
+  if (!params) return '';
+  const sp = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue;
+    sp.set(key, String(value));
+  }
+  const qs = sp.toString();
+  return qs ? `?${qs}` : '';
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const headers = new Headers(init.headers);
+  if (init.body !== undefined && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+
+  const response = await fetch(path, {
+    ...init,
+    headers,
+    credentials: 'include',
+  });
+
+  const text = await response.text();
+  let parsed: unknown = undefined;
+  if (text) {
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      parsed = text;
+    }
+  }
+
+  if (!response.ok) {
+    const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    const code =
+      obj && typeof obj.code === 'string'
+        ? obj.code
+        : obj && typeof obj.error === 'string'
+          ? obj.error
+          : 'API_ERROR';
+    const message =
+      obj && typeof obj.message === 'string'
+        ? obj.message
+        : obj && typeof obj.error === 'string'
+          ? obj.error
+          : response.statusText || `HTTP ${response.status}`;
+
+    if (response.status === 401 && code === 'PIN_LOCKED') {
+      notifyPinLocked();
+    }
+
+    throw new ApiError(response.status, code, message, parsed);
+  }
+
+  return (parsed === undefined ? {} : parsed) as T;
+}
+
+export const api = {
+  system: {
+    status: () => request<SystemStatusResponse>('/api/system/status'),
+    switchWorkspace: (req: SwitchWorkspaceRequest) =>
+      request<SystemStatusResponse>('/api/system/workspace', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    patchPreferences: (req: PatchPreferencesRequest) =>
+      request<SystemStatusResponse>('/api/system/preferences', {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    setPin: (req: SetPinRequest) =>
+      request<PinActionResponse>('/api/system/pin/set', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    unlockPin: (req: UnlockPinRequest) =>
+      request<PinActionResponse>('/api/system/pin/unlock', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    disablePin: (req: DisablePinRequest) =>
+      request<PinActionResponse>('/api/system/pin/disable', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    resetDemo: () =>
+      request<DemoResetResponse>('/api/system/demo/reset', {
+        method: 'POST',
+      }),
+    exportBackup: (workspace?: Workspace) =>
+      request<BackupPayload>(`/api/system/backup/export${buildQuery({ workspace })}`),
+    importBackup: (req: BackupImportRequest) =>
+      request<BackupImportResponse>('/api/system/backup/import', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    sqliteBackupUrl: () => '/api/system/backup/sqlite',
+  },
+
+  dashboard: {
+    get: (workspace?: Workspace) =>
+      request<DashboardResponse>(`/api/dashboard${buildQuery({ workspace })}`),
+  },
+
+  accounts: {
+    list: (workspace?: Workspace) =>
+      request<AccountsListResponse>(`/api/accounts${buildQuery({ workspace })}`),
+    create: (req: CreateAccountRequest) =>
+      request<AccountResponse>('/api/accounts', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    update: (id: string, req: UpdateAccountRequest) =>
+      request<AccountResponse>(`/api/accounts/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    remove: (id: string) =>
+      request<{ ok?: boolean }>(`/api/accounts/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    listRegisteredRooms: (taxYear?: number) =>
+      request<RegisteredRoomsResponse>(
+        `/api/accounts/registered-rooms${buildQuery({ taxYear })}`,
+      ),
+    upsertRegisteredRoom: (req: UpsertRegisteredRoomRequest) =>
+      request<RegisteredRoomsResponse>('/api/accounts/registered-rooms', {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      }),
+  },
+
+  transactions: {
+    list: (query?: TransactionsQuery) =>
+      request<TransactionsListResponse>(
+        `/api/transactions${buildQuery(query as Record<string, string | number | boolean | undefined>)}`,
+      ),
+    create: (req: CreateTransactionRequest) =>
+      request<TransactionResponse>('/api/transactions', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    update: (id: string, req: UpdateTransactionRequest) =>
+      request<TransactionResponse>(`/api/transactions/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    remove: (id: string) =>
+      request<{ ok?: boolean }>(`/api/transactions/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    bulkCategorize: (req: BulkCategorizeRequest) =>
+      request<BulkCategorizeResponse>('/api/transactions/bulk-categorize', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    listRules: () => request<RulesListResponse>('/api/transactions/rules'),
+    createRule: (req: CreateRuleRequest) =>
+      request<RuleResponse>('/api/transactions/rules', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    deleteRule: (id: string) =>
+      request<{ ok?: boolean }>(`/api/transactions/rules/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    applyRules: () =>
+      request<ApplyRulesResponse>('/api/transactions/rules/apply', {
+        method: 'POST',
+      }),
+  },
+
+  budget: {
+    overview: (month?: string) =>
+      request<BudgetOverviewResponse>(`/api/budget${buildQuery({ month })}`),
+    upsertSalary: (req: UpsertSalaryProfileRequest) =>
+      request<{ salaryProfile: SalaryProfile }>('/api/budget/salary', {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      }),
+    createCategory: (req: CreateBudgetCategoryRequest) =>
+      request<{ category: BudgetCategory }>('/api/budget/categories', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateCategory: (id: string, req: UpdateBudgetCategoryRequest) =>
+      request<{ category: BudgetCategory }>(
+        `/api/budget/categories/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(req),
+        },
+      ),
+    deleteCategory: (id: string) =>
+      request<{ ok?: boolean }>(`/api/budget/categories/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    createRecurring: (req: CreateRecurringItemRequest) =>
+      request<{ item: RecurringItem }>('/api/budget/recurring', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateRecurring: (id: string, req: UpdateRecurringItemRequest) =>
+      request<{ item: RecurringItem }>(
+        `/api/budget/recurring/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(req),
+        },
+      ),
+    deleteRecurring: (id: string) =>
+      request<{ ok?: boolean }>(`/api/budget/recurring/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    autoDetectRecurring: () =>
+      request<AutoDetectRecurringResponse>('/api/budget/recurring/auto-detect', {
+        method: 'POST',
+      }),
+    createGoal: (req: CreateSavingsGoalRequest) =>
+      request<{ goal: SavingsGoal }>('/api/budget/goals', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateGoal: (id: string, req: UpdateSavingsGoalRequest) =>
+      request<{ goal: SavingsGoal }>(`/api/budget/goals/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    deleteGoal: (id: string) =>
+      request<{ ok?: boolean }>(`/api/budget/goals/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+  },
+
+  investments: {
+    overview: (range: TimeRange = '1Y') =>
+      request<InvestmentsOverviewResponse>(`/api/investments${buildQuery({ range })}`),
+    createHolding: (req: CreateHoldingRequest) =>
+      request<HoldingResponse>('/api/investments/holdings', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateHolding: (id: string, req: UpdateHoldingRequest) =>
+      request<HoldingResponse>(`/api/investments/holdings/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    deleteHolding: (id: string) =>
+      request<{ ok?: boolean }>(`/api/investments/holdings/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    refreshQuotes: () =>
+      request<RefreshQuotesResponse>('/api/investments/refresh-quotes', {
+        method: 'POST',
+      }),
+    calculateRebalance: (req: RebalanceCalculateRequest) =>
+      request<RebalanceCalculateResponse>('/api/investments/rebalance/calculate', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateTargetWeights: (req: UpdateTargetWeightsRequest) =>
+      request<{ ok?: boolean; updated?: number }>('/api/investments/target-weights', {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      }),
+  },
+
+  planner: {
+    defaults: () => request<PlannerDefaultsResponse>('/api/planner'),
+    createScenario: (req: CreatePlanningScenarioRequest) =>
+      request<PlanningScenarioResponse>('/api/planner/scenarios', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateScenario: (id: string, req: UpdatePlanningScenarioRequest) =>
+      request<PlanningScenarioResponse>(
+        `/api/planner/scenarios/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(req),
+        },
+      ),
+    deleteScenario: (id: string) =>
+      request<{ ok?: boolean }>(`/api/planner/scenarios/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+  },
+
+  connections: {
+    list: () => request<ConnectionsListResponse>('/api/connections'),
+    saveCredentials: (req: SaveCredentialsRequest) =>
+      request<CredentialsStatusResponse>('/api/connections/credentials', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    createPlaidLinkToken: (req: PlaidLinkTokenRequest) =>
+      request<PlaidLinkTokenResponse>('/api/connections/plaid/link-token', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    exchangePlaidToken: (req: PlaidExchangeRequest) =>
+      request<ConnectionSyncResponse>('/api/connections/plaid/exchange', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    syncPlaid: (id: string) =>
+      request<ConnectionSyncResponse>(
+        `/api/connections/plaid/${encodeURIComponent(id)}/sync`,
+        {
+          method: 'POST',
+        },
+      ),
+    createSnapTradePortalUrl: (req: SnapTradePortalUrlRequest = {}) =>
+      request<SnapTradePortalUrlResponse>('/api/connections/snaptrade/portal-url', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    syncSnapTrade: () =>
+      request<ConnectionSyncResponse>('/api/connections/snaptrade/sync', {
+        method: 'POST',
+      }),
+    remove: (id: string) =>
+      request<{ ok?: boolean }>(`/api/connections/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    previewImport: (req: ImportPreviewRequest) =>
+      request<ImportPreviewResponse>('/api/connections/import/preview', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    confirmImport: (req: ImportConfirmRequest) =>
+      request<ImportConfirmResponse>('/api/connections/import/confirm', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+  },
+};
