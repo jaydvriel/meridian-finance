@@ -1,5 +1,6 @@
-app = "meridian-finance"
+app = "meridian-jaydvriel"
 primary_region = "yyz"
+swap_size_mb = 512
 
 [build]
   dockerfile = "Dockerfile"
@@ -16,6 +17,7 @@ primary_region = "yyz"
 [mounts]
   source = "meridian_data"
   destination = "/data"
+  initial_size = "1gb"
 
 [http_service]
   internal_port = 3001
@@ -31,3 +33,8 @@ primary_region = "yyz"
     grace_period = "10s"
     method = "GET"
     path = "/api/health"
+
+[[vm]]
+  memory = "256mb"
+  cpu_kind = "shared"
+  cpus = 1
