@@ -28,6 +28,7 @@ import {
   Upload,
 } from 'lucide-react';
 import type {
+  AutoSyncStatusResponse,
   CreateAccountRequest,
   CredentialsStatusResponse,
   DashboardAccountSummary,
@@ -314,6 +315,9 @@ export function AccountsPage() {
   const [syncingConnId, setSyncingConnId] = useState<string | null>(null);
   const [disconnectTarget, setDisconnectTarget] = useState<ConnectionItem | null>(null);
   const [disconnecting, setDisconnecting] = useState(false);
+  const [autoSyncStatus, setAutoSyncStatus] = useState<AutoSyncStatusResponse | null>(null);
+  const [updatingAutoSync, setUpdatingAutoSync] = useState(false);
+  const [runningAutoSync, setRunningAutoSync] = useState(false);
 
   // Statement Importer Tab State
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -335,9 +339,10 @@ export function AccountsPage() {
 
   const fetchAllData = useCallback(async () => {
     try {
-      const [acctRes, connRes] = await Promise.all([
+      const [acctRes, connRes, syncStatusRes] = await Promise.all([
         api.accounts.list(),
         api.connections.list(),
+        api.connections.autoSyncStatus().catch(() => null),
       ]);
       setAccounts(acctRes.accounts);
       setRegisteredRooms(acctRes.registeredRooms);
@@ -345,6 +350,9 @@ export function AccountsPage() {
       setConnections(connRes.connections);
       setCredentials(connRes.credentials);
       setPlaidEnvInput(connRes.credentials.plaidEnv);
+      if (syncStatusRes) {
+        setAutoSyncStatus(syncStatusRes);
+      }
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PIN_LOCKED') return;
       notify(err instanceof Error ? err.message : 'Unable to load accounts', 'error');
@@ -897,6 +905,61 @@ export function AccountsPage() {
       notify(err instanceof Error ? err.message : 'SnapTrade sync failed', 'error');
     } finally {
       setSyncingConnId(null);
+    }
+  };
+
+  const handleToggleAutoSync = async () => {
+    if (!autoSyncStatus) return;
+    setUpdatingAutoSync(true);
+    try {
+      const next = await api.connections.updateAutoSync({ enabled: !autoSyncStatus.enabled });
+      setAutoSyncStatus(next);
+      notify(
+        next.enabled
+          ? `Automatic background sync enabled (every ${next.intervalHours}h)`
+          : 'Automatic background sync paused',
+        'success',
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update auto-sync setting', 'error');
+    } finally {
+      setUpdatingAutoSync(false);
+    }
+  };
+
+  const handleChangeAutoSyncInterval = async (intervalHours: number) => {
+    setUpdatingAutoSync(true);
+    try {
+      const next = await api.connections.updateAutoSync({ intervalHours });
+      setAutoSyncStatus(next);
+      notify(`Automatic sync schedule set to every ${next.intervalHours}h`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update auto-sync interval', 'error');
+    } finally {
+      setUpdatingAutoSync(false);
+    }
+  };
+
+  const handleRunAutoSyncNow = async () => {
+    setRunningAutoSync(true);
+    try {
+      const res = await api.connections.runAutoSyncNow();
+      setAutoSyncStatus(res.status);
+      if (res.skipped && res.reason === 'NO_ELIGIBLE_CONNECTIONS') {
+        notify('Connect National Bank or NBDB first to run Sync All.', 'info');
+      } else if (res.skipped && res.reason === 'DEMO_WORKSPACE') {
+        notify('Switch to My Real Data to sync live bank & brokerage connections.', 'info');
+      } else {
+        const parts = [`Synced ${res.syncedConnections} connection(s)`];
+        if (res.needsReauth > 0) parts.push(`${res.needsReauth} need 2FA refresh`);
+        if (res.failedConnections > 0) parts.push(`${res.failedConnections} failed`);
+        notify(parts.join(' · '), res.failedConnections > 0 ? 'warning' : 'success');
+        await refreshAll();
+      }
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Sync All failed', 'error');
+    } finally {
+      setRunningAutoSync(false);
     }
   };
 
@@ -1470,6 +1533,95 @@ export function AccountsPage() {
             </div>
 
             <div className="card-body-flush">
+              {autoSyncStatus ? (
+                <div
+                  className="row-between row-wrap"
+                  style={{
+                    padding: '10px 16px',
+                    borderBottom: '1px solid var(--border-subtle)',
+                    background: 'var(--surface-subtle)',
+                    gap: '10px',
+                  }}
+                >
+                  <div className="stack-xs" style={{ minWidth: 200 }}>
+                    <div className="row-sm row-wrap">
+                      <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>
+                        Automatic Background Sync
+                      </span>
+                      <StatusBadge
+                        tone={
+                          workspace === 'demo'
+                            ? 'neutral'
+                            : autoSyncStatus.enabled
+                              ? 'positive'
+                              : 'neutral'
+                        }
+                        dot
+                        label={
+                          workspace === 'demo'
+                            ? 'Disabled in Demo'
+                            : autoSyncStatus.enabled
+                              ? `Active · Every ${autoSyncStatus.intervalHours}h`
+                              : 'Paused'
+                        }
+                      />
+                    </div>
+                    <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                      Last auto-sync:{' '}
+                      {autoSyncStatus.lastRunAt
+                        ? new Date(autoSyncStatus.lastRunAt).toLocaleString('en-CA')
+                        : 'Not run yet'}
+                      {autoSyncStatus.enabled && autoSyncStatus.nextRunAt && workspace !== 'demo'
+                        ? ` · Next: ${new Date(autoSyncStatus.nextRunAt).toLocaleString('en-CA')}`
+                        : ''}
+                    </span>
+                  </div>
+
+                  <div className="row-sm row-wrap">
+                    <select
+                      aria-label="Automatic sync frequency"
+                      className="select select-sm"
+                      style={{ width: 112 }}
+                      value={String(autoSyncStatus.intervalHours)}
+                      disabled={updatingAutoSync || workspace === 'demo'}
+                      onChange={(e) => void handleChangeAutoSyncInterval(Number(e.target.value))}
+                    >
+                      <option value="6">Every 6h</option>
+                      <option value="12">Every 12h</option>
+                      <option value="24">Every 24h</option>
+                      {![6, 12, 24].includes(autoSyncStatus.intervalHours) ? (
+                        <option value={String(autoSyncStatus.intervalHours)}>
+                          Every {autoSyncStatus.intervalHours}h
+                        </option>
+                      ) : null}
+                    </select>
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={updatingAutoSync || workspace === 'demo'}
+                      onClick={() => void handleToggleAutoSync()}
+                    >
+                      <span>{autoSyncStatus.enabled ? 'Pause Auto-Sync' : 'Enable Auto-Sync'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={
+                        runningAutoSync ||
+                        workspace === 'demo' ||
+                        (autoSyncStatus.eligibleConnections === 0 && connections.length === 0)
+                      }
+                      onClick={() => void handleRunAutoSyncNow()}
+                    >
+                      <RefreshCw size={14} />
+                      <span>{runningAutoSync ? 'Syncing All…' : 'Sync All Now'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
               {connections.length === 0 ? (
                 <EmptyState
                   compact

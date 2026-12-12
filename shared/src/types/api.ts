@@ -6,6 +6,7 @@ import type {
   BudgetCategory,
   CategorizationRule,
   ConnectionItem,
+  ConnectionProvider,
   Currency,
   EnrichedHolding,
   Holding,
@@ -660,3 +661,52 @@ export interface ImportConfirmResponse {
   importedActivities: number;
   skippedDuplicates: number;
 }
+
+export interface AutoSyncRunDetail {
+  connectionId: string;
+  provider: ConnectionProvider;
+  institutionName: string;
+  workspace: Workspace;
+  status: 'synced' | 'needs_reauth' | 'error';
+  accountsSynced: number;
+  transactionsSynced: number;
+  holdingsSynced: number;
+  error?: string;
+}
+
+export interface AutoSyncSummary {
+  ranAt: string;
+  syncedConnections: number;
+  failedConnections: number;
+  needsReauth: number;
+  quotesRefreshed: boolean;
+  details: AutoSyncRunDetail[];
+}
+
+export interface AutoSyncStatusResponse {
+  enabled: boolean;
+  intervalHours: number;
+  running: boolean;
+  lastRunAt: string | null;
+  nextRunAt: string | null;
+  eligibleConnections: number;
+  lastSummary: AutoSyncSummary | null;
+}
+
+export interface UpdateAutoSyncConfigRequest {
+  enabled?: boolean;
+  intervalHours?: number;
+}
+
+export interface AutoSyncRunResponse {
+  ok: boolean;
+  skipped?: boolean;
+  reason?: string;
+  syncedConnections: number;
+  failedConnections: number;
+  needsReauth: number;
+  quotesRefreshed: boolean;
+  details: AutoSyncRunDetail[];
+  status: AutoSyncStatusResponse;
+}
+

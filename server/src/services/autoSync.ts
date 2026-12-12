@@ -1,0 +1,477 @@
+import type { DatabaseSync } from 'node:sqlite';
+import { isInMemoryDatabase, normalizeRow, normalizeRows } from '../db/connection.js';
+import { syncPlaidConnection } from './plaidService.js';
+import { syncSnapTradeAccount } from './snaptradeService.js';
+import { refreshMarketQuotesAndBenchmarks } from './marketDataService.js';
+import type {
+  AutoSyncRunDetail,
+  AutoSyncRunResponse,
+  AutoSyncStatusResponse,
+  AutoSyncSummary,
+  UpdateAutoSyncConfigRequest,
+} from '@shared/types/api';
+import type { ConnectionProvider, ConnectionStatus, Workspace } from '@shared/types/finance';
+
+const DEFAULT_INTERVAL_HOURS = 24;
+const MIN_INTERVAL_HOURS = 1;
+const MAX_INTERVAL_HOURS = 168;
+const INITIAL_BOOT_DELAY_MS = 45_000;
+const POLL_INTERVAL_MS = 15 * 60 * 1000;
+
+const KEY_ENABLED = 'auto_sync_enabled';
+const KEY_INTERVAL_HOURS = 'auto_sync_interval_hours';
+const KEY_LAST_RUN_AT = 'auto_sync_last_run_at';
+const KEY_LAST_SUMMARY = 'auto_sync_last_summary';
+
+interface EligibleConnectionRow {
+  id: string;
+  workspace: Workspace;
+  provider: ConnectionProvider;
+  institution_name: string;
+  status: ConnectionStatus;
+  created_at: string;
+}
+
+export interface AutoSyncSchedulerHandle {
+  stop: () => void;
+}
+
+export interface RunAutoSyncOptions {
+  workspace?: Workspace;
+  skipQuotes?: boolean;
+}
+
+export interface StartAutoSyncOptions {
+  initialDelayMs?: number;
+  pollIntervalMs?: number;
+  skipQuotes?: boolean;
+}
+
+let isAutoSyncRunning = false;
+
+function readSetting(db: DatabaseSync, key: string): string | null {
+  const row = normalizeRow<{ value: string }>(
+    db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
+      | Record<string, unknown>
+      | undefined,
+  );
+  return row ? row.value : null;
+}
+
+function upsertSetting(db: DatabaseSync, key: string, value: string): void {
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO app_settings (key, value, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(key) DO UPDATE SET
+      value = excluded.value,
+      updated_at = excluded.updated_at
+  `).run(key, value, now);
+}
+
+function clampIntervalHours(raw: unknown): number {
+  const parsed = typeof raw === 'number' ? raw : typeof raw === 'string' ? Number(raw.trim()) : NaN;
+  if (!Number.isFinite(parsed)) {
+    return DEFAULT_INTERVAL_HOURS;
+  }
+  return Math.min(MAX_INTERVAL_HOURS, Math.max(MIN_INTERVAL_HOURS, Math.trunc(parsed)));
+}
+
+function resolveAutoSyncEnabled(db: DatabaseSync): boolean {
+  const stored = readSetting(db, KEY_ENABLED);
+  if (stored !== null) {
+    return stored !== '0' && stored.toLowerCase() !== 'false';
+  }
+  const envVal = process.env.MERIDIAN_AUTO_SYNC?.trim().toLowerCase();
+  if (envVal === '0' || envVal === 'false') {
+    return false;
+  }
+  return true;
+}
+
+function resolveAutoSyncIntervalHours(db: DatabaseSync): number {
+  const stored = readSetting(db, KEY_INTERVAL_HOURS);
+  if (stored !== null) {
+    return clampIntervalHours(stored);
+  }
+  const envVal = process.env.MERIDIAN_AUTO_SYNC_INTERVAL_HOURS;
+  if (envVal !== undefined && envVal.trim() !== '') {
+    return clampIntervalHours(envVal);
+  }
+  return DEFAULT_INTERVAL_HOURS;
+}
+
+function parseLastSummary(raw: string | null): AutoSyncSummary | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as AutoSyncSummary;
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.details)) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function filterSummaryForWorkspace(
+  summary: AutoSyncSummary | null,
+  workspaceFilter?: Workspace,
+): AutoSyncSummary | null {
+  if (!summary) return null;
+  if (!workspaceFilter) return summary;
+
+  const details = summary.details.filter((d) => d.workspace === workspaceFilter);
+  if (details.length === 0 && summary.details.length > 0) {
+    return null;
+  }
+
+  let syncedConnections = 0;
+  let failedConnections = 0;
+  let needsReauth = 0;
+  for (const d of details) {
+    if (d.status === 'synced') syncedConnections += 1;
+    else if (d.status === 'needs_reauth') needsReauth += 1;
+    else failedConnections += 1;
+  }
+
+  return {
+    ranAt: summary.ranAt,
+    syncedConnections,
+    failedConnections,
+    needsReauth,
+    quotesRefreshed: summary.quotesRefreshed,
+    details,
+  };
+}
+
+function countEligibleConnections(db: DatabaseSync, workspaceFilter?: Workspace): number {
+  if (workspaceFilter === 'demo') {
+    return 0;
+  }
+  if (workspaceFilter) {
+    const row = normalizeRow<{ cnt: number }>(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS cnt FROM connections WHERE workspace = ? AND workspace != 'demo' AND status IN ('connected', 'error')`,
+        )
+        .get(workspaceFilter) as Record<string, unknown> | undefined,
+    );
+    return Number(row?.cnt ?? 0);
+  }
+  const row = normalizeRow<{ cnt: number }>(
+    db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM connections WHERE workspace != 'demo' AND status IN ('connected', 'error')`,
+      )
+      .get() as Record<string, unknown> | undefined,
+  );
+  return Number(row?.cnt ?? 0);
+}
+
+export function getAutoSyncStatus(
+  db: DatabaseSync,
+  workspaceFilter?: Workspace,
+): AutoSyncStatusResponse {
+  const enabled = resolveAutoSyncEnabled(db);
+  const intervalHours = resolveAutoSyncIntervalHours(db);
+  const lastRunAtRaw = readSetting(db, KEY_LAST_RUN_AT);
+  const lastRunAt = lastRunAtRaw && Number.isFinite(Date.parse(lastRunAtRaw)) ? lastRunAtRaw : null;
+  const eligibleConnections = countEligibleConnections(db, workspaceFilter);
+  const lastSummary = filterSummaryForWorkspace(
+    parseLastSummary(readSetting(db, KEY_LAST_SUMMARY)),
+    workspaceFilter,
+  );
+
+  let nextRunAt: string | null = null;
+  if (enabled && eligibleConnections > 0 && lastRunAt) {
+    const nextMs = Date.parse(lastRunAt) + intervalHours * 3_600_000;
+    if (Number.isFinite(nextMs)) {
+      nextRunAt = new Date(nextMs).toISOString();
+    }
+  }
+
+  return {
+    enabled,
+    intervalHours,
+    running: isAutoSyncRunning,
+    lastRunAt,
+    nextRunAt,
+    eligibleConnections,
+    lastSummary,
+  };
+}
+
+export function updateAutoSyncConfig(
+  db: DatabaseSync,
+  patch: UpdateAutoSyncConfigRequest,
+  workspaceFilter?: Workspace,
+): AutoSyncStatusResponse {
+  if (patch.enabled !== undefined) {
+    upsertSetting(db, KEY_ENABLED, patch.enabled ? '1' : '0');
+  }
+  if (patch.intervalHours !== undefined) {
+    upsertSetting(db, KEY_INTERVAL_HOURS, String(clampIntervalHours(patch.intervalHours)));
+  }
+  return getAutoSyncStatus(db, workspaceFilter);
+}
+
+export async function runAutoSyncNow(
+  db: DatabaseSync,
+  options: RunAutoSyncOptions = {},
+): Promise<AutoSyncRunResponse> {
+  const workspaceFilter = options.workspace;
+
+  if (workspaceFilter === 'demo') {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'DEMO_WORKSPACE',
+      syncedConnections: 0,
+      failedConnections: 0,
+      needsReauth: 0,
+      quotesRefreshed: false,
+      details: [],
+      status: getAutoSyncStatus(db, 'demo'),
+    };
+  }
+
+  if (isAutoSyncRunning) {
+    return {
+      ok: false,
+      skipped: true,
+      reason: 'ALREADY_RUNNING',
+      syncedConnections: 0,
+      failedConnections: 0,
+      needsReauth: 0,
+      quotesRefreshed: false,
+      details: [],
+      status: getAutoSyncStatus(db, workspaceFilter),
+    };
+  }
+
+  const connections = normalizeRows<EligibleConnectionRow>(
+    (workspaceFilter
+      ? db
+          .prepare(
+            `SELECT id, workspace, provider, institution_name, status, created_at
+             FROM connections
+             WHERE workspace = ? AND workspace != 'demo' AND status IN ('connected', 'error')
+             ORDER BY created_at ASC`,
+          )
+          .all(workspaceFilter)
+      : db
+          .prepare(
+            `SELECT id, workspace, provider, institution_name, status, created_at
+             FROM connections
+             WHERE workspace != 'demo' AND status IN ('connected', 'error')
+             ORDER BY created_at ASC`,
+          )
+          .all()) as Record<string, unknown>[],
+  );
+
+  if (connections.length === 0) {
+    return {
+      ok: true,
+      skipped: true,
+      reason: 'NO_ELIGIBLE_CONNECTIONS',
+      syncedConnections: 0,
+      failedConnections: 0,
+      needsReauth: 0,
+      quotesRefreshed: false,
+      details: [],
+      status: getAutoSyncStatus(db, workspaceFilter),
+    };
+  }
+
+  isAutoSyncRunning = true;
+  const details: AutoSyncRunDetail[] = [];
+  let syncedConnections = 0;
+  let failedConnections = 0;
+  let needsReauth = 0;
+  let quotesRefreshed = false;
+
+  try {
+    const syncedSnapWorkspaces = new Set<string>();
+    const quoteWorkspaces = new Set<Workspace>();
+
+    for (const conn of connections) {
+      if (conn.provider === 'plaid') {
+        try {
+          const res = await syncPlaidConnection(db, conn.id);
+          if (res.connection.status === 'needs_reauth') {
+            needsReauth += 1;
+            details.push({
+              connectionId: conn.id,
+              provider: 'plaid',
+              institutionName: res.connection.institutionName || conn.institution_name,
+              workspace: conn.workspace,
+              status: 'needs_reauth',
+              accountsSynced: res.accountsSynced,
+              transactionsSynced: res.transactionsSynced,
+              holdingsSynced: res.holdingsSynced,
+              error: res.connection.lastError ?? '2FA / Login refresh required',
+            });
+          } else {
+            syncedConnections += 1;
+            quoteWorkspaces.add(conn.workspace);
+            details.push({
+              connectionId: conn.id,
+              provider: 'plaid',
+              institutionName: res.connection.institutionName || conn.institution_name,
+              workspace: conn.workspace,
+              status: 'synced',
+              accountsSynced: res.accountsSynced,
+              transactionsSynced: res.transactionsSynced,
+              holdingsSynced: res.holdingsSynced,
+            });
+          }
+        } catch (err) {
+          failedConnections += 1;
+          details.push({
+            connectionId: conn.id,
+            provider: 'plaid',
+            institutionName: conn.institution_name,
+            workspace: conn.workspace,
+            status: 'error',
+            accountsSynced: 0,
+            transactionsSynced: 0,
+            holdingsSynced: 0,
+            error: err instanceof Error ? err.message : 'Plaid sync failed',
+          });
+        }
+        continue;
+      }
+
+      if (conn.provider === 'snaptrade') {
+        if (syncedSnapWorkspaces.has(conn.workspace)) {
+          continue;
+        }
+        syncedSnapWorkspaces.add(conn.workspace);
+        try {
+          const res = await syncSnapTradeAccount(db, conn.workspace);
+          syncedConnections += 1;
+          quoteWorkspaces.add(conn.workspace);
+          details.push({
+            connectionId: conn.id,
+            provider: 'snaptrade',
+            institutionName: res.connection.institutionName || conn.institution_name,
+            workspace: conn.workspace,
+            status: 'synced',
+            accountsSynced: res.accountsSynced,
+            transactionsSynced: res.transactionsSynced,
+            holdingsSynced: res.holdingsSynced,
+          });
+        } catch (err) {
+          failedConnections += 1;
+          details.push({
+            connectionId: conn.id,
+            provider: 'snaptrade',
+            institutionName: conn.institution_name,
+            workspace: conn.workspace,
+            status: 'error',
+            accountsSynced: 0,
+            transactionsSynced: 0,
+            holdingsSynced: 0,
+            error: err instanceof Error ? err.message : 'SnapTrade sync failed',
+          });
+        }
+      }
+    }
+
+    if (!options.skipQuotes && quoteWorkspaces.size > 0) {
+      for (const ws of quoteWorkspaces) {
+        try {
+          await refreshMarketQuotesAndBenchmarks(db, ws);
+          quotesRefreshed = true;
+        } catch {
+          // Non-fatal: quote refresh can recover on next cycle or offline fallback
+        }
+      }
+    }
+
+    const ranAt = new Date().toISOString();
+    const summary: AutoSyncSummary = {
+      ranAt,
+      syncedConnections,
+      failedConnections,
+      needsReauth,
+      quotesRefreshed,
+      details,
+    };
+    upsertSetting(db, KEY_LAST_RUN_AT, ranAt);
+    upsertSetting(db, KEY_LAST_SUMMARY, JSON.stringify(summary));
+  } finally {
+    isAutoSyncRunning = false;
+  }
+
+  return {
+    ok: failedConnections === 0 || syncedConnections > 0,
+    syncedConnections,
+    failedConnections,
+    needsReauth,
+    quotesRefreshed,
+    details,
+    status: getAutoSyncStatus(db, workspaceFilter),
+  };
+}
+
+export function startAutoSyncScheduler(
+  db: DatabaseSync,
+  options: StartAutoSyncOptions = {},
+): AutoSyncSchedulerHandle {
+  if (isInMemoryDatabase(db) && options.initialDelayMs === undefined) {
+    return { stop: () => {} };
+  }
+
+  let stopped = false;
+
+  const checkAndRunIfDue = async (): Promise<void> => {
+    if (stopped || isAutoSyncRunning) {
+      return;
+    }
+    try {
+      const status = getAutoSyncStatus(db);
+      if (!status.enabled || status.eligibleConnections <= 0) {
+        return;
+      }
+
+      const lastMs = status.lastRunAt ? Date.parse(status.lastRunAt) : Number.NaN;
+      const intervalMs = status.intervalHours * 3_600_000;
+      const isDue = !Number.isFinite(lastMs) || Date.now() - lastMs >= intervalMs;
+      if (!isDue) {
+        return;
+      }
+
+      const result = await runAutoSyncNow(db, { skipQuotes: options.skipQuotes });
+      if (!result.skipped) {
+        console.log(
+          `[meridian-autosync] Synced ${result.syncedConnections} connection(s), ${result.needsReauth} needs_reauth, ${result.failedConnections} failed (quotesRefreshed=${result.quotesRefreshed})`,
+        );
+      }
+    } catch (error) {
+      console.warn('[meridian-autosync] Automatic sync failed:', error);
+    }
+  };
+
+  const initialDelay = options.initialDelayMs ?? INITIAL_BOOT_DELAY_MS;
+  const pollInterval = options.pollIntervalMs ?? POLL_INTERVAL_MS;
+
+  const initialTimer = setTimeout(() => {
+    void checkAndRunIfDue();
+  }, initialDelay);
+  initialTimer.unref();
+
+  const intervalTimer = setInterval(() => {
+    void checkAndRunIfDue();
+  }, pollInterval);
+  intervalTimer.unref();
+
+  return {
+    stop: () => {
+      stopped = true;
+      clearTimeout(initialTimer);
+      clearInterval(intervalTimer);
+    },
+  };
+}

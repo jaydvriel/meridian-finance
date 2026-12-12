@@ -14,6 +14,11 @@ import {
   createSnapTradePortalUrl,
   syncSnapTradeAccount,
 } from '../services/snaptradeService.js';
+import {
+  getAutoSyncStatus,
+  runAutoSyncNow,
+  updateAutoSyncConfig,
+} from '../services/autoSync.js';
 import { confirmImport, previewImport } from '../services/importers/index.js';
 import { resolveWorkspace } from './system.js';
 import type {
@@ -63,6 +68,11 @@ const PlaidExchangeSchema = z.object({
 const SnapTradePortalUrlSchema = z.object({
   broker: z.string().optional(),
   connectionPortalVersion: z.string().optional(),
+});
+
+const UpdateAutoSyncSchema = z.object({
+  enabled: z.boolean().optional(),
+  intervalHours: z.number().int().min(1).max(168).optional(),
 });
 
 const ImportPreviewSchema = z.object({
@@ -291,6 +301,39 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
       };
       const response = confirmImport(db, workspace, confirmReq);
       res.json(response);
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // GET /api/connections/auto-sync
+  router.get('/auto-sync', (req, res) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      res.json(getAutoSyncStatus(db, workspace));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // PATCH /api/connections/auto-sync
+  router.patch('/auto-sync', (req, res) => {
+    try {
+      const parsed = parseBody(UpdateAutoSyncSchema, req, res);
+      if (!parsed) return;
+      const workspace = resolveWorkspace(db, req);
+      res.json(updateAutoSyncConfig(db, parsed, workspace));
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // POST /api/connections/auto-sync/run
+  router.post('/auto-sync/run', async (req, res) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const result = await runAutoSyncNow(db, { workspace });
+      res.json(result);
     } catch (err) {
       handleError(res, err);
     }

@@ -3,6 +3,7 @@ import { openDatabase } from './db/connection.js';
 import { createApp } from './app.js';
 import { getAuthMode } from './middleware/pinAuth.js';
 import { getDriveBackupStatus, startAutoBackupScheduler } from './services/autoBackup.js';
+import { getAutoSyncStatus, startAutoSyncScheduler } from './services/autoSync.js';
 
 function isTailscaleIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
@@ -45,6 +46,7 @@ const host =
 const db = openDatabase();
 const app = createApp(db);
 const autoBackup = startAutoBackupScheduler(db);
+const autoSync = startAutoSyncScheduler(db);
 
 const server = app.listen(port, host, () => {
   const authMode = getAuthMode();
@@ -66,11 +68,19 @@ const server = app.listen(port, host, () => {
       `  AutoBackup: ${backupStatus.backupDir} (${backupStatus.driveMounted ? 'mounted' : 'drive not mounted'}, keep=${backupStatus.keepCount})`,
     );
   }
+
+  const syncStatus = getAutoSyncStatus(db);
+  if (syncStatus.enabled) {
+    console.log(
+      `  AutoSync:   enabled (every ${syncStatus.intervalHours}h, ${syncStatus.eligibleConnections} eligible connection(s))`,
+    );
+  }
 });
 
 function shutdown(signal: string): void {
   console.log(`Received ${signal}, shutting down Meridian server...`);
   autoBackup.stop();
+  autoSync.stop();
   server.closeIdleConnections?.();
   server.close(() => {
     try {

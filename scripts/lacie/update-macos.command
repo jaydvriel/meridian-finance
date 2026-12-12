@@ -160,92 +160,130 @@ main() {
     echo "      Server was not running or PIN-locked; continuing safely (existing backups untouched)."
   fi
 
-  # [2/5] Get latest Meridian code (git clone or GitHub ZIP)
+  # [2/5] Get latest Meridian code (git clone, GitHub token tarball, or GitHub ZIP)
   echo "[2/5] Getting latest Meridian code..."
-  local github_repo zip_url downloads_dir candidate src_dir need_download answer
-  github_repo="${MERIDIAN_GITHUB_REPO:-jaydvriel/meridian-finance}"
-  zip_url="https://github.com/${github_repo}/archive/refs/heads/main.zip"
+  local github_repo github_branch github_token zip_url downloads_dir candidate src_dir need_download answer pulled_sha=""
+  github_repo="${MERIDIAN_GITHUB_REPO:-$(read_env_val "$env_file" "MERIDIAN_GITHUB_REPO" "jaydvriel/meridian-finance")}"
+  github_branch="${MERIDIAN_GITHUB_BRANCH:-$(read_env_val "$env_file" "MERIDIAN_GITHUB_BRANCH" "main")}"
+  github_token="$(read_env_val "$env_file" "MERIDIAN_GITHUB_TOKEN" "")"
+  zip_url="https://github.com/${github_repo}/archive/refs/heads/${github_branch}.zip"
   downloads_dir="$HOME/Downloads"
 
   if [[ -d "$repo_root/.git" ]] && { xcode-select -p >/dev/null 2>&1 || git --version >/dev/null 2>&1; }; then
-    echo "      Git repository detected — pulling latest changes from origin/main..."
-    git -C "$repo_root" pull --ff-only origin main
+    echo "      Git repository detected — pulling latest changes from origin/${github_branch}..."
+    git -C "$repo_root" pull --ff-only origin "$github_branch"
   else
     if ! command -v rsync >/dev/null 2>&1; then
       echo "ERROR: 'rsync' is required to sync downloaded updates safely."
       exit 1
     fi
 
-    candidate="$(find_latest_download "$downloads_dir" "$repo_real")"
-    need_download=0
-
-    if [[ -n "$candidate" ]]; then
-      local c_mtime c_when c_name
-      c_mtime="$(get_mtime_epoch "$candidate")"
-      c_when="$(format_mtime "$candidate" "$c_mtime")"
-      c_name="$(basename "$candidate")"
-      echo "      Found in ~/Downloads: $c_name (modified $c_when)"
-      answer=""
-      read -r -p "      Press [Enter] to install it, or type 'd' + Enter to download a fresh ZIP from GitHub first: " answer || true
-      case "$answer" in
-        d|D)
-          need_download=1
-          ;;
-      esac
-    else
-      need_download=1
-    fi
-
-    if [[ "$need_download" -eq 1 ]]; then
-      if command -v open >/dev/null 2>&1; then
-        open "$zip_url" || true
-      fi
-      echo ""
-      echo "      Your browser is downloading the latest Meridian ZIP to ~/Downloads."
-      echo "      (URL: $zip_url)"
-      read -r -p "      Wait 2-3 seconds for the download to finish, then press [Enter] here... " _ || true
-      candidate="$(find_latest_download "$downloads_dir" "$repo_real")"
-    fi
-
-    if [[ -z "$candidate" ]]; then
-      echo ""
-      echo "ERROR: No 'meridian-finance-main' ZIP or folder found in $downloads_dir."
-      echo "Download it manually from: $zip_url"
-      echo "Then double-click update-macos.command again."
-      exit 1
-    fi
-
     src_dir=""
-    if [[ -f "$candidate" && "$candidate" == *.zip ]]; then
-      TMP_DIR="$(mktemp -d)"
-      echo "      Extracting $(basename "$candidate")..."
-      if command -v ditto >/dev/null 2>&1; then
-        ditto -xk "$candidate" "$TMP_DIR"
-      elif command -v unzip >/dev/null 2>&1; then
-        unzip -q "$candidate" -d "$TMP_DIR"
-      else
-        echo "ERROR: Neither 'ditto' nor 'unzip' was found to extract $candidate."
-        exit 1
-      fi
 
-      if [[ -f "$TMP_DIR/package.json" ]]; then
-        src_dir="$TMP_DIR"
-      else
+    if [[ -n "$github_token" ]] && command -v tar >/dev/null 2>&1; then
+      echo "      Downloading latest release directly from GitHub (${github_repo}@${github_branch})..."
+      TMP_DIR="$(mktemp -d)"
+      local tarball_url="https://api.github.com/repos/${github_repo}/tarball/${github_branch}"
+      local tarball_path="$TMP_DIR/release.tar.gz"
+      local extract_dir="$TMP_DIR/extracted"
+      mkdir -p "$extract_dir"
+
+      pulled_sha="$(curl -sfL --max-time 20 \
+        -H "Accept: application/vnd.github.sha" \
+        -H "User-Agent: meridian-updater/1.0" \
+        -H "Authorization: Bearer ${github_token}" \
+        "https://api.github.com/repos/${github_repo}/commits/${github_branch}" 2>/dev/null | tr -d '\r\n[:space:]' || true)"
+
+      if curl -sfL --max-time 90 \
+        -H "Accept: application/vnd.github+json" \
+        -H "User-Agent: meridian-updater/1.0" \
+        -H "Authorization: Bearer ${github_token}" \
+        "$tarball_url" -o "$tarball_path"; then
+        tar -xzf "$tarball_path" -C "$extract_dir"
         local sub
-        for sub in "$TMP_DIR"/*; do
+        for sub in "$extract_dir"/*; do
           if [[ -d "$sub" && -f "$sub/package.json" ]]; then
             src_dir="$sub"
             break
           fi
         done
+      else
+        echo "      Direct GitHub tarball download failed; falling back to ~/Downloads ZIP..."
+        src_dir=""
       fi
-    elif [[ -d "$candidate" ]]; then
-      src_dir="$candidate"
     fi
 
-    if [[ -z "$src_dir" || ! -f "$src_dir/package.json" || ! -d "$src_dir/server" || ! -d "$src_dir/client" ]]; then
-      echo "ERROR: Extracted update folder does not look like a valid Meridian package ($candidate)."
-      exit 1
+    if [[ -z "$src_dir" ]]; then
+      candidate="$(find_latest_download "$downloads_dir" "$repo_real")"
+      need_download=0
+
+      if [[ -n "$candidate" ]]; then
+        local c_mtime c_when c_name
+        c_mtime="$(get_mtime_epoch "$candidate")"
+        c_when="$(format_mtime "$candidate" "$c_mtime")"
+        c_name="$(basename "$candidate")"
+        echo "      Found in ~/Downloads: $c_name (modified $c_when)"
+        answer=""
+        read -r -p "      Press [Enter] to install it, or type 'd' + Enter to download a fresh ZIP from GitHub first: " answer || true
+        case "$answer" in
+          d|D)
+            need_download=1
+            ;;
+        esac
+      else
+        need_download=1
+      fi
+
+      if [[ "$need_download" -eq 1 ]]; then
+        if command -v open >/dev/null 2>&1; then
+          open "$zip_url" || true
+        fi
+        echo ""
+        echo "      Your browser is downloading the latest Meridian ZIP to ~/Downloads."
+        echo "      (URL: $zip_url)"
+        read -r -p "      Wait 2-3 seconds for the download to finish, then press [Enter] here... " _ || true
+        candidate="$(find_latest_download "$downloads_dir" "$repo_real")"
+      fi
+
+      if [[ -z "$candidate" ]]; then
+        echo ""
+        echo "ERROR: No 'meridian-finance-main' ZIP or folder found in $downloads_dir."
+        echo "Download it manually from: $zip_url"
+        echo "Then double-click update-macos.command again."
+        exit 1
+      fi
+
+      if [[ -f "$candidate" && "$candidate" == *.zip ]]; then
+        TMP_DIR="$(mktemp -d)"
+        echo "      Extracting $(basename "$candidate")..."
+        if command -v ditto >/dev/null 2>&1; then
+          ditto -xk "$candidate" "$TMP_DIR"
+        elif command -v unzip >/dev/null 2>&1; then
+          unzip -q "$candidate" -d "$TMP_DIR"
+        else
+          echo "ERROR: Neither 'ditto' nor 'unzip' was found to extract $candidate."
+          exit 1
+        fi
+
+        if [[ -f "$TMP_DIR/package.json" ]]; then
+          src_dir="$TMP_DIR"
+        else
+          local sub
+          for sub in "$TMP_DIR"/*; do
+            if [[ -d "$sub" && -f "$sub/package.json" ]]; then
+              src_dir="$sub"
+              break
+            fi
+          done
+        fi
+      elif [[ -d "$candidate" ]]; then
+        src_dir="$candidate"
+      fi
+
+      if [[ -z "$src_dir" || ! -f "$src_dir/package.json" || ! -d "$src_dir/server" || ! -d "$src_dir/client" ]]; then
+        echo "ERROR: Extracted update folder does not look like a valid Meridian package ($candidate)."
+        exit 1
+      fi
     fi
 
     echo "      Syncing updated app files (preserving .env, node_modules, and data)..."
@@ -256,10 +294,15 @@ main() {
       --exclude='/data' \
       --exclude='*.sqlite*' \
       --exclude='.meridian-key' \
+      --exclude='/.meridian-last-commit' \
       "$src_dir/" "$repo_root/"
   fi
 
   chmod +x "$repo_root"/scripts/lacie/*.command "$repo_root"/scripts/lacie/*.sh 2>/dev/null || true
+
+  if [[ "$pulled_sha" =~ ^[0-9a-fA-F]{40}$ ]]; then
+    printf '%s\n' "$(printf '%s' "$pulled_sha" | tr '[:upper:]' '[:lower:]')" > "$repo_root/.meridian-last-commit"
+  fi
 
   # [3/5] Install dependencies & build
   echo "[3/5] Installing dependencies & building Meridian ($node_version)..."

@@ -4,5 +4,6 @@ data/
 .env
 *.sqlite*
 .meridian-key
+.meridian-last-commit
 *.log
 .DS_Store

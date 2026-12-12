@@ -113,6 +113,20 @@ sync && udisksctl unmount -b /dev/<your-lacie-partition>
 ### macOS (1-Click Updater)
 Double-click **`scripts/lacie/update-macos.command`** (you can make a Desktop shortcut via **Right-click → Make Alias**):
 - Triggers a pre-update LaCie backup snapshot (`drive-now`).
-- Pulls updates via `git` (if cloned) or opens GitHub's latest ZIP download in your browser and safely syncs files into your folder.
-- Preserves `.env`, `node_modules`, `data/`, your live SQLite database, vault key, and LaCie backups untouched.
+- Pulls updates via `git` (if cloned), downloads via `MERIDIAN_GITHUB_TOKEN` (if configured), or opens GitHub's latest ZIP download in your browser and safely syncs files into your folder.
+- Preserves `.env`, `node_modules`, `data/`, your live SQLite database, vault key, `.meridian-last-commit`, and LaCie backups untouched.
 - Runs `npm install && npm run build`, restarts `com.meridian.finance`, and verifies `/api/health`.
+
+### macOS Automatic Background Updates (Zero Terminal)
+Run **`scripts/lacie/enable-autoupdate-macos.command`** once in Terminal (`bash ` + drag into Terminal):
+- Saves a read-only GitHub Fine-Grained token (`Contents: Read-only` on `meridian-finance`) in `.env` (`chmod 600`).
+- Installs `~/Library/LaunchAgents/com.meridian.finance.autoupdate.plist` to poll GitHub every **15 minutes** automatically.
+- Whenever new commits land on `main`, **`auto-update-macos.sh`** backs up to your LaCie drive, syncs updated code cleanly, rebuilds, and restarts Meridian. Logs are stored in `~/Library/Logs/meridian-autoupdate.log`.
+- Turn it off anytime with:
+  ```bash
+  bash scripts/lacie/enable-autoupdate-macos.command --disable
+  ```
+
+### Built-In Daily Bank & Brokerage Auto-Sync
+Meridian automatically runs a background sync cycle every **24 hours** (configurable to `6h`, `12h`, or `24h` in **Accounts & Sync → Connected Institutions**) for all connected **Plaid** and **SnapTrade** accounts in live workspaces, refreshing Bank of Canada FX rates and ETF/stock quotes automatically. Connections marked `needs_reauth` are skipped until you complete a 2FA refresh.
+

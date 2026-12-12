@@ -4,6 +4,8 @@ import type {
   ApplyRulesResponse,
   AuthActionResponse,
   AutoDetectRecurringResponse,
+  AutoSyncRunResponse,
+  AutoSyncStatusResponse,
   BackupImportRequest,
   BackupImportResponse,
   BudgetOverviewResponse,
@@ -58,6 +60,7 @@ import type {
   TransactionsQuery,
   UnlockPinRequest,
   UpdateAccountRequest,
+  UpdateAutoSyncConfigRequest,
   UpdateBudgetCategoryRequest,
   UpdateHoldingRequest,
   UpdatePlanningScenarioRequest,
@@ -467,6 +470,16 @@ export const api = {
       }),
     syncSnapTrade: () =>
       request<ConnectionSyncResponse>('/api/connections/snaptrade/sync', {
+        method: 'POST',
+      }),
+    autoSyncStatus: () => request<AutoSyncStatusResponse>('/api/connections/auto-sync'),
+    updateAutoSync: (req: UpdateAutoSyncConfigRequest) =>
+      request<AutoSyncStatusResponse>('/api/connections/auto-sync', {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    runAutoSyncNow: () =>
+      request<AutoSyncRunResponse>('/api/connections/auto-sync/run', {
         method: 'POST',
       }),
     remove: (id: string) =>
