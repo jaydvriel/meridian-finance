@@ -114,7 +114,12 @@ export function createApp(db: DatabaseSync): express.Express {
       express.static(clientDistDir, {
         setHeaders: (res, filePath) => {
           const base = path.basename(filePath);
-          if (base === 'sw.js' || base === 'manifest.webmanifest') {
+          if (base === 'sw.js') {
+            res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Service-Worker-Allowed', '/');
+          } else if (base === 'manifest.webmanifest') {
+            res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             res.setHeader('Cache-Control', 'no-cache');
           }
         },

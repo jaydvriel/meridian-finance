@@ -84,7 +84,7 @@ export function SettingsPage() {
     notify,
   } = useApp();
 
-  const { isStandalone, isIos, canPromptInstall, promptInstall } = usePwaInstall();
+  const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
     authMode === 'cloud' ? 'cloud' : 'tailscale',
   );
@@ -485,9 +485,11 @@ export function SettingsPage() {
                   <p className="settings-info-tile-desc">
                     {isStandalone
                       ? 'Running in standalone Home Screen mode with full-screen navigation and safe-area framing.'
-                      : canPromptInstall
-                        ? 'Your browser supports 1-click Home Screen installation for Meridian.'
-                        : 'Add Meridian to your iPhone or Android Home Screen over HTTPS for an app-like experience.'}
+                      : !isSecureContext
+                        ? 'This page is open over plain HTTP. Chrome, Samsung Internet, and Safari only create a browser shortcut over HTTP — open your HTTPS URL (Tailscale Serve or Cloud) to install Meridian as an app.'
+                        : canPromptInstall
+                          ? 'Your browser supports 1-click Home Screen installation for Meridian.'
+                          : 'Add Meridian to your iPhone or Android Home Screen over HTTPS for an app-like experience.'}
                   </p>
                 </div>
 
@@ -579,7 +581,9 @@ export function SettingsPage() {
 
                 <div className="settings-info-tile">
                   <div className="settings-info-tile-head">
-                    <span className="settings-info-tile-title">Android (Chrome)</span>
+                    <span className="settings-info-tile-title">
+                      Android (Chrome / Samsung Internet)
+                    </span>
                     {!isIos && canPromptInstall ? (
                       <StatusBadge tone="benchmark" label="1-Click Ready" />
                     ) : null}
@@ -587,19 +591,23 @@ export function SettingsPage() {
                   <ol className="settings-steps-list">
                     <li className="settings-step-item">
                       <span className="settings-step-num">1</span>
-                      <span>Open your Tailscale HTTPS or Cloud URL in Chrome.</span>
+                      <span>
+                        Open your Tailscale HTTPS (<code>https://…ts.net</code>) or Cloud URL in
+                        Chrome or Samsung Internet.
+                      </span>
                     </li>
                     <li className="settings-step-item">
                       <span className="settings-step-num">2</span>
                       <span>
-                        Tap <strong>Install App</strong> above or open Chrome&apos;s{' '}
-                        <strong>⋮</strong> menu.
+                        Tap <strong>Install App</strong> above, or open the browser menu (
+                        <strong>⋮</strong> in Chrome, <strong>≡</strong> in Samsung Internet).
                       </span>
                     </li>
                     <li className="settings-step-item">
                       <span className="settings-step-num">3</span>
                       <span>
-                        Tap <strong>Install app</strong> (or <strong>Add to Home screen</strong>).
+                        Tap <strong>Install app</strong> (Chrome) or{' '}
+                        <strong>Add page to → Home screen</strong> (Samsung Internet).
                       </span>
                     </li>
                   </ol>

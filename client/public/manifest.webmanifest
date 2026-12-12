@@ -1,12 +1,17 @@
 {
+  "id": "/",
   "name": "Meridian — Personal Finance & Portfolio",
   "short_name": "Meridian",
   "description": "Canadian wealth, budgeting, and portfolio ledger.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
   "background_color": "#F6F3EC",
   "theme_color": "#14634B",
+  "categories": ["finance", "productivity"],
+  "prefer_related_applications": false,
   "icons": [
     {
       "src": "/icons/icon-192.png",

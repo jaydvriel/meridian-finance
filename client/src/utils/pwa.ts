@@ -9,6 +9,7 @@ export interface BeforeInstallPromptEvent extends Event {
 export interface PwaInstallState {
   isStandalone: boolean;
   isIos: boolean;
+  isSecureContext: boolean;
   canPromptInstall: boolean;
   promptInstall: () => Promise<boolean>;
 }
@@ -149,9 +150,13 @@ export function usePwaInstall(): PwaInstallState {
     }
   }, [deferredPrompt]);
 
+  const isSecureContext =
+    typeof window === 'undefined' ? true : Boolean(window.isSecureContext);
+
   return {
     isStandalone,
     isIos,
+    isSecureContext,
     canPromptInstall: !isStandalone && deferredPrompt !== null,
     promptInstall,
   };
