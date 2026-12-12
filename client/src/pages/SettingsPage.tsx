@@ -855,7 +855,7 @@ export function SettingsPage() {
             <div>
               <h2 className="card-title">Workspace Mode</h2>
               <p className="card-subtitle">
-                Keep sample NBC &amp; NBDB data cleanly separated from your personal ledger
+                Keep sample banking &amp; brokerage data cleanly separated from your personal ledger
               </p>
             </div>
             <StatusBadge
@@ -877,7 +877,7 @@ export function SettingsPage() {
                   <span className="dot-indicator dot-indicator--warning" />
                 </div>
                 <span className="settings-workspace-desc">
-                  12-month sample Canadian NBC &amp; NBDB dataset for exploring charts, budgets, and
+                  12-month sample Canadian banking &amp; brokerage dataset for exploring charts, budgets, and
                   rebalancing.
                 </span>
               </button>
@@ -2161,7 +2161,7 @@ export function SettingsPage() {
         open={resetModalOpen}
         onClose={() => setResetModalOpen(false)}
         title="Reset Demo Data"
-        subtitle="Re-seed the 12-month sample National Bank & NBDB ledger."
+        subtitle="Re-seed the 12-month sample banking & brokerage ledger."
         size="sm"
         footer={
           <>

@@ -297,7 +297,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setRefreshKey((k) => k + 1);
         notify(
           nextWorkspace === 'demo'
-            ? 'Switched to Demo Mode (sample NBC & NBDB data)'
+            ? 'Switched to Demo Mode (sample banking & brokerage data)'
             : 'Switched to My Real Data',
           'info',
         );

@@ -79,7 +79,7 @@ export function PinLockGate() {
     setError(null);
     try {
       await enterDemo();
-      notify('Exploring Demo View (sample NBC & NBDB data)', 'info');
+      notify('Exploring Demo View (sample banking & brokerage data)', 'info');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to enter demo mode right now.');
     } finally {

@@ -220,7 +220,7 @@ export function Layout({ children }: { children: ReactNode }) {
               />
               <span>
                 {workspace === 'demo'
-                  ? 'Viewing sample NBC & NBDB ledger'
+                  ? 'Viewing sample banking & brokerage ledger'
                   : 'Viewing live local portfolio'}
               </span>
             </div>
