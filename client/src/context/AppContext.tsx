@@ -253,11 +253,55 @@ export function AppProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  const syncInFlightRef = useRef(false);
+  const lastHiddenAtRef = useRef<number | null>(null);
+
+  const triggerBackgroundAutoSync = useCallback(
+    async (status: SystemStatusResponse) => {
+      if (
+        syncInFlightRef.current ||
+        status.pinLocked ||
+        status.activeWorkspace !== 'live'
+      ) {
+        return;
+      }
+      if (status.multiUserEnabled && !status.currentUser) {
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      try {
+        const res = await api.connections.runAutoSyncNow();
+        if (res.skipped) return;
+        if (res.syncedConnections > 0 || res.quotesRefreshed) {
+          setRefreshKey((k) => k + 1);
+        }
+        if (res.needsReauth > 0) {
+          notify(
+            `Auto-sync: ${res.needsReauth} bank connection${res.needsReauth === 1 ? '' : 's'} need 2FA re-auth`,
+            'warning',
+          );
+        } else if (res.syncedConnections > 0) {
+          notify(
+            `Auto-synced ${res.syncedConnections} bank connection${res.syncedConnections === 1 ? '' : 's'}`,
+            'success',
+          );
+        }
+      } catch {
+        // Silent background sync failure; user can still inspect status in Accounts & Sync
+      } finally {
+        syncInFlightRef.current = false;
+      }
+    },
+    [notify],
+  );
+
   const refreshAll = useCallback(async () => {
     try {
       const status = await api.system.status();
       applyStatus(status);
       setRefreshKey((k) => k + 1);
+      void triggerBackgroundAutoSync(status);
     } catch (err) {
       if (err instanceof ApiError && err.code === 'PIN_LOCKED') {
         setPinLocked(true);
@@ -265,15 +309,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
         setRefreshKey((k) => k + 1);
       }
     }
-  }, [applyStatus]);
+  }, [applyStatus, triggerBackgroundAutoSync]);
 
-  // Initial status fetch
+  // Initial status fetch + auto-sync on app open / browser refresh
   useEffect(() => {
     let active = true;
     (async () => {
       try {
         const status = await api.system.status();
-        if (active) applyStatus(status);
+        if (active) {
+          applyStatus(status);
+          void triggerBackgroundAutoSync(status);
+        }
       } catch (err) {
         if (active && err instanceof ApiError && err.code === 'PIN_LOCKED') {
           setPinLocked(true);
@@ -286,7 +333,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [applyStatus]);
+  }, [applyStatus, triggerBackgroundAutoSync]);
+
+  // Auto-sync when reopening a backgrounded PWA / tab
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAtRef.current = Date.now();
+        return;
+      }
+      if (document.visibilityState === 'visible') {
+        const hiddenForMs =
+          lastHiddenAtRef.current !== null ? Date.now() - lastHiddenAtRef.current : 0;
+        lastHiddenAtRef.current = null;
+        if (hiddenForMs >= 60_000) {
+          void api.system
+            .status()
+            .then((status) => {
+              applyStatus(status);
+              void triggerBackgroundAutoSync(status);
+            })
+            .catch(() => {
+              // Ignore if locked or offline
+            });
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange);
+  }, [applyStatus, triggerBackgroundAutoSync]);
 
   const switchWorkspace = useCallback(
     async (nextWorkspace: Workspace) => {
