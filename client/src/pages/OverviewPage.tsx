@@ -422,15 +422,6 @@ export function OverviewPage() {
       <div className="page-header">
         <div className="page-header-copy">
           <h1 className="page-title">Overview</h1>
-          <p className="page-subtitle">
-            {workspace === 'demo'
-              ? 'Canadian wealth ledger (Demo Dataset)'
-              : 'Live Canadian wealth ledger'}
-            {' · '}
-            <span className="tabular-nums" style={{ whiteSpace: 'nowrap' }}>
-              1 USD = {(data?.fxRate ?? fxRate).toFixed(3)} CAD
-            </span>
-          </p>
         </div>
 
         <div className="page-actions">
