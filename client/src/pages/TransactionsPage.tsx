@@ -2,8 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowLeftRight,
-  ChevronLeft,
-  ChevronRight,
   Pencil,
   Plus,
   Search,
@@ -172,9 +170,9 @@ export function TransactionsPage() {
     () => searchParams.get('bucket') === 'transfer',
   );
 
-  // Pagination
-  const [limit, setLimit] = useState<number>(50);
-  const [offset, setOffset] = useState<number>(0);
+  // Endless scroll
+  const PAGE_SIZE = 50;
+  const [loadingMore, setLoadingMore] = useState<boolean>(false);
 
   // Data state
   const [transactions, setTransactions] = useState<Transaction[]>([]);
@@ -266,8 +264,11 @@ export function TransactionsPage() {
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
 
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
+  const loadMoreRef = useRef<HTMLDivElement | null>(null);
   const prevWorkspaceRef = useRef(workspace);
   const txFetchSeqRef = useRef(0);
+  const loadedCountRef = useRef(0);
+  loadedCountRef.current = transactions.length;
 
   // Debounce search input
   useEffect(() => {
@@ -277,19 +278,17 @@ export function TransactionsPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  // Reset pagination/selection when workspace changes
+  // Reset selection when workspace changes
   useEffect(() => {
     if (prevWorkspaceRef.current !== workspace) {
       prevWorkspaceRef.current = workspace;
       setAccountFilter('');
-      setOffset(0);
       setSelectedIds(new Set());
     }
   }, [workspace]);
 
-  // Reset pagination & selection when filters change
+  // Reset selection when filters change
   useEffect(() => {
-    setOffset(0);
     setSelectedIds(new Set());
   }, [
     debouncedSearch,
@@ -299,7 +298,6 @@ export function TransactionsPage() {
     fromDate,
     toDate,
     includeTransfers,
-    limit,
   ]);
 
   const loadReferenceData = useCallback(async () => {
@@ -318,10 +316,13 @@ export function TransactionsPage() {
   }, []);
 
   const loadTransactions = useCallback(
-    async (showSpinner = false) => {
+    async (showSpinner = false, preserveLoadedCount = false) => {
       const seq = ++txFetchSeqRef.current;
       if (showSpinner) setLoading(true);
       setError(null);
+      const fetchLimit = preserveLoadedCount
+        ? Math.max(PAGE_SIZE, loadedCountRef.current)
+        : PAGE_SIZE;
       try {
         const res = await api.transactions.list({
           search: debouncedSearch || undefined,
@@ -331,8 +332,8 @@ export function TransactionsPage() {
           includeTransfers,
           from: fromDate || undefined,
           to: toDate || undefined,
-          limit,
-          offset,
+          limit: fetchLimit,
+          offset: 0,
         });
         if (seq !== txFetchSeqRef.current) return;
         setTransactions(res.transactions);
@@ -355,19 +356,80 @@ export function TransactionsPage() {
       debouncedSearch,
       fromDate,
       includeTransfers,
-      limit,
-      offset,
       toDate,
     ],
   );
+
+  const loadMoreTransactions = useCallback(async () => {
+    if (loading || loadingMore || transactions.length >= totalCount) return;
+    const seq = txFetchSeqRef.current;
+    setLoadingMore(true);
+    try {
+      const res = await api.transactions.list({
+        search: debouncedSearch || undefined,
+        accountId: accountFilter || undefined,
+        category: categoryFilter || undefined,
+        bucket: bucketFilter === 'all' ? undefined : bucketFilter,
+        includeTransfers,
+        from: fromDate || undefined,
+        to: toDate || undefined,
+        limit: PAGE_SIZE,
+        offset: transactions.length,
+      });
+      if (seq !== txFetchSeqRef.current) return;
+      setTransactions((prev) => {
+        const seen = new Set(prev.map((t) => t.id));
+        const next = res.transactions.filter((t) => !seen.has(t.id));
+        return [...prev, ...next];
+      });
+      setTotalCount(res.totalCount);
+      setTotalInflowCad(res.totalInflowCad);
+      setTotalOutflowCad(res.totalOutflowCad);
+    } catch (err) {
+      if (seq !== txFetchSeqRef.current) return;
+      setError(err instanceof ApiError ? err.message : 'Unable to load more transactions');
+    } finally {
+      if (seq === txFetchSeqRef.current) {
+        setLoadingMore(false);
+      }
+    }
+  }, [
+    accountFilter,
+    bucketFilter,
+    categoryFilter,
+    debouncedSearch,
+    fromDate,
+    includeTransfers,
+    loading,
+    loadingMore,
+    toDate,
+    totalCount,
+    transactions.length,
+  ]);
 
   useEffect(() => {
     void loadReferenceData();
   }, [loadReferenceData, refreshKey, workspace]);
 
   useEffect(() => {
-    void loadTransactions(transactions.length === 0 && loading);
+    void loadTransactions(transactions.length === 0 && loading, false);
   }, [loadTransactions, refreshKey, workspace]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Endless scroll observer
+  useEffect(() => {
+    const sentinel = loadMoreRef.current;
+    if (!sentinel) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          void loadMoreTransactions();
+        }
+      },
+      { rootMargin: '240px' },
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [loadMoreTransactions]);
 
   // Close rules slide-over on Escape and lock body scroll
   useEffect(() => {
@@ -887,11 +949,9 @@ export function TransactionsPage() {
     }
   };
 
-  // Pagination math
-  const currentPage = Math.floor(offset / limit) + 1;
-  const totalPages = Math.max(1, Math.ceil(totalCount / limit));
-  const startRow = totalCount === 0 ? 0 : offset + 1;
-  const endRow = Math.min(totalCount, offset + transactions.length);
+  const startRow = totalCount === 0 ? 0 : 1;
+  const endRow = transactions.length;
+  const hasMore = transactions.length < totalCount;
 
   return (
     <div className="stack-lg">
@@ -1462,49 +1522,28 @@ export function TransactionsPage() {
           </div>
         )}
 
-        {/* Pagination Controls */}
+        {/* Endless Scroll Footer */}
         {totalCount > 0 ? (
-          <div className="tx-pagination-bar">
-            <div className="row-sm">
-              <span className="tx-pagination-info tabular-nums">
-                Showing <strong>{startRow}</strong>–<strong>{endRow}</strong> of{' '}
-                <strong>{formatNumber(totalCount, 0)}</strong>
-              </span>
-              <select
-                className="select select-sm"
-                style={{ width: 96 }}
-                value={limit}
-                aria-label="Rows per page"
-                onChange={(e) => setLimit(Number(e.target.value))}
-              >
-                <option value={25}>25 / page</option>
-                <option value={50}>50 / page</option>
-                <option value={100}>100 / page</option>
-              </select>
-            </div>
+          <div className="tx-pagination-bar" ref={loadMoreRef}>
+            <span className="tx-pagination-info tabular-nums">
+              Showing <strong>{startRow}</strong>–<strong>{endRow}</strong> of{' '}
+              <strong>{formatNumber(totalCount, 0)}</strong>
+            </span>
 
             <div className="row-sm">
-              <span className="tx-pagination-info tabular-nums">
-                Page {currentPage} of {totalPages}
-              </span>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={offset <= 0}
-                onClick={() => setOffset((prev) => Math.max(0, prev - limit))}
-              >
-                <ChevronLeft size={14} />
-                <span>Previous</span>
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-sm"
-                disabled={offset + limit >= totalCount}
-                onClick={() => setOffset((prev) => prev + limit)}
-              >
-                <span>Next</span>
-                <ChevronRight size={14} />
-              </button>
+              {loadingMore ? (
+                <span className="tx-pagination-info">Loading more transactions…</span>
+              ) : hasMore ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => void loadMoreTransactions()}
+                >
+                  Load more ({formatNumber(totalCount - transactions.length, 0)} remaining)
+                </button>
+              ) : (
+                <span className="tx-pagination-info text-muted">All transactions loaded</span>
+              )}
             </div>
           </div>
         ) : null}
