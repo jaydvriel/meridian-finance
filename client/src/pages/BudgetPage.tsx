@@ -740,7 +740,11 @@ export function BudgetPage() {
   // Filtered categories
   const visibleCategories = useMemo(() => {
     if (!overview) return [];
-    if (categoryFilter === 'all') return overview.categories;
+    if (categoryFilter === 'all') {
+      return overview.categories.filter(
+        (c) => c.bucket === 'needs' || c.bucket === 'wants' || c.bucket === 'savings',
+      );
+    }
     return overview.categories.filter((c) => c.bucket === categoryFilter);
   }, [categoryFilter, overview]);
 

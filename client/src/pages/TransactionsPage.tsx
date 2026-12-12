@@ -7,12 +7,14 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Tag,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import type {
   AuditTagSummary,
+  CreateBudgetCategoryRequest,
   CreateRuleRequest,
   CreateTransactionRequest,
   DashboardAccountSummary,
@@ -90,6 +92,29 @@ function getAuditTagClass(tag: TransactionAuditTag | null | undefined): string {
   }
 }
 
+const CATEGORY_SWATCHES = [
+  '#22825F',
+  '#2C5973',
+  '#B47B2B',
+  '#B84A39',
+  '#4A7C6F',
+  '#6E5A4F',
+  '#2563eb',
+  '#10b981',
+  '#0ea5e9',
+  '#f59e0b',
+  '#9A5848',
+];
+
+const SYSTEM_DEFAULT_CATEGORIES: Array<{ name: string; bucket: TransactionBucket }> = [
+  { name: 'Payroll', bucket: 'income' },
+  { name: 'Income', bucket: 'income' },
+  { name: 'Investment Transfer', bucket: 'transfer' },
+  { name: 'Credit Card Payment', bucket: 'transfer' },
+  { name: 'Transfer', bucket: 'transfer' },
+  { name: 'Uncategorized', bucket: 'wants' },
+];
+
 const FALLBACK_CATEGORIES: Array<{ name: string; bucket: TransactionBucket }> = [
   { name: 'Housing & Rent', bucket: 'needs' },
   { name: 'Groceries', bucket: 'needs' },
@@ -102,12 +127,7 @@ const FALLBACK_CATEGORIES: Array<{ name: string; bucket: TransactionBucket }> = 
   { name: 'Subscriptions', bucket: 'wants' },
   { name: 'Shopping', bucket: 'wants' },
   { name: 'Savings & Investing', bucket: 'savings' },
-  { name: 'Payroll', bucket: 'income' },
-  { name: 'Income', bucket: 'income' },
-  { name: 'Investment Transfer', bucket: 'transfer' },
-  { name: 'Credit Card Payment', bucket: 'transfer' },
-  { name: 'Transfer', bucket: 'transfer' },
-  { name: 'Uncategorized', bucket: 'wants' },
+  ...SYSTEM_DEFAULT_CATEGORIES,
 ];
 
 function getTodayIso(): string {
@@ -313,6 +333,17 @@ export function TransactionsPage() {
   const [savingRule, setSavingRule] = useState<boolean>(false);
   const [applyingRules, setApplyingRules] = useState<boolean>(false);
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+
+  // Per-profile Categories Manager Modal
+  const [categoriesOpen, setCategoriesOpen] = useState<boolean>(false);
+  const [catFilter, setCatFilter] = useState<BucketFilter>('all');
+  const [catEditingId, setCatEditingId] = useState<string | null>(null);
+  const [catName, setCatName] = useState<string>('');
+  const [catBucket, setCatBucket] = useState<TransactionBucket>('wants');
+  const [catMonthlyLimit, setCatMonthlyLimit] = useState<string>('0');
+  const [catColor, setCatColor] = useState<string>(CATEGORY_SWATCHES[0]);
+  const [savingCategory, setSavingCategory] = useState<boolean>(false);
+  const [deletingCategoryId, setDeletingCategoryId] = useState<string | null>(null);
 
   const selectAllCheckboxRef = useRef<HTMLInputElement | null>(null);
   const loadMoreRef = useRef<HTMLDivElement | null>(null);
@@ -524,8 +555,12 @@ export function TransactionsPage() {
 
   const knownCategories = useMemo(() => {
     const set = new Set<string>();
-    for (const c of budgetCategories) set.add(c.name);
-    for (const f of FALLBACK_CATEGORIES) set.add(f.name);
+    if (budgetCategories.length > 0) {
+      for (const c of budgetCategories) set.add(c.name);
+      for (const s of SYSTEM_DEFAULT_CATEGORIES) set.add(s.name);
+    } else {
+      for (const f of FALLBACK_CATEGORIES) set.add(f.name);
+    }
     for (const tx of transactions) {
       if (tx.category) set.add(tx.category);
     }
@@ -534,6 +569,11 @@ export function TransactionsPage() {
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b));
   }, [budgetCategories, rules, transactions]);
+
+  const filteredManagedCategories = useMemo(() => {
+    if (catFilter === 'all') return budgetCategories;
+    return budgetCategories.filter((c) => c.bucket === catFilter);
+  }, [budgetCategories, catFilter]);
 
   const netCashFlowCad = Math.round((totalInflowCad - totalOutflowCad + Number.EPSILON) * 100) / 100;
 
@@ -1073,6 +1113,75 @@ export function TransactionsPage() {
     }
   };
 
+  // Per-profile category repertoire handlers
+  const resetCategoryForm = () => {
+    setCatEditingId(null);
+    setCatName('');
+    setCatBucket('wants');
+    setCatMonthlyLimit('0');
+    setCatColor(CATEGORY_SWATCHES[0]);
+  };
+
+  const openEditCategory = (cat: BudgetCategory) => {
+    setCatEditingId(cat.id);
+    setCatName(cat.name);
+    setCatBucket(cat.bucket);
+    setCatMonthlyLimit(String(cat.monthlyLimit ?? 0));
+    setCatColor(cat.color || CATEGORY_SWATCHES[0]);
+  };
+
+  const handleSaveCategory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = catName.trim();
+    if (!trimmed) {
+      notify('Category name is required.', 'error');
+      return;
+    }
+    const isBudgeted = catBucket === 'needs' || catBucket === 'wants' || catBucket === 'savings';
+    const parsedLimit = isBudgeted ? Number(catMonthlyLimit) : 0;
+    if (!Number.isFinite(parsedLimit) || parsedLimit < 0) {
+      notify('Monthly limit must be 0 or greater.', 'error');
+      return;
+    }
+
+    setSavingCategory(true);
+    try {
+      const payload: CreateBudgetCategoryRequest = {
+        name: trimmed,
+        bucket: catBucket,
+        monthlyLimit: Math.round((parsedLimit + Number.EPSILON) * 100) / 100,
+        color: catColor,
+      };
+      if (catEditingId) {
+        await api.budget.updateCategory(catEditingId, payload);
+        notify(`Updated category "${trimmed}".`, 'success');
+      } else {
+        await api.budget.createCategory(payload);
+        notify(`Added category "${trimmed}" to your profile.`, 'success');
+      }
+      resetCategoryForm();
+      await loadReferenceData();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to save category', 'error');
+    } finally {
+      setSavingCategory(false);
+    }
+  };
+
+  const handleDeleteCategory = async (cat: BudgetCategory) => {
+    setDeletingCategoryId(cat.id);
+    try {
+      await api.budget.deleteCategory(cat.id);
+      if (catEditingId === cat.id) resetCategoryForm();
+      notify(`Removed category "${cat.name}" from your profile.`, 'success');
+      await loadReferenceData();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to delete category', 'error');
+    } finally {
+      setDeletingCategoryId(null);
+    }
+  };
+
   const startRow = totalCount === 0 ? 0 : 1;
   const endRow = transactions.length;
   const hasMore = transactions.length < totalCount;
@@ -1102,6 +1211,17 @@ export function TransactionsPage() {
           >
             <Undo2 size={15} />
             <span>{undoing ? 'Undoing…' : 'Undo'}</span>
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              resetCategoryForm();
+              setCategoriesOpen(true);
+            }}
+          >
+            <Tag size={15} />
+            <span>Categories ({budgetCategories.length})</span>
           </button>
           <button
             type="button"
@@ -2646,6 +2766,213 @@ export function TransactionsPage() {
           </aside>
         </div>
       ) : null}
+
+      {/* Per-profile Categories Manager Modal */}
+      <Modal
+        open={categoriesOpen}
+        onClose={() => {
+          setCategoriesOpen(false);
+          resetCategoryForm();
+        }}
+        title="My Categories"
+        subtitle="Personal to your profile — categories you add, edit, or delete only appear in your account."
+        size="md"
+        footer={
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => {
+              setCategoriesOpen(false);
+              resetCategoryForm();
+            }}
+          >
+            Done
+          </button>
+        }
+      >
+        <div className="stack-md">
+          <form className="tx-cat-form" onSubmit={(e) => void handleSaveCategory(e)}>
+            <div className="tx-cat-form-header">
+              <span className="tx-cat-form-title">
+                {catEditingId ? 'Edit Category' : 'Add New Category'}
+              </span>
+              {catEditingId ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={resetCategoryForm}
+                >
+                  Cancel edit
+                </button>
+              ) : null}
+            </div>
+
+            <div className="grid-2">
+              <div className="field">
+                <label htmlFor="tx-cat-name" className="field-label">
+                  Category Name
+                </label>
+                <input
+                  id="tx-cat-name"
+                  type="text"
+                  className="input input-sm"
+                  placeholder="e.g., Travel, Pets, Side Hustle"
+                  value={catName}
+                  onChange={(e) => setCatName(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label htmlFor="tx-cat-bucket" className="field-label">
+                  Kind / Bucket
+                </label>
+                <select
+                  id="tx-cat-bucket"
+                  className="select select-sm"
+                  value={catBucket}
+                  onChange={(e) => setCatBucket(e.target.value as TransactionBucket)}
+                >
+                  <option value="needs">Needs (50%)</option>
+                  <option value="wants">Wants (30%)</option>
+                  <option value="savings">Savings (20%)</option>
+                  <option value="income">Income</option>
+                  <option value="transfer">Transfer</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="grid-2">
+              {catBucket === 'needs' || catBucket === 'wants' || catBucket === 'savings' ? (
+                <div className="field">
+                  <label htmlFor="tx-cat-limit" className="field-label">
+                    Monthly Budget Limit (CAD, optional)
+                  </label>
+                  <div className="input-group">
+                    <span className="input-group-addon">$</span>
+                    <input
+                      id="tx-cat-limit"
+                      type="number"
+                      step="10"
+                      min="0"
+                      className="input input-sm tabular-nums"
+                      value={catMonthlyLimit}
+                      onChange={(e) => setCatMonthlyLimit(e.target.value)}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="field">
+                  <span className="field-label">Budget Limit</span>
+                  <span className="text-muted" style={{ fontSize: 'var(--text-sm)', paddingTop: 6 }}>
+                    Not counted in 50/30/20 spending bars
+                  </span>
+                </div>
+              )}
+
+              <div className="field">
+                <span className="field-label">Color</span>
+                <div className="tx-cat-swatches">
+                  {CATEGORY_SWATCHES.map((swatch) => (
+                    <button
+                      key={swatch}
+                      type="button"
+                      className={`tx-cat-swatch${catColor === swatch ? ' is-selected' : ''}`}
+                      style={{ backgroundColor: swatch }}
+                      onClick={() => setCatColor(swatch)}
+                      aria-label={`Select color ${swatch}`}
+                    />
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="row-sm" style={{ justifyContent: 'flex-end' }}>
+              <button
+                type="submit"
+                className="btn btn-primary btn-sm"
+                disabled={savingCategory}
+              >
+                <Plus size={14} />
+                <span>
+                  {savingCategory
+                    ? 'Saving…'
+                    : catEditingId
+                      ? 'Save Changes'
+                      : 'Add Category'}
+                </span>
+              </button>
+            </div>
+          </form>
+
+          <div className="tx-cat-filter-scroll">
+            <SegmentedControl<BucketFilter>
+              size="sm"
+              ariaLabel="Filter your categories by kind"
+              value={catFilter}
+              onChange={setCatFilter}
+              options={[
+                { value: 'all', label: `All (${budgetCategories.length})` },
+                { value: 'needs', label: 'Needs' },
+                { value: 'wants', label: 'Wants' },
+                { value: 'savings', label: 'Savings' },
+                { value: 'income', label: 'Income' },
+                { value: 'transfer', label: 'Transfer' },
+              ]}
+            />
+          </div>
+
+          <div className="tx-cat-list">
+            {filteredManagedCategories.length === 0 ? (
+              <div className="text-muted text-center" style={{ padding: '20px 12px', fontSize: 'var(--text-sm)' }}>
+                No categories in this view yet. Add one above to customize your profile.
+              </div>
+            ) : (
+              filteredManagedCategories.map((cat) => (
+                <div key={cat.id} className="tx-cat-row">
+                  <div className="tx-cat-row-main">
+                    <span
+                      className="tx-cat-dot"
+                      style={{ backgroundColor: cat.color || CATEGORY_SWATCHES[0] }}
+                    />
+                    <span className="tx-cat-name">{cat.name}</span>
+                    <StatusBadge
+                      tone={getBucketTone(cat.bucket)}
+                      label={getBucketLabel(cat.bucket)}
+                    />
+                  </div>
+                  {cat.monthlyLimit > 0 ? (
+                    <span className="tx-cat-limit tabular-nums">
+                      ${cat.monthlyLimit.toFixed(0)}/mo
+                    </span>
+                  ) : null}
+                  <div className="tx-cat-actions">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      onClick={() => openEditCategory(cat)}
+                      aria-label={`Edit category ${cat.name}`}
+                      title="Edit category"
+                    >
+                      <Pencil size={13} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm text-negative"
+                      onClick={() => void handleDeleteCategory(cat)}
+                      disabled={deletingCategoryId === cat.id}
+                      aria-label={`Delete category ${cat.name}`}
+                      title="Delete category"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }
