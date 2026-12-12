@@ -128,20 +128,25 @@ export function resolveBudgetMonthAndAsOf(
   requestedMonth?: string,
 ): { month: string; asOfDate: string } {
   const monthRegex = /^\d{4}-\d{2}$/;
+  const yearRegex = /^\d{4}$/;
   if (requestedMonth !== undefined && requestedMonth !== '') {
-    if (!monthRegex.test(requestedMonth)) {
-      throw new HttpError(400, 'INVALID_MONTH', 'month query parameter must be YYYY-MM');
+    const isMonth = monthRegex.test(requestedMonth);
+    const isYear = yearRegex.test(requestedMonth);
+    if (!isMonth && !isYear) {
+      throw new HttpError(400, 'INVALID_MONTH', 'month query parameter must be YYYY-MM or YYYY');
     }
-    const maxTxInMonth = normalizeRow<{ max_date: string | null }>(
+    const maxTxInPeriod = normalizeRow<{ max_date: string | null }>(
       db
         .prepare(
-          `SELECT MAX(date) AS max_date FROM transactions WHERE workspace = ? AND substr(date, 1, 7) = ?`,
+          isYear
+            ? `SELECT MAX(date) AS max_date FROM transactions WHERE workspace = ? AND substr(date, 1, 4) = ?`
+            : `SELECT MAX(date) AS max_date FROM transactions WHERE workspace = ? AND substr(date, 1, 7) = ?`,
         )
         .get(workspace, requestedMonth) as Record<string, unknown> | undefined,
     );
     const today = new Date().toISOString().slice(0, 10);
     const asOfDate =
-      workspace === 'demo' && maxTxInMonth?.max_date ? maxTxInMonth.max_date : today;
+      workspace === 'demo' && maxTxInPeriod?.max_date ? maxTxInPeriod.max_date : today;
     return { month: requestedMonth, asOfDate };
   }
 

@@ -42,7 +42,7 @@ import {
   Modal,
   MoneyText,
   RecommendationsBox,
-  ScrollCalendarPopover,
+  MonthYearPopover,
   SegmentedControl,
   StatusBadge,
   type StatusTone,
@@ -116,11 +116,15 @@ function getTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
-function shiftMonthYYYYMM(ym: string, delta: number): string {
-  const [yStr, mStr] = ym.split('-');
+function shiftBudgetPeriod(period: string, delta: number): string {
+  if (/^\d{4}$/.test(period)) {
+    const year = Number(period);
+    return Number.isFinite(year) ? String(year + delta) : period;
+  }
+  const [yStr, mStr] = period.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
-  if (!Number.isFinite(year) || !Number.isFinite(month)) return ym;
+  if (!Number.isFinite(year) || !Number.isFinite(month)) return period;
   const total = year * 12 + (month - 1) + delta;
   const nextYear = Math.floor(total / 12);
   const nextMonth = ((total % 12) + 12) % 12;
@@ -128,6 +132,9 @@ function shiftMonthYYYYMM(ym: string, delta: number): string {
 }
 
 function clampDateToMonth(isoDate: string, targetMonth: string): string {
+  if (/^\d{4}$/.test(targetMonth)) {
+    return `${targetMonth}-01-01`;
+  }
   const [yStr, mStr] = targetMonth.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
@@ -157,6 +164,34 @@ function computeMonthPacing(
   workspace: 'demo' | 'live',
   selectedDate?: string,
 ): MonthPacingInfo {
+  const refDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
+
+  if (/^\d{4}$/.test(monthYYYYMM)) {
+    const year = Number(monthYYYYMM);
+    const startMs = Date.UTC(year, 0, 1);
+    const endMs = Date.UTC(year + 1, 0, 1);
+    const daysInYear = Math.round((endMs - startMs) / 86400000);
+    const refYear = Number(refDate.slice(0, 4));
+    if (year < refYear) {
+      return { dayOfMonth: daysInYear, daysInMonth: daysInYear, elapsedRatio: 1, elapsedPct: 100, state: 'past' };
+    }
+    if (year > refYear) {
+      return { dayOfMonth: 0, daysInMonth: daysInYear, elapsedRatio: 0, elapsedPct: 0, state: 'future' };
+    }
+    const refMonth = Number(refDate.slice(5, 7));
+    const refDay = Number(refDate.slice(8, 10));
+    const refMs = Date.UTC(year, refMonth - 1, refDay);
+    const dayOfYear = Math.min(daysInYear, Math.max(1, Math.floor((refMs - startMs) / 86400000) + 1));
+    const elapsedRatio = dayOfYear / daysInYear;
+    return {
+      dayOfMonth: dayOfYear,
+      daysInMonth: daysInYear,
+      elapsedRatio,
+      elapsedPct: Math.round(elapsedRatio * 1000) / 10,
+      state: 'current',
+    };
+  }
+
   const [yStr, mStr] = monthYYYYMM.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
@@ -165,7 +200,6 @@ function computeMonthPacing(
   }
 
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const refDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
   const refMonth = refDate.slice(0, 7);
 
   if (monthYYYYMM < refMonth) {
@@ -1057,69 +1091,58 @@ export function BudgetPage() {
 
   return (
     <div className="stack-lg">
-      {/* Page Header + Month Selector */}
+      {/* Page Header + Period Selector */}
       <div className="page-header">
         <div className="page-header-copy">
           <h1 className="page-title">Budget &amp; Salary</h1>
           <p className="page-subtitle">
             Paycheque deductions, 50/30/20 allocation, category pacing for{' '}
-            <span className="font-mono">{formatDate(month, 'long')}</span>, recurring bills, and savings goals.
+            <span className="font-mono">
+              {/^\d{4}$/.test(month) ? `${month} (Full Year)` : formatDate(month, 'long')}
+            </span>
+            , recurring bills, and savings goals.
           </p>
         </div>
 
         <div className="page-actions">
-          <div className="budget-month-nav" role="group" aria-label="Budget month selector">
+          <div className="budget-month-nav" role="group" aria-label="Budget period selector">
             <button
               type="button"
               className="btn btn-secondary btn-sm btn-icon"
               onClick={() => {
-                const nextMonth = shiftMonthYYYYMM(month, -1);
-                setMonth(nextMonth);
-                setSelectedDate((prev) => clampDateToMonth(prev, nextMonth));
+                const nextPeriod = shiftBudgetPeriod(month, -1);
+                setMonth(nextPeriod);
+                setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
               }}
-              aria-label="Previous month"
-              title="Previous month"
+              aria-label={/^\d{4}$/.test(month) ? 'Previous year' : 'Previous month'}
+              title={/^\d{4}$/.test(month) ? 'Previous year' : 'Previous month'}
             >
               <ChevronLeft size={16} />
             </button>
-            <input
-              type="month"
-              className="input input-sm budget-month-input tabular-nums"
+            <MonthYearPopover
               value={month}
-              onChange={(e) => {
-                if (/^\d{4}-\d{2}$/.test(e.target.value)) {
-                  const nextMonth = e.target.value;
-                  setMonth(nextMonth);
-                  setSelectedDate((prev) => clampDateToMonth(prev, nextMonth));
-                }
+              onSelectPeriod={(nextPeriod) => {
+                setMonth(nextPeriod);
+                setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
               }}
-              aria-label="Select budget month"
-            />
-            <ScrollCalendarPopover
-              selectedDate={selectedDate}
-              todayDate={defaultAsOfDate}
-              onSelectDate={(iso) => {
-                setSelectedDate(iso);
-                setMonth(iso.slice(0, 7));
-              }}
-              ariaLabel="Open calendar to select day"
+              ariaLabel="Select budget month or whole year"
             />
             <button
               type="button"
               className="btn btn-secondary btn-sm btn-icon"
               onClick={() => {
-                const nextMonth = shiftMonthYYYYMM(month, 1);
-                setMonth(nextMonth);
-                setSelectedDate((prev) => clampDateToMonth(prev, nextMonth));
+                const nextPeriod = shiftBudgetPeriod(month, 1);
+                setMonth(nextPeriod);
+                setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
               }}
-              aria-label="Next month"
-              title="Next month"
+              aria-label={/^\d{4}$/.test(month) ? 'Next year' : 'Next month'}
+              title={/^\d{4}$/.test(month) ? 'Next year' : 'Next month'}
             >
               <ChevronRight size={16} />
             </button>
           </div>
 
-          {month !== defaultMonth || selectedDate !== defaultAsOfDate ? (
+          {month !== defaultMonth ? (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
@@ -1169,77 +1192,91 @@ export function BudgetPage() {
       ) : overview ? (
         <>
           {/* Top KPI Row */}
-          <div className="kpi-grid">
-            <KpiCard
-              label="Monthly Net Salary"
-              amount={salarySummary.monthlyNetCad}
-              subtitle={
-                salaryProfile ? (
-                  <span>
-                    <MoneyText amount={salarySummary.monthlyGrossCad} /> gross ·{' '}
-                    {getPayFrequencyLabel(salaryProfile.payFrequency)}
-                    {salarySummary.monthlyEmployerMatchCad > 0 ? ' · Match incl.' : ''}
-                  </span>
-                ) : (
-                  'Configure in Salary Studio'
-                )
-              }
-            />
+          {(() => {
+            const isYearly = /^\d{4}$/.test(month);
+            const expectedNetForPeriod = isYearly
+              ? round2(salarySummary.monthlyNetCad * 12)
+              : salarySummary.monthlyNetCad;
+            const expectedGrossForPeriod = isYearly
+              ? round2(salarySummary.monthlyGrossCad * 12)
+              : salarySummary.monthlyGrossCad;
 
-            <KpiCard
-              label="Actual Month Income"
-              amount={actualIncome}
-              subtitle={
-                salarySummary.monthlyNetCad > 0 ? (
-                  <span>
-                    vs <MoneyText amount={salarySummary.monthlyNetCad} /> expected net
-                  </span>
-                ) : (
-                  `Deposits in ${formatDate(month, 'short')}`
-                )
-              }
-            />
+            return (
+              <div className="kpi-grid">
+                <KpiCard
+                  label={isYearly ? 'Annual Net Salary' : 'Monthly Net Salary'}
+                  amount={expectedNetForPeriod}
+                  subtitle={
+                    salaryProfile ? (
+                      <span>
+                        <MoneyText amount={expectedGrossForPeriod} /> gross ·{' '}
+                        {getPayFrequencyLabel(salaryProfile.payFrequency)}
+                        {salarySummary.monthlyEmployerMatchCad > 0 ? ' · Match incl.' : ''}
+                      </span>
+                    ) : (
+                      'Configure in Salary Studio'
+                    )
+                  }
+                />
 
-            <KpiCard
-              label="Budget vs Spent"
-              amount={totalSpent}
-              delta={formatPct(budgetUtilizationPct, false, 1)}
-              deltaTone={
-                budgetUtilizationPct > 100
-                  ? 'negative'
-                  : budgetUtilizationPct > 88
-                    ? 'warning'
-                    : 'positive'
-              }
-              deltaLabel="used"
-              subtitle={
-                <span>
-                  of <MoneyText amount={totalBudgeted} /> budgeted
-                </span>
-              }
-            />
+                <KpiCard
+                  label={isYearly ? 'Actual Year Income' : 'Actual Month Income'}
+                  amount={actualIncome}
+                  subtitle={
+                    expectedNetForPeriod > 0 ? (
+                      <span>
+                        vs <MoneyText amount={expectedNetForPeriod} /> expected net
+                      </span>
+                    ) : (
+                      `Deposits in ${isYearly ? month : formatDate(month, 'short')}`
+                    )
+                  }
+                />
 
-            <KpiCard
-              label="Net Savings & Rate"
-              value={<MoneyText amount={netSavings} signed colorize />}
-              delta={actualIncome > 0 ? formatPct(savingsRatePct, false, 1) : '—'}
-              deltaTone={
-                actualIncome <= 0
-                  ? 'neutral'
-                  : savingsRatePct >= 20
-                    ? 'positive'
-                    : savingsRatePct >= 0
-                      ? 'warning'
-                      : 'negative'
-              }
-              deltaLabel={actualIncome > 0 ? 'savings rate' : undefined}
-              subtitle={
-                monthPacing.state === 'current'
-                  ? `As of day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
-                  : formatDate(month, 'long')
-              }
-            />
-          </div>
+                <KpiCard
+                  label="Budget vs Spent"
+                  amount={totalSpent}
+                  delta={formatPct(budgetUtilizationPct, false, 1)}
+                  deltaTone={
+                    budgetUtilizationPct > 100
+                      ? 'negative'
+                      : budgetUtilizationPct > 88
+                        ? 'warning'
+                        : 'positive'
+                  }
+                  deltaLabel="used"
+                  subtitle={
+                    <span>
+                      of <MoneyText amount={totalBudgeted} /> budgeted
+                    </span>
+                  }
+                />
+
+                <KpiCard
+                  label="Net Savings & Rate"
+                  value={<MoneyText amount={netSavings} signed colorize />}
+                  delta={actualIncome > 0 ? formatPct(savingsRatePct, false, 1) : '—'}
+                  deltaTone={
+                    actualIncome <= 0
+                      ? 'neutral'
+                      : savingsRatePct >= 20
+                        ? 'positive'
+                        : savingsRatePct >= 0
+                          ? 'warning'
+                          : 'negative'
+                  }
+                  deltaLabel={actualIncome > 0 ? 'savings rate' : undefined}
+                  subtitle={
+                    monthPacing.state === 'current'
+                      ? `As of day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
+                      : isYearly
+                        ? `Full year ${month}`
+                        : formatDate(month, 'long')
+                  }
+                />
+              </div>
+            );
+          })()}
 
           <RecommendationsBox
             title="Budget Recommendations"
@@ -1632,13 +1669,15 @@ export function BudgetPage() {
               <>
                 <div className="budget-categories-list">
                   {visibleCategories.map((cat) => {
+                    const isYearly = /^\d{4}$/.test(month);
+                    const periodLimit = isYearly ? round2(cat.monthlyLimit * 12) : cat.monthlyLimit;
                     const pacingStatus: BudgetPacingStatus =
                       'pacingStatus' in cat &&
                       (cat as Partial<PacingBudgetCategoryStatus>).pacingStatus
                         ? (cat as PacingBudgetCategoryStatus).pacingStatus
                         : computeFallbackPacingStatus(
                             cat.spentCad,
-                            cat.monthlyLimit,
+                            periodLimit,
                             monthPacing.elapsedRatio,
                           );
                     const badgeProps = getPacingBadgeProps(pacingStatus);
@@ -1718,9 +1757,13 @@ export function BudgetPage() {
                                 type="button"
                                 className="budget-limit-btn"
                                 onClick={() => startInlineLimitEdit(cat)}
-                                title="Click to quick-edit monthly limit"
+                                title={
+                                  isYearly
+                                    ? `Annual limit (${cat.monthlyLimit}/mo × 12) — click to edit monthly limit`
+                                    : 'Click to quick-edit monthly limit'
+                                }
                               >
-                                <MoneyText amount={cat.monthlyLimit} />
+                                <MoneyText amount={periodLimit} />
                                 <Pencil size={12} className="text-muted" />
                               </button>
                             )}

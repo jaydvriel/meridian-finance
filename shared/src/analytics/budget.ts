@@ -150,13 +150,44 @@ function computeMonthElapsedRatio(monthYYYYMM: string, asOfDate?: string): numbe
   return round4(clampedDay / daysInMonth);
 }
 
+function computeYearElapsedRatio(yearYYYY: string, asOfDate?: string): number {
+  const year = Number(yearYYYY);
+  if (!Number.isFinite(year)) {
+    return 1;
+  }
+
+  const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const refYear = Number(refDate.slice(0, 4));
+  if (Number.isFinite(refYear)) {
+    if (year < refYear) return 1;
+    if (year > refYear) return 0;
+  }
+
+  const startMs = Date.UTC(year, 0, 1);
+  const endMs = Date.UTC(year + 1, 0, 1);
+  const daysInYear = Math.round((endMs - startMs) / 86400000);
+
+  const refMonth = Number(refDate.slice(5, 7));
+  const refDay = Number(refDate.slice(8, 10));
+  if (!Number.isFinite(refMonth) || !Number.isFinite(refDay)) {
+    return 1;
+  }
+  const refMs = Date.UTC(year, refMonth - 1, refDay);
+  const dayOfYear = Math.min(daysInYear, Math.max(1, Math.floor((refMs - startMs) / 86400000) + 1));
+  return round4(dayOfYear / daysInYear);
+}
+
 export function computeMonthlyBudgetSummary(
   transactions: Transaction[],
   categories: BudgetCategory[],
   monthYYYYMM: string,
   asOfDate?: string,
 ): MonthlyBudgetSummary {
-  const monthElapsedRatio = computeMonthElapsedRatio(monthYYYYMM, asOfDate);
+  const isYearly = /^\d{4}$/.test(monthYYYYMM);
+  const limitMultiplier = isYearly ? 12 : 1;
+  const monthElapsedRatio = isYearly
+    ? computeYearElapsedRatio(monthYYYYMM, asOfDate)
+    : computeMonthElapsedRatio(monthYYYYMM, asOfDate);
 
   const nonTransferTxs = transactions.filter(
     (tx) =>
@@ -208,26 +239,27 @@ export function computeMonthlyBudgetSummary(
 
   const enrichedCategories: PacingBudgetCategoryStatus[] = sortedCategories.map((cat) => {
     const catKey = cat.name.trim().toLowerCase();
+    const periodLimit = round2(Math.max(0, cat.monthlyLimit) * limitMultiplier);
     const spentCad = round2(Math.max(0, spentByCategoryKey.get(catKey) ?? 0));
-    const remainingCad = round2(cat.monthlyLimit - spentCad);
+    const remainingCad = round2(periodLimit - spentCad);
     const utilizationPct =
-      cat.monthlyLimit > 0
-        ? round4((spentCad / cat.monthlyLimit) * 100)
+      periodLimit > 0
+        ? round4((spentCad / periodLimit) * 100)
         : spentCad > 0
           ? 100
           : 0;
 
     let pacingRatio = 0;
-    if (cat.monthlyLimit > 0 && monthElapsedRatio > 0) {
-      pacingRatio = round4(spentCad / (cat.monthlyLimit * monthElapsedRatio));
-    } else if (cat.monthlyLimit > 0 && monthElapsedRatio === 0) {
-      pacingRatio = spentCad > 0 ? round4(spentCad / cat.monthlyLimit) : 0;
+    if (periodLimit > 0 && monthElapsedRatio > 0) {
+      pacingRatio = round4(spentCad / (periodLimit * monthElapsedRatio));
+    } else if (periodLimit > 0 && monthElapsedRatio === 0) {
+      pacingRatio = spentCad > 0 ? round4(spentCad / periodLimit) : 0;
     } else if (spentCad > 0) {
       pacingRatio = 1;
     }
 
     let pacingStatus: BudgetPacingStatus = 'on_track';
-    if (cat.monthlyLimit > 0 ? spentCad > cat.monthlyLimit : spentCad > 0) {
+    if (periodLimit > 0 ? spentCad > periodLimit : spentCad > 0) {
       pacingStatus = 'over';
     } else if (pacingRatio > 1.05) {
       pacingStatus = 'watch';
@@ -244,24 +276,24 @@ export function computeMonthlyBudgetSummary(
   });
 
   const totalBudgetedCad = round2(
-    sortedCategories.reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+    sortedCategories.reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
   );
 
   const budgetedByBucket = {
     needs: round2(
       sortedCategories
         .filter((c) => c.bucket === 'needs')
-        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
     ),
     wants: round2(
       sortedCategories
         .filter((c) => c.bucket === 'wants')
-        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
     ),
     savings: round2(
       sortedCategories
         .filter((c) => c.bucket === 'savings')
-        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
     ),
   };
 
