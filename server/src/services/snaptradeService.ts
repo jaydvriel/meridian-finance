@@ -22,9 +22,27 @@ import type {
 const SNAPTRADE_BASE_URL = 'https://api.snaptrade.com';
 
 interface StoredSnapTradeUser {
-  userId: string;
-  userSecret: string;
+  mode?: 'personal' | 'commercial';
+  clientId?: string;
+  userId?: string;
+  userSecret?: string;
 }
+
+type SnapTradeResolvedAuth =
+  | {
+      mode: 'personal';
+      clientId: string;
+      authQuery: Record<string, never>;
+      stored: StoredSnapTradeUser;
+    }
+  | {
+      mode: 'commercial';
+      clientId: string;
+      userId: string;
+      userSecret: string;
+      authQuery: { userId: string; userSecret: string };
+      stored: StoredSnapTradeUser;
+    };
 
 interface ConnectionRow {
   id: string;
@@ -54,15 +72,23 @@ interface SnapTradeAccountPayload {
     [key: string]: unknown;
   } | null;
   balance?: {
-    total?: { amount?: number | null; currency?: string | null } | null;
-    cash?: { amount?: number | null; currency?: string | null } | null;
+    total?: { amount?: number | string | null; currency?: string | null } | null;
+    cash?: { amount?: number | string | null; currency?: string | null } | null;
   } | null;
 }
 
 interface SnapTradeBalancePayload {
   currency?: { code?: string | null } | string | null;
-  cash?: number | null;
-  buying_power?: number | null;
+  cash?: number | string | null;
+  amount?: number | string | null;
+  buying_power?: number | string | null;
+}
+
+interface SnapTradeBalancesV2Payload {
+  cash?: SnapTradeBalancePayload[] | null;
+  results?: SnapTradeBalancePayload[] | null;
+  data?: SnapTradeBalancePayload[] | null;
+  net_value?: { amount?: number | string | null; currency?: string | null } | null;
 }
 
 interface SnapTradeSymbolObject {
@@ -72,16 +98,29 @@ interface SnapTradeSymbolObject {
   description?: string | null;
   currency?: { code?: string | null } | string | null;
   type?: { code?: string | null; description?: string | null } | string | null;
-  exchange?: { code?: string | null; suffix?: string | null } | null;
+  exchange?: { code?: string | null; suffix?: string | null } | string | null;
+}
+
+interface SnapTradeV2Instrument {
+  kind?: string | null;
+  id?: string;
+  symbol?: string | null;
+  raw_symbol?: string | null;
+  description?: string | null;
+  currency?: { code?: string | null } | string | null;
+  exchange?: string | { code?: string | null } | null;
 }
 
 interface SnapTradePositionPayload {
-  symbol: string | SnapTradeSymbolObject;
-  units?: number | null;
-  price?: number | null;
-  open_pnl?: number | null;
-  average_purchase_price?: number | null;
+  instrument?: SnapTradeV2Instrument | null;
+  symbol?: string | SnapTradeSymbolObject;
+  units?: number | string | null;
+  price?: number | string | null;
+  cost_basis?: number | string | null;
+  average_purchase_price?: number | string | null;
+  open_pnl?: number | string | null;
   currency?: { code?: string | null } | string | null;
+  cash_equivalent?: boolean;
 }
 
 interface SnapTradeActivityPayload {
@@ -94,12 +133,12 @@ interface SnapTradeActivityPayload {
   date?: string | null;
   symbol?: string | SnapTradeSymbolObject | null;
   description?: string | null;
-  units?: number | null;
-  quantity?: number | null;
-  price?: number | null;
-  amount?: number | null;
-  fee?: number | null;
-  fees?: number | null;
+  units?: number | string | null;
+  quantity?: number | string | null;
+  price?: number | string | null;
+  amount?: number | string | null;
+  fee?: number | string | null;
+  fees?: number | string | null;
   currency?: { code?: string | null } | string | null;
 }
 
@@ -107,6 +146,19 @@ export type SnapTradeQueryInput =
   | string
   | URLSearchParams
   | Record<string, string | number | boolean | undefined | null>;
+
+function toFiniteNumber(value: unknown): number | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
@@ -202,10 +254,11 @@ function snaptradeUserSettingKey(workspace: Workspace): string {
   return `snaptrade_user_${workspace}`;
 }
 
-export function getStoredSnapTradeUser(
+export function getStoredSnapTradeAuth(
   db: DatabaseSync,
   workspace: Workspace,
-): StoredSnapTradeUser | null {
+  currentClientId?: string,
+): SnapTradeResolvedAuth | null {
   const row = normalizeRow<{ value: string }>(
     db
       .prepare(`SELECT value FROM app_settings WHERE key = ?`)
@@ -214,13 +267,49 @@ export function getStoredSnapTradeUser(
   if (!row?.value) return null;
   try {
     const parsed = decryptSecret<StoredSnapTradeUser>(row.value);
-    if (parsed?.userId && parsed?.userSecret) {
-      return parsed;
+    if (!parsed) return null;
+    if (currentClientId && parsed.clientId && parsed.clientId !== currentClientId) {
+      return null;
+    }
+    const effectiveClientId = parsed.clientId || currentClientId || '';
+    if (parsed.mode === 'personal') {
+      return {
+        mode: 'personal',
+        clientId: effectiveClientId,
+        authQuery: {},
+        stored: { mode: 'personal', clientId: effectiveClientId },
+      };
+    }
+    if (parsed.userId && parsed.userSecret) {
+      return {
+        mode: 'commercial',
+        clientId: effectiveClientId,
+        userId: parsed.userId,
+        userSecret: parsed.userSecret,
+        authQuery: { userId: parsed.userId, userSecret: parsed.userSecret },
+        stored: {
+          mode: 'commercial',
+          clientId: effectiveClientId,
+          userId: parsed.userId,
+          userSecret: parsed.userSecret,
+        },
+      };
     }
     return null;
   } catch {
     return null;
   }
+}
+
+export function getStoredSnapTradeUser(
+  db: DatabaseSync,
+  workspace: Workspace,
+): { userId: string; userSecret: string } | null {
+  const auth = getStoredSnapTradeAuth(db, workspace);
+  if (auth?.mode === 'commercial') {
+    return { userId: auth.userId, userSecret: auth.userSecret };
+  }
+  return null;
 }
 
 function saveSnapTradeUser(
@@ -246,6 +335,12 @@ class SnapTradeHttpError extends Error {
     this.name = 'SnapTradeHttpError';
     this.status = status;
   }
+}
+
+function isPersonalKeyRegisterError(err: unknown): boolean {
+  if (!(err instanceof SnapTradeHttpError)) return false;
+  if (err.status !== 400 && err.status !== 403) return false;
+  return /personal|registerUser is not available|provisioned.*automatically/i.test(err.message);
 }
 
 async function callSnapTrade<T>(
@@ -292,11 +387,14 @@ async function callSnapTrade<T>(
     }
 
     if (!response.ok) {
-      const errObj = parsed as { detail?: string; message?: string };
-      throw new SnapTradeHttpError(
-        response.status,
-        errObj.detail || errObj.message || `SnapTrade API HTTP ${response.status}`,
-      );
+      const errObj = parsed as { detail?: unknown; message?: unknown };
+      const detailMsg =
+        typeof errObj.detail === 'string'
+          ? errObj.detail
+          : typeof errObj.message === 'string'
+            ? errObj.message
+            : `SnapTrade API HTTP ${response.status}`;
+      throw new SnapTradeHttpError(response.status, detailMsg);
     }
 
     return parsed as T;
@@ -311,13 +409,13 @@ async function callSnapTrade<T>(
   }
 }
 
-async function ensureSnapTradeUser(
+async function ensureSnapTradeAuth(
   db: DatabaseSync,
   workspace: Workspace,
   clientId: string,
   consumerKey: string,
-): Promise<StoredSnapTradeUser> {
-  const existing = getStoredSnapTradeUser(db, workspace);
+): Promise<SnapTradeResolvedAuth> {
+  const existing = getStoredSnapTradeAuth(db, workspace, clientId);
   if (existing) {
     return existing;
   }
@@ -339,13 +437,32 @@ async function ensureSnapTradeUser(
         'SnapTrade did not return a userSecret.',
       );
     }
-    const user: StoredSnapTradeUser = {
+    const stored: StoredSnapTradeUser = {
+      mode: 'commercial',
+      clientId,
       userId: registered.userId || userId,
       userSecret: registered.userSecret,
     };
-    saveSnapTradeUser(db, workspace, user);
-    return user;
+    saveSnapTradeUser(db, workspace, stored);
+    return {
+      mode: 'commercial',
+      clientId,
+      userId: stored.userId!,
+      userSecret: stored.userSecret!,
+      authQuery: { userId: stored.userId!, userSecret: stored.userSecret! },
+      stored,
+    };
   } catch (err) {
+    if (isPersonalKeyRegisterError(err)) {
+      const stored: StoredSnapTradeUser = { mode: 'personal', clientId };
+      saveSnapTradeUser(db, workspace, stored);
+      return {
+        mode: 'personal',
+        clientId,
+        authQuery: {},
+        stored,
+      };
+    }
     if (err instanceof ConnectorError) throw err;
     throw new ConnectorError(
       502,
@@ -361,7 +478,7 @@ export async function createSnapTradePortalUrl(
   req: SnapTradePortalUrlRequest,
 ): Promise<SnapTradePortalUrlResponse> {
   const { clientId, consumerKey } = getSnapTradeCredentialsOrThrow(db);
-  const user = await ensureSnapTradeUser(db, workspace, clientId, consumerKey);
+  const auth = await ensureSnapTradeAuth(db, workspace, clientId, consumerKey);
 
   const brokerInput = req.broker?.trim();
   const body: Record<string, unknown> = {
@@ -380,7 +497,7 @@ export async function createSnapTradePortalUrl(
       '/api/v1/snapTrade/login',
       clientId,
       consumerKey,
-      { userId: user.userId, userSecret: user.userSecret },
+      auth.authQuery,
       body,
     );
     const redirectUri = res.redirectURI || res.redirectUri;
@@ -418,6 +535,20 @@ function inferSubtypeFromSnapTradeAccount(acct: SnapTradeAccountPayload): Accoun
   return 'non_reg';
 }
 
+function applyExchangeSuffix(symbol: string, exchangeCode: string | null): string {
+  if (!symbol || symbol.includes('.') || !exchangeCode) {
+    return symbol;
+  }
+  const ex = exchangeCode.trim().toUpperCase();
+  if (/^(TSX|TSE|XTSE|NEO|NEOE)$/.test(ex)) {
+    return `${symbol}.TO`;
+  }
+  if (/^(TSXV|XTSX)$/.test(ex)) {
+    return `${symbol}.V`;
+  }
+  return symbol;
+}
+
 function normalizeSnapTradeSymbol(raw: string | SnapTradeSymbolObject): {
   symbol: string;
   name: string;
@@ -434,7 +565,7 @@ function normalizeSnapTradeSymbol(raw: string | SnapTradeSymbolObject): {
   let description: string | null | undefined = raw.description;
   let currencyCode = extractCode(raw.currency);
   let typeCode = typeof raw.type === 'string' ? raw.type : raw.type?.code ?? null;
-  let exchangeCode = raw.exchange?.code ?? null;
+  let exchangeCode = typeof raw.exchange === 'string' ? raw.exchange : raw.exchange?.code ?? null;
 
   // Unwrap nested SnapTrade UniversalSymbol inside PositionSymbol
   while (current) {
@@ -443,13 +574,17 @@ function normalizeSnapTradeSymbol(raw: string | SnapTradeSymbolObject): {
       description = current.description ?? description;
       currencyCode = extractCode(current.currency) ?? currencyCode;
       typeCode = (typeof current.type === 'string' ? current.type : current.type?.code) ?? typeCode;
-      exchangeCode = current.exchange?.code ?? exchangeCode;
+      exchangeCode =
+        (typeof current.exchange === 'string' ? current.exchange : current.exchange?.code) ??
+        exchangeCode;
       break;
     } else if (current.symbol && typeof current.symbol === 'object') {
       description = current.description ?? description;
       currencyCode = extractCode(current.currency) ?? currencyCode;
       typeCode = (typeof current.type === 'string' ? current.type : current.type?.code) ?? typeCode;
-      exchangeCode = current.exchange?.code ?? exchangeCode;
+      exchangeCode =
+        (typeof current.exchange === 'string' ? current.exchange : current.exchange?.code) ??
+        exchangeCode;
       current = current.symbol;
     } else {
       innerSymbol = current.raw_symbol;
@@ -457,15 +592,8 @@ function normalizeSnapTradeSymbol(raw: string | SnapTradeSymbolObject): {
     }
   }
 
-  let symbol = (innerSymbol || raw.raw_symbol || '').trim().toUpperCase();
-  if (
-    symbol &&
-    !symbol.includes('.') &&
-    exchangeCode &&
-    /^(TSX|TSE|XTSE|TSXV|NEO)$/i.test(exchangeCode)
-  ) {
-    symbol = `${symbol}.TO`;
-  }
+  const baseSymbol = (innerSymbol || raw.raw_symbol || '').trim().toUpperCase();
+  const symbol = applyExchangeSuffix(baseSymbol, exchangeCode);
 
   const currency: Currency | null =
     currencyCode?.toUpperCase() === 'USD'
@@ -482,12 +610,59 @@ function normalizeSnapTradeSymbol(raw: string | SnapTradeSymbolObject): {
   };
 }
 
+function normalizeSnapTradePositionSymbol(pos: SnapTradePositionPayload): {
+  symbol: string;
+  name: string;
+  currency: Currency | null;
+  typeCode: string | null;
+  isCashInstrument: boolean;
+} {
+  const inst = pos.instrument;
+  if (inst) {
+    const kind = inst.kind?.trim().toLowerCase() ?? null;
+    if (kind === 'cash') {
+      return {
+        symbol: '',
+        name: 'Cash',
+        currency: null,
+        typeCode: 'cash',
+        isCashInstrument: true,
+      };
+    }
+    const exchangeCode =
+      typeof inst.exchange === 'string' ? inst.exchange : inst.exchange?.code ?? null;
+    const baseSymbol = (inst.symbol || inst.raw_symbol || '').trim().toUpperCase();
+    const symbol = applyExchangeSuffix(baseSymbol, exchangeCode);
+    const curCode = extractCode(inst.currency)?.toUpperCase();
+    const currency: Currency | null = curCode === 'USD' ? 'USD' : curCode === 'CAD' ? 'CAD' : null;
+    return {
+      symbol,
+      name: inst.description?.trim() || symbol,
+      currency,
+      typeCode: kind,
+      isCashInstrument: false,
+    };
+  }
+
+  if (pos.symbol) {
+    return { ...normalizeSnapTradeSymbol(pos.symbol), isCashInstrument: false };
+  }
+
+  return {
+    symbol: '',
+    name: '',
+    currency: null,
+    typeCode: null,
+    isCashInstrument: false,
+  };
+}
+
 function inferAssetClass(symbol: string, typeCode: string | null): HoldingAssetClass {
   const sym = symbol.toUpperCase();
   if (['CASH.TO', 'CBIL.TO', 'PSA.TO', 'CSAV.TO', 'HSAV.TO'].includes(sym)) {
     return 'cash_equiv';
   }
-  if (['VAB.TO', 'ZAG.TO', 'XBB.TO', 'BND'].includes(sym) || typeCode === 'bnd') {
+  if (['VAB.TO', 'ZAG.TO', 'XBB.TO', 'BND'].includes(sym) || typeCode === 'bnd' || typeCode === 'bond') {
     return 'fixed_income';
   }
   if (sym.endsWith('.UN') || typeCode === 'reit') {
@@ -552,34 +727,62 @@ function mapConnectionRow(db: DatabaseSync, row: ConnectionRow): ConnectionItem 
   };
 }
 
+function extractBalancesArray(raw: unknown): SnapTradeBalancePayload[] {
+  if (Array.isArray(raw)) {
+    return raw as SnapTradeBalancePayload[];
+  }
+  if (raw && typeof raw === 'object') {
+    const obj = raw as SnapTradeBalancesV2Payload;
+    if (Array.isArray(obj.cash)) return obj.cash;
+    if (Array.isArray(obj.results)) return obj.results;
+    if (Array.isArray(obj.data)) return obj.data;
+  }
+  return [];
+}
+
 export async function syncSnapTradeAccount(
   db: DatabaseSync,
   workspace: Workspace,
 ): Promise<ConnectionSyncResponse> {
   const { clientId, consumerKey } = getSnapTradeCredentialsOrThrow(db);
-  const user = getStoredSnapTradeUser(db, workspace);
-  if (!user) {
-    throw new ConnectorError(
-      400,
-      'SNAPTRADE_USER_NOT_REGISTERED',
-      'SnapTrade user is not connected yet. Generate a SnapTrade Portal URL and link your brokerage first.',
-    );
-  }
+  const storedAuth = getStoredSnapTradeAuth(db, workspace, clientId);
+  let resolvedAuth: SnapTradeResolvedAuth =
+    storedAuth ?? {
+      mode: 'personal',
+      clientId,
+      authQuery: {},
+      stored: { mode: 'personal', clientId },
+    };
 
-  const userAuth = { userId: user.userId, userSecret: user.userSecret };
   const now = new Date().toISOString();
 
   let accounts: SnapTradeAccountPayload[];
   try {
-    const raw = await callSnapTrade<SnapTradeAccountPayload[] | { data?: SnapTradeAccountPayload[] }>(
+    const raw = await callSnapTrade<
+      SnapTradeAccountPayload[] | { results?: SnapTradeAccountPayload[]; data?: SnapTradeAccountPayload[] }
+    >(
       'GET',
       '/api/v1/accounts',
       clientId,
       consumerKey,
-      userAuth,
+      resolvedAuth.authQuery,
     );
-    accounts = Array.isArray(raw) ? raw : raw.data ?? [];
+    accounts = Array.isArray(raw) ? raw : raw.results ?? raw.data ?? [];
+    if (!storedAuth) {
+      saveSnapTradeUser(db, workspace, resolvedAuth.stored);
+    }
   } catch (err) {
+    if (
+      !storedAuth &&
+      err instanceof SnapTradeHttpError &&
+      (err.status === 400 || err.status === 401 || err.status === 403)
+    ) {
+      throw new ConnectorError(
+        400,
+        'SNAPTRADE_USER_NOT_REGISTERED',
+        'SnapTrade user is not connected yet. Generate a SnapTrade Portal URL and link your brokerage first.',
+      );
+    }
     const msg = err instanceof Error ? err.message : 'Failed to fetch SnapTrade accounts';
     throw new ConnectorError(502, 'SNAPTRADE_SYNC_FAILED', msg);
   }
@@ -588,31 +791,53 @@ export async function syncSnapTradeAccount(
     accounts.map(async (acct) => {
       let balances: SnapTradeBalancePayload[] = [];
       try {
-        const b = await callSnapTrade<SnapTradeBalancePayload[] | { data?: SnapTradeBalancePayload[] }>(
+        const b = await callSnapTrade<unknown>(
           'GET',
           `/api/v1/accounts/${encodeURIComponent(acct.id)}/balances`,
           clientId,
           consumerKey,
-          userAuth,
+          resolvedAuth.authQuery,
         );
-        balances = Array.isArray(b) ? b : b.data ?? [];
+        balances = extractBalancesArray(b);
       } catch {
         // Fallback to acct.balance if balances sub-endpoint unavailable
       }
 
       let positions: SnapTradePositionPayload[] = [];
       try {
-        const p = await callSnapTrade<SnapTradePositionPayload[] | { data?: SnapTradePositionPayload[] }>(
+        const p = await callSnapTrade<
+          | SnapTradePositionPayload[]
+          | { results?: SnapTradePositionPayload[]; data?: SnapTradePositionPayload[] }
+        >(
           'GET',
-          `/api/v1/accounts/${encodeURIComponent(acct.id)}/positions`,
+          `/api/v1/accounts/${encodeURIComponent(acct.id)}/positions/all`,
           clientId,
           consumerKey,
-          userAuth,
+          resolvedAuth.authQuery,
         );
-        positions = Array.isArray(p) ? p : p.data ?? [];
+        positions = Array.isArray(p) ? p : p.results ?? p.data ?? [];
       } catch (err) {
         if (err instanceof SnapTradeHttpError && err.status === 401) {
           throw new ConnectorError(502, 'SNAPTRADE_UNAUTHORIZED', err.message);
+        }
+        if (err instanceof SnapTradeHttpError && (err.status === 404 || err.status === 405)) {
+          try {
+            const legacy = await callSnapTrade<
+              | SnapTradePositionPayload[]
+              | { results?: SnapTradePositionPayload[]; data?: SnapTradePositionPayload[] }
+            >(
+              'GET',
+              `/api/v1/accounts/${encodeURIComponent(acct.id)}/positions`,
+              clientId,
+              consumerKey,
+              resolvedAuth.authQuery,
+            );
+            positions = Array.isArray(legacy) ? legacy : legacy.results ?? legacy.data ?? [];
+          } catch (legacyErr) {
+            if (legacyErr instanceof SnapTradeHttpError && legacyErr.status === 401) {
+              throw new ConnectorError(502, 'SNAPTRADE_UNAUTHORIZED', legacyErr.message);
+            }
+          }
         }
       }
 
@@ -629,27 +854,34 @@ export async function syncSnapTradeAccount(
 
   try {
     const rawActs = await callSnapTrade<
-      SnapTradeActivityPayload[] | { data?: SnapTradeActivityPayload[] }
+      | SnapTradeActivityPayload[]
+      | { results?: SnapTradeActivityPayload[]; data?: SnapTradeActivityPayload[] }
     >('GET', '/api/v1/activities', clientId, consumerKey, {
-      ...userAuth,
+      ...resolvedAuth.authQuery,
       startDate,
       endDate,
     });
-    activities = Array.isArray(rawActs) ? rawActs : rawActs.data ?? [];
+    activities = Array.isArray(rawActs) ? rawActs : rawActs.results ?? rawActs.data ?? [];
   } catch (err) {
-    if (err instanceof SnapTradeHttpError && err.status === 404) {
+    if (
+      err instanceof SnapTradeHttpError &&
+      (err.status === 400 || err.status === 404 || err.status === 410)
+    ) {
       for (const { acct } of perAccountDetails) {
         try {
           const perAcctActs = await callSnapTrade<
-            SnapTradeActivityPayload[] | { data?: SnapTradeActivityPayload[] }
+            | SnapTradeActivityPayload[]
+            | { results?: SnapTradeActivityPayload[]; data?: SnapTradeActivityPayload[] }
           >(
             'GET',
             `/api/v1/accounts/${encodeURIComponent(acct.id)}/activities`,
             clientId,
             consumerKey,
-            { ...userAuth, startDate, endDate },
+            { ...resolvedAuth.authQuery, startDate, endDate },
           );
-          const list = Array.isArray(perAcctActs) ? perAcctActs : perAcctActs.data ?? [];
+          const list = Array.isArray(perAcctActs)
+            ? perAcctActs
+            : perAcctActs.results ?? perAcctActs.data ?? [];
           activities.push(...list);
         } catch {
           // Non-fatal
@@ -675,7 +907,7 @@ export async function syncSnapTradeAccount(
         .get(workspace) as Record<string, unknown> | undefined,
     );
 
-    const encryptedCreds = encryptSecret({ userId: user.userId, userSecret: user.userSecret });
+    const encryptedCreds = encryptSecret(resolvedAuth.stored as unknown as Record<string, unknown>);
     if (existingConn) {
       connectionId = existingConn.id;
       db.prepare(`
@@ -703,19 +935,21 @@ export async function syncSnapTradeAccount(
         balances.find(
           (b) => extractCode(b.currency)?.toUpperCase() === preferredCurrency,
         ) ??
-        balances.find((b) => typeof b.cash === 'number' && b.cash !== 0) ??
+        balances.find((b) => {
+          const val = toFiniteNumber(b.cash) ?? toFiniteNumber(b.amount);
+          return val !== null && val !== 0;
+        }) ??
         balances[0];
       const balCurrencyCode =
         extractCode(matchedBal?.currency) || acct.balance?.total?.currency || acct.balance?.cash?.currency;
       const currency: Currency =
         balCurrencyCode?.toUpperCase() === 'USD' || nameUpper.includes('USD') ? 'USD' : 'CAD';
 
-      const cashBalance =
-        matchedBal && typeof matchedBal.cash === 'number'
-          ? round2(matchedBal.cash)
-          : typeof acct.balance?.cash?.amount === 'number'
-            ? round2(acct.balance.cash.amount)
-            : 0;
+      const cashVal =
+        toFiniteNumber(matchedBal?.cash) ??
+        toFiniteNumber(matchedBal?.amount) ??
+        toFiniteNumber(acct.balance?.cash?.amount);
+      const cashBalance = cashVal !== null ? round2(cashVal) : 0;
 
       const institutionName = acct.institution_name || acct.meta?.institution_name || primaryInst;
       const accountName = acct.name?.trim() || `${institutionName} ${subtype.toUpperCase()}`;
@@ -775,11 +1009,11 @@ export async function syncSnapTradeAccount(
       const syncedSymbols = new Set<string>();
 
       for (const pos of positions) {
-        const units = Number(pos.units ?? 0);
-        if (!Number.isFinite(units) || units <= 0) continue;
+        const units = toFiniteNumber(pos.units);
+        if (units === null || units <= 0) continue;
 
-        const norm = normalizeSnapTradeSymbol(pos.symbol);
-        if (!norm.symbol) continue;
+        const norm = normalizeSnapTradePositionSymbol(pos);
+        if (norm.isCashInstrument || !norm.symbol) continue;
 
         const posCurrency: Currency =
           extractCode(pos.currency)?.toUpperCase() === 'USD'
@@ -788,8 +1022,9 @@ export async function syncSnapTradeAccount(
               ? 'CAD'
               : norm.currency ?? currency;
 
+        const posPrice = toFiniteNumber(pos.price);
         const avgCost = round4(
-          Number(pos.average_purchase_price ?? pos.price ?? 0) || 0,
+          toFiniteNumber(pos.average_purchase_price) ?? toFiniteNumber(pos.cost_basis) ?? posPrice ?? 0,
         );
         syncedSymbols.add(norm.symbol);
 
@@ -828,8 +1063,7 @@ export async function syncSnapTradeAccount(
         }
 
         // Seed quote only if missing in market_quotes
-        const posPrice = Number(pos.price ?? 0);
-        if (Number.isFinite(posPrice) && posPrice > 0) {
+        if (posPrice !== null && posPrice > 0) {
           db.prepare(`
             INSERT OR IGNORE INTO market_quotes
               (symbol, name, price, previous_close, change_pct, currency, asset_type, source, fetched_at)
@@ -866,17 +1100,12 @@ export async function syncSnapTradeAccount(
       const date = rawDate.slice(0, 10);
       const symbolInfo = act.symbol ? normalizeSnapTradeSymbol(act.symbol) : null;
       const symbol = symbolInfo?.symbol || null;
-      const rawAmount = Number(act.amount ?? 0);
+      const rawAmount = toFiniteNumber(act.amount) ?? 0;
       const actType = mapSnapTradeActivityType(act.type, rawAmount);
-      const quantity =
-        act.units !== undefined && act.units !== null
-          ? Math.abs(Number(act.units))
-          : act.quantity !== undefined && act.quantity !== null
-            ? Math.abs(Number(act.quantity))
-            : null;
-      const price =
-        act.price !== undefined && act.price !== null ? Number(act.price) : null;
-      const fees = Math.abs(Number(act.fee ?? act.fees ?? 0));
+      const parsedQty = toFiniteNumber(act.units) ?? toFiniteNumber(act.quantity);
+      const quantity = parsedQty !== null ? Math.abs(parsedQty) : null;
+      const price = toFiniteNumber(act.price);
+      const fees = Math.abs(toFiniteNumber(act.fee) ?? toFiniteNumber(act.fees) ?? 0);
       const currencyCode = extractCode(act.currency);
       const currency: Currency =
         currencyCode?.toUpperCase() === 'USD'

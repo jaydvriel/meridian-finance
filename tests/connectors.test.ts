@@ -394,6 +394,171 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     expect(xeqt.target_weight).toBe(45);
   });
 
+  it('supports SnapTrade Personal API keys (skips registerUser, omits userId/userSecret) and parses /positions/all V2 schema', async () => {
+    saveApiCredentials(db, {
+      snaptradeClientId: 'PER-TEST-S3LC',
+      snaptradeConsumerKey: 'personal-secret',
+    });
+
+    let registerUserCalls = 0;
+    let loginCalls = 0;
+    let legacyPositionsCalls = 0;
+    const seenUrls: URL[] = [];
+
+    globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      );
+      seenUrls.push(url);
+
+      const headers = new Headers(init?.headers);
+      expect(url.searchParams.get('clientId')).toBe('PER-TEST-S3LC');
+      expect(url.searchParams.get('timestamp')).toBeTruthy();
+      expect(url.searchParams.has('userId')).toBe(false);
+      expect(url.searchParams.has('userSecret')).toBe(false);
+      expect(headers.get('Signature')).toBeTruthy();
+
+      if (url.pathname === '/api/v1/snapTrade/registerUser') {
+        registerUserCalls += 1;
+        return new Response(
+          JSON.stringify({
+            detail:
+              'Personal SnapTrade keys are provisioned with their user automatically at signup. Use the OAuth bearer flow to access the API; registerUser is not available for personal keys.',
+          }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/api/v1/snapTrade/login') {
+        loginCalls += 1;
+        return new Response(
+          JSON.stringify({
+            redirectURI: 'https://app.snaptrade.com/snapTrade/redeemToken?token=personal-portal-123',
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/api/v1/accounts') {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                id: 'snap-pers-tfsa',
+                name: 'NBDB TFSA Personal',
+                number: '90881234',
+                institution_name: 'National Bank Direct Brokerage',
+                meta: { type: 'TFSA' },
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/api/v1/accounts/snap-pers-tfsa/balances') {
+        return new Response(
+          JSON.stringify({
+            cash: [{ currency: 'CAD', amount: '950.25' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/api/v1/accounts/snap-pers-tfsa/positions') {
+        legacyPositionsCalls += 1;
+        return new Response(
+          JSON.stringify({ detail: 'Endpoint retired. Use /positions/all.' }),
+          { status: 410, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/api/v1/accounts/snap-pers-tfsa/positions/all') {
+        return new Response(
+          JSON.stringify({
+            results: [
+              {
+                instrument: {
+                  kind: 'etf',
+                  symbol: 'VFV',
+                  raw_symbol: 'VFV',
+                  description: 'Vanguard S&P 500 Index ETF',
+                  currency: 'CAD',
+                  exchange: 'XTSE',
+                },
+                units: '42.5',
+                price: '148.20',
+                cost_basis: '132.40',
+                currency: 'CAD',
+              },
+              {
+                instrument: {
+                  kind: 'cash',
+                  symbol: 'CAD',
+                },
+                units: '950.25',
+                currency: 'CAD',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname.endsWith('/activities')) {
+        return new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+
+      throw new Error(`Unexpected SnapTrade URL in Personal key test: ${url.toString()}`);
+    }) as typeof fetch;
+
+    const portal1 = await createSnapTradePortalUrl(db, 'live', {});
+    expect(portal1.redirectUri).toBe(
+      'https://app.snaptrade.com/snapTrade/redeemToken?token=personal-portal-123',
+    );
+    expect(registerUserCalls).toBe(1);
+    expect(loginCalls).toBe(1);
+
+    const portal2 = await createSnapTradePortalUrl(db, 'live', {});
+    expect(portal2.redirectUri).toBe(portal1.redirectUri);
+    expect(registerUserCalls).toBe(1);
+    expect(loginCalls).toBe(2);
+
+    const syncRes = await syncSnapTradeAccount(db, 'live');
+    expect(syncRes.accountsSynced).toBe(1);
+    expect(syncRes.holdingsSynced).toBe(1);
+    expect(legacyPositionsCalls).toBe(0);
+
+    const syncedAcc = db
+      .prepare(
+        `SELECT balance, subtype FROM accounts WHERE workspace = 'live' AND external_account_id = 'snap-pers-tfsa'`,
+      )
+      .get() as { balance: number; subtype: string };
+    expect(syncedAcc.balance).toBe(950.25);
+    expect(syncedAcc.subtype).toBe('tfsa');
+
+    const vfvHoldings = db
+      .prepare(`SELECT symbol, quantity, avg_cost FROM holdings WHERE workspace = 'live' AND symbol = 'VFV.TO'`)
+      .all() as Array<{ symbol: string; quantity: number; avg_cost: number }>;
+    expect(vfvHoldings).toHaveLength(1);
+    expect(vfvHoldings[0].quantity).toBe(42.5);
+    expect(vfvHoldings[0].avg_cost).toBe(132.4);
+
+    const cashHolding = db
+      .prepare(`SELECT id FROM holdings WHERE workspace = 'live' AND symbol = 'CAD'`)
+      .get();
+    expect(cashHolding).toBeUndefined();
+
+    const directSync = await syncSnapTradeAccount(db, 'demo');
+    expect(directSync.accountsSynced).toBe(1);
+    expect(directSync.holdingsSynced).toBe(1);
+    expect(registerUserCalls).toBe(1);
+    expect(seenUrls.some((u) => u.pathname.endsWith('/positions/all'))).toBe(true);
+  });
+
   it('refreshes BoC Valet FXUSDCAD & Yahoo benchmarks and falls back gracefully offline', async () => {
     // 1. Respect fx_override & fallback
     expect(getEffectiveFxRate(db).rate).toBe(1.385);
