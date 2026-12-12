@@ -36,6 +36,7 @@ export interface AppContextValue {
   theme: ThemeMode;
   privacyBlur: boolean;
   fxRate: number;
+  fhsaEligible: boolean;
   pinEnabled: boolean;
   pinLocked: boolean;
   authMode: 'local' | 'cloud';
@@ -380,6 +381,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [applyStatus, notify]);
 
+  const fhsaEligible = Boolean(systemStatus?.fhsaEligible);
+
   const value = useMemo<AppContextValue>(
     () => ({
       systemStatus,
@@ -387,6 +390,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       theme,
       privacyBlur,
       fxRate,
+      fhsaEligible,
       pinEnabled,
       pinLocked,
       authMode,
@@ -416,6 +420,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       theme,
       privacyBlur,
       fxRate,
+      fhsaEligible,
       pinEnabled,
       pinLocked,
       authMode,

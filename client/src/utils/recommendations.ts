@@ -20,6 +20,7 @@ export interface OverviewRecommendationCallbacks {
 export function buildOverviewRecommendations(
   data: DashboardResponse,
   callbacks: OverviewRecommendationCallbacks,
+  options?: { fhsaEligible?: boolean },
 ): RecommendationItem[] {
   const items: RecommendationItem[] = [];
 
@@ -118,13 +119,17 @@ export function buildOverviewRecommendations(
 
   // 5. Registered CRA room & idle cash deployment
   const tfsaRoom = data.registeredRooms.find((r) => r.accountType === 'tfsa');
-  const fhsaRoom = data.registeredRooms.find((r) => r.accountType === 'fhsa');
+  const fhsaRoom = options?.fhsaEligible
+    ? data.registeredRooms.find((r) => r.accountType === 'fhsa')
+    : undefined;
   const topRoom =
     fhsaRoom && fhsaRoom.remainingRoom >= 500
       ? fhsaRoom
       : tfsaRoom && tfsaRoom.remainingRoom >= 500
         ? tfsaRoom
-        : data.registeredRooms.find((r) => r.remainingRoom >= 500);
+        : data.registeredRooms.find(
+            (r) => r.remainingRoom >= 500 && (options?.fhsaEligible || r.accountType !== 'fhsa'),
+          );
 
   if (topRoom && data.liquidCashCad >= 1000) {
     const deployable = Math.min(topRoom.remainingRoom, Math.round(data.liquidCashCad * 0.5));

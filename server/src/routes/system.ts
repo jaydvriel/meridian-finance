@@ -220,6 +220,9 @@ export function buildSystemStatus(
       ? listUserProfiles(db)
       : [];
 
+  const fhsaSettingKey = resolvedUser ? `fhsa_eligible_${resolvedUser.id}` : 'fhsa_eligible';
+  const fhsaEligible = readSetting(db, fhsaSettingKey) === '1';
+
   return {
     activeWorkspace,
     theme,
@@ -236,6 +239,7 @@ export function buildSystemStatus(
     fxRate,
     fxSource,
     fxOverride,
+    fhsaEligible,
   };
 }
 
@@ -903,6 +907,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
         theme: z.enum(['light', 'dark']).optional(),
         privacyBlur: z.boolean().optional(),
         fxOverride: z.number().positive().max(100).nullable().optional(),
+        fhsaEligible: z.boolean().optional(),
       })
       .parse(req.body);
 
@@ -916,6 +921,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
          SET theme = ?, privacy_blur = ?, fx_override = ?, updated_at = ?
          WHERE id = ?`,
       ).run(nextTheme, nextBlur ? 1 : 0, nextFx, new Date().toISOString(), user.id);
+
+      if (body.fhsaEligible !== undefined) {
+        upsertSetting(db, `fhsa_eligible_${user.id}`, body.fhsaEligible ? '1' : '0');
+      }
 
       const updatedUser: AuthenticatedUser = {
         ...user,
@@ -936,6 +945,9 @@ export function createSystemRouter(db: DatabaseSync): Router {
       }
       if (body.fxOverride !== undefined) {
         upsertSetting(db, 'fx_override', body.fxOverride === null ? 'null' : String(body.fxOverride));
+      }
+      if (body.fhsaEligible !== undefined) {
+        upsertSetting(db, 'fhsa_eligible', body.fhsaEligible ? '1' : '0');
       }
     });
 

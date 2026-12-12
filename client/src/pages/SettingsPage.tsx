@@ -268,6 +268,27 @@ export function SettingsPage() {
     }
   };
 
+  const [savingFhsa, setSavingFhsa] = useState(false);
+  const fhsaEligible = Boolean(systemStatus?.fhsaEligible);
+
+  const handleToggleFhsaEligible = async (nextEligible: boolean) => {
+    setSavingFhsa(true);
+    try {
+      await api.system.patchPreferences({ fhsaEligible: nextEligible });
+      notify(
+        nextEligible
+          ? 'FHSA eligibility updated: Admissible (FHSA room & recommendations enabled)'
+          : 'FHSA eligibility updated: Not admissible (FHSA hidden from recommendations)',
+        'info',
+      );
+      await refreshAll();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update FHSA eligibility', 'error');
+    } finally {
+      setSavingFhsa(false);
+    }
+  };
+
   const handleSetOrChangePin = async (e: FormEvent) => {
     e.preventDefault();
     setPinError(null);
@@ -929,6 +950,41 @@ export function SettingsPage() {
                 Canada daily exchange rate.
               </span>
             </form>
+
+            <hr className="section-divider" />
+
+            <div className="stack-sm">
+              <div className="row-between row-wrap">
+                <span className="micro-label">FHSA (First Home Savings Account)</span>
+                <StatusBadge
+                  tone={fhsaEligible ? 'positive' : 'neutral'}
+                  label={fhsaEligible ? 'Admissible' : 'Not Admissible'}
+                />
+              </div>
+
+              <label
+                className="row-sm"
+                style={{ cursor: savingFhsa ? 'wait' : 'pointer', alignItems: 'flex-start', gap: 10 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={fhsaEligible}
+                  disabled={savingFhsa}
+                  onChange={(e) => void handleToggleFhsaEligible(e.target.checked)}
+                  style={{ marginTop: 3 }}
+                />
+                <span className="stack-xs" style={{ gap: 2 }}>
+                  <span style={{ fontSize: '0.875rem', fontWeight: 500 }}>
+                    I am admissible (eligible) to open and contribute to an FHSA
+                  </span>
+                  <span className="field-hint">
+                    By default this is unchecked (not admissible). Check this only if you are a
+                    Canadian resident aged 18+ and a qualifying first-time home buyer. When
+                    unchecked, FHSA room tracking and FHSA recommendations are hidden.
+                  </span>
+                </span>
+              </label>
+            </div>
           </div>
         </section>
 

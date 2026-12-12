@@ -226,7 +226,7 @@ function loadPlaidLinkScript(): Promise<void> {
 }
 
 export function AccountsPage() {
-  const { workspace, refreshKey, fxRate, refreshAll, notify } = useApp();
+  const { workspace, refreshKey, fxRate, fhsaEligible, refreshAll, notify } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const rawTab = searchParams.get('tab');
@@ -555,7 +555,7 @@ export function AccountsPage() {
   }, [registeredRooms]);
 
   const roomsForYear = useMemo(() => {
-    return REGISTERED_TYPES.map((meta) => {
+    return REGISTERED_TYPES.filter((meta) => fhsaEligible || meta.type !== 'fhsa').map((meta) => {
       const found = registeredRooms.find(
         (r) => r.taxYear === selectedTaxYear && r.accountType === meta.type,
       );
@@ -580,7 +580,7 @@ export function AccountsPage() {
       };
       return { meta, room: placeholder, configured: false };
     });
-  }, [registeredRooms, selectedTaxYear, workspace]);
+  }, [registeredRooms, selectedTaxYear, workspace, fhsaEligible]);
 
   const openEditRoomModal = (room: DashboardRegisteredRoomSummary) => {
     setRoomType(room.accountType);

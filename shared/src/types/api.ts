@@ -63,6 +63,7 @@ export interface SystemStatusResponse {
   fxRate: number;
   fxSource: string;
   fxOverride: number | null;
+  fhsaEligible: boolean;
 }
 
 export interface SwitchWorkspaceRequest {
@@ -73,6 +74,7 @@ export interface PatchPreferencesRequest {
   theme?: ThemeMode;
   privacyBlur?: boolean;
   fxOverride?: number | null;
+  fhsaEligible?: boolean;
 }
 
 export interface SetPinRequest {

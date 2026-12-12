@@ -182,7 +182,7 @@ function OverviewSkeleton() {
 }
 
 export function OverviewPage() {
-  const { workspace, refreshKey, fxRate, refreshAll, notify } = useApp();
+  const { workspace, refreshKey, fxRate, fhsaEligible, refreshAll, notify } = useApp();
   const navigate = useNavigate();
   const gradientPrefix = useId().replace(/:/g, '');
 
@@ -302,10 +302,10 @@ export function OverviewPage() {
   const sortedRooms = useMemo(() => {
     if (!data) return [];
     const order: Record<string, number> = { tfsa: 0, rrsp: 1, fhsa: 2 };
-    return [...data.registeredRooms].sort(
-      (a, b) => (order[a.accountType] ?? 9) - (order[b.accountType] ?? 9),
-    );
-  }, [data]);
+    return [...data.registeredRooms]
+      .filter((r) => fhsaEligible || r.accountType !== 'fhsa')
+      .sort((a, b) => (order[a.accountType] ?? 9) - (order[b.accountType] ?? 9));
+  }, [data, fhsaEligible]);
 
   const accountNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -600,7 +600,7 @@ export function OverviewPage() {
           <RecommendationsBox
             title="Recommended Actions"
             subtitle="Concrete steps tailored to your current balances, cash flow, and CRA room"
-            items={buildOverviewRecommendations(data, { onNavigate: navigate })}
+            items={buildOverviewRecommendations(data, { onNavigate: navigate }, { fhsaEligible })}
           />
 
           {/* Chart + Cash-Flow & 50/30/20 Buckets */}
