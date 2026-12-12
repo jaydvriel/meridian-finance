@@ -62,7 +62,6 @@
   padding: 16px 18px;
   border-radius: var(--radius-md);
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
 }
 
 .overview-split-bar {
@@ -105,7 +104,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-secondary);
 }
@@ -135,7 +134,7 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text-secondary);
   white-space: nowrap;
@@ -158,12 +157,10 @@
 }
 
 .overview-tooltip-date {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-muted);
   margin-bottom: 6px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
 }
 
 .overview-tooltip-row {
@@ -190,7 +187,6 @@
   padding: 12px 14px;
   border-radius: var(--radius-md);
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
 }
 
 .overview-cashflow-cell {
@@ -238,7 +234,6 @@
   padding: 16px 18px;
   border-radius: var(--radius-md);
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
 }
 
 .overview-room-remaining {
@@ -261,7 +256,7 @@
 }
 
 .overview-tx-sub {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   margin-top: 2px;
 }

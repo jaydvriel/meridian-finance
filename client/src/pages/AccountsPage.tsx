@@ -869,7 +869,7 @@ export function AccountsPage() {
         const res = await api.connections.syncPlaid(conn.id);
         if (res.connection.status === 'needs_reauth') {
           notify(
-            'National Bank 2FA expired — use Reconnect (Plaid Update Mode) to refresh without using another Trial Item.',
+            'National Bank 2FA expired: use Reconnect (Plaid Update Mode) to refresh without using another Trial Item.',
             'warning',
           );
         } else {
@@ -1539,8 +1539,8 @@ export function AccountsPage() {
                   className="row-between row-wrap"
                   style={{
                     padding: '10px 16px',
-                    borderBottom: '1px solid var(--border-subtle)',
-                    background: 'var(--surface-subtle)',
+                    borderBottom: '1px solid var(--border-hairline)',
+                    background: 'var(--bg-subtle)',
                     gap: '10px',
                   }}
                 >
@@ -1709,7 +1709,7 @@ export function AccountsPage() {
             <section className="card">
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">Plaid Trial — National Bank (NBC)</h2>
+                  <h2 className="card-title">Plaid Trial: National Bank (NBC)</h2>
                   <p className="card-subtitle">$0/mo · Banking, Chequing, HISA &amp; Mastercard</p>
                 </div>
                 <StatusBadge
@@ -1989,7 +1989,7 @@ export function AccountsPage() {
             <section className="card">
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">SnapTrade — NBDB Brokerage</h2>
+                  <h2 className="card-title">SnapTrade: NBDB Brokerage</h2>
                   <p className="card-subtitle">$0/mo Build / Personal · TFSA, RRSP, FHSA &amp; Non-Reg</p>
                 </div>
                 <StatusBadge
@@ -2318,7 +2318,7 @@ export function AccountsPage() {
                       onChange={(e) => setImportAccountId(e.target.value)}
                     >
                       {accounts.length === 0 ? (
-                        <option value="">No accounts — create one first</option>
+                        <option value="">No accounts: create one first</option>
                       ) : (
                         accounts.map((acc) => (
                           <option key={acc.id} value={acc.id}>

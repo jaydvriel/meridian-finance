@@ -761,7 +761,7 @@ export function PlannerPage() {
                 <div>
                   <h2 className="card-title">Model Controls</h2>
                   <p className="card-subtitle">
-                    Zero-latency sandbox — real balances are never mutated
+                    Zero-latency sandbox: real balances are never mutated
                   </p>
                 </div>
               </div>
@@ -1340,10 +1340,6 @@ export function PlannerPage() {
                         : 'Nominal future CAD balances across selected planning horizon'}
                     </p>
                   </div>
-
-                  <span className="engine-editorial-tag">
-                    Deterministic Engine · Monte Carlo &amp; Stress-Test Extensible
-                  </span>
                 </div>
 
                 <div className="card-body">

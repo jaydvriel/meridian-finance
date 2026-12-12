@@ -61,10 +61,8 @@
 }
 
 .brand-tag {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
+  font-size: var(--text-sm);
+  font-weight: 500;
   color: var(--text-muted);
   margin-top: 2px;
 }
@@ -141,7 +139,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -226,7 +224,7 @@
   border: 1px solid var(--border-hairline);
   background-color: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
 }
@@ -403,7 +401,7 @@
     padding: 4px 2px;
     border-radius: var(--radius-md);
     color: var(--text-muted);
-    font-size: 0.6875rem;
+    font-size: 0.75rem;
     font-weight: 500;
     line-height: 1.1;
     text-align: center;
@@ -450,7 +448,11 @@
   }
 
   .app-topbar .segmented-control--sm .segmented-option {
-    padding: 0 7px;
-    font-size: 0.7rem;
+    padding: 0 8px;
+    font-size: var(--text-sm);
+  }
+
+  .btn.topbar-import-btn {
+    display: none;
   }
 }

@@ -245,7 +245,6 @@
   padding: 9px 11px;
   border-radius: var(--radius-sm);
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
 }
 
 .surplus-readout-item {
@@ -539,7 +538,6 @@
   padding: 12px 14px;
   border-radius: var(--radius-md);
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
   display: flex;
   flex-direction: column;
   gap: 4px;

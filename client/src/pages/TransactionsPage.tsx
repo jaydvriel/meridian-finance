@@ -1182,9 +1182,9 @@ export function TransactionsPage() {
                           aria-pressed={tx.isTransfer}
                           title={
                             tx.transferPairId
-                              ? 'Paired internal transfer — click to unmark'
+                              ? 'Paired internal transfer: click to unmark'
                               : tx.isTransfer
-                                ? 'Marked as transfer — click to unmark'
+                                ? 'Marked as transfer: click to unmark'
                                 : 'Click to mark as internal transfer'
                           }
                         >

@@ -14,21 +14,21 @@
 
   /* Typography */
   --text-primary: #1A1E1C;
-  --text-secondary: #5A625E;
-  --text-muted: #7C847F;
+  --text-secondary: #4D5551;
+  --text-muted: #5B635E;
 
   /* Brand & Semantic Accents */
-  --accent-primary: #22825F;
-  --accent-primary-hover: #1A694C;
-  --accent-primary-soft: rgba(34, 130, 95, 0.11);
+  --accent-primary: #1B6E50;
+  --accent-primary-hover: #15573F;
+  --accent-primary-soft: rgba(27, 110, 80, 0.11);
   --accent-contrast: #FFFFFF;
 
-  --positive: #22825F;
-  --positive-soft: rgba(34, 130, 95, 0.11);
-  --negative: #B84A39;
-  --negative-soft: rgba(184, 74, 57, 0.10);
-  --warning: #B47B2B;
-  --warning-soft: rgba(180, 123, 43, 0.12);
+  --positive: #1B6E50;
+  --positive-soft: rgba(27, 110, 80, 0.11);
+  --negative: #B44332;
+  --negative-soft: rgba(180, 67, 50, 0.10);
+  --warning: #966016;
+  --warning-soft: rgba(150, 96, 22, 0.12);
   --benchmark: #2C5973;
   --benchmark-soft: rgba(44, 89, 115, 0.10);
 
@@ -51,11 +51,17 @@
   --radius-lg: 14px;
   --radius-pill: 9999px;
 
-  /* Font Families */
+  /* Font Families (strictly 2 web fonts; tabular-nums on sans for figures) */
   --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
   --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --font-numeric: 'Roboto Condensed', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-numeric: var(--font-sans);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* Disciplined 4-Step Dashboard Type Scale */
+  --text-display: clamp(1.625rem, 2.2vw, 2rem);
+  --text-heading: 1.0625rem;
+  --text-body: 0.9375rem;
+  --text-sm: 0.8125rem;
 
   /* Layout Dimensions */
   --sidebar-width: 248px;
@@ -90,8 +96,8 @@
   --border-strong: #3B4743;
 
   --text-primary: #ECE8DF;
-  --text-secondary: #9AA49E;
-  --text-muted: #727D77;
+  --text-secondary: #A7B0AB;
+  --text-muted: #8E9993;
 
   --accent-primary: #39A882;
   --accent-primary-hover: #46BC94;

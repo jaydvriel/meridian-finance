@@ -32,7 +32,6 @@
 
 .salary-metric-tile {
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   padding: 12px 14px;
   display: flex;
@@ -138,7 +137,6 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-3);
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   padding: 12px 14px;
 }
@@ -220,7 +218,6 @@
 
 .split-bucket-box {
   background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   padding: 14px 16px;
   display: flex;
@@ -392,10 +389,10 @@
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-strong);
   background-color: var(--bg-surface);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-secondary);
-  transition: all var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .recurring-toggle-btn.is-active {

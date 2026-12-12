@@ -137,7 +137,7 @@ input[type='date'] {
 
 .page-title {
   font-family: var(--font-display);
-  font-size: clamp(1.625rem, 2.2vw, 2rem);
+  font-size: var(--text-display);
   font-weight: 500;
   line-height: 1.15;
   letter-spacing: -0.025em;
@@ -145,7 +145,7 @@ input[type='date'] {
 }
 
 .page-subtitle {
-  font-size: 0.9375rem;
+  font-size: var(--text-body);
   color: var(--text-secondary);
   line-height: 1.45;
 }
@@ -160,17 +160,16 @@ input[type='date'] {
 
 .section-heading {
   font-family: var(--font-display);
-  font-size: 1.125rem;
+  font-size: var(--text-heading);
   font-weight: 500;
   letter-spacing: -0.015em;
   color: var(--text-primary);
 }
 
 .micro-label {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  letter-spacing: -0.005em;
   color: var(--text-muted);
 }
 
@@ -306,4 +305,15 @@ input[type='date'] {
   clip: rect(0, 0, 0, 0);
   white-space: nowrap;
   border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

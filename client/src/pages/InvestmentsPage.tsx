@@ -1944,7 +1944,7 @@ export function InvestmentsPage() {
                   </div>
                   {weightsDirty ? (
                     <span className="text-warning" style={{ fontSize: '0.78125rem' }}>
-                      Unsaved target weight edits — previewing live via shared rebalance engine.
+                      Unsaved target weight edits, previewing live via shared rebalance engine.
                     </span>
                   ) : null}
                 </div>

@@ -75,7 +75,7 @@ function formatTriggerLabel(fromDate: string, toDate: string): string {
     return SHORT_DATE_FMT.format(new Date(Date.UTC(y, m - 1, d)));
   };
   if (fromDate && toDate) {
-    return fromDate === toDate ? fmt(fromDate) : `${fmt(fromDate)} – ${fmt(toDate)}`;
+    return fromDate === toDate ? fmt(fromDate) : `${fmt(fromDate)} to ${fmt(toDate)}`;
   }
   if (fromDate) return `From ${fmt(fromDate)}`;
   return `Until ${fmt(toDate)}`;
@@ -211,22 +211,21 @@ export function DateRangePopover({
         <span className="date-range-trigger-label">
           {formatTriggerLabel(fromDate, toDate)}
         </span>
-        {hasValue ? (
-          <span
-            role="button"
-            tabIndex={-1}
-            className="date-range-clear-chip"
-            aria-label="Clear dates"
-            onClick={(e) => {
-              e.stopPropagation();
-              setPickingStart(null);
-              onChangeRange('', '');
-            }}
-          >
-            <X size={12} />
-          </span>
-        ) : null}
       </button>
+      {hasValue ? (
+        <button
+          type="button"
+          className="date-range-clear-chip"
+          aria-label="Clear dates"
+          onClick={(e) => {
+            e.stopPropagation();
+            setPickingStart(null);
+            onChangeRange('', '');
+          }}
+        >
+          <X size={12} />
+        </button>
+      ) : null}
 
       {open ? (
         <div className="date-range-popover" role="dialog" aria-label="Date range picker">
@@ -332,7 +331,7 @@ export function DateRangePopover({
 
               <div className="date-range-hint">
                 {pickingStart
-                  ? `Start: ${pickingStart} — click an end date`
+                  ? `Start: ${pickingStart}, click an end date`
                   : 'Click a start date, then an end date'}
               </div>
 

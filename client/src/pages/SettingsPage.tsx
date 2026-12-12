@@ -199,7 +199,7 @@ export function SettingsPage() {
       if (accepted) {
         notify('Meridian installed to your home screen', 'success');
       } else {
-        notify('Install dismissed — you can also install from your browser menu', 'info');
+        notify('Install dismissed: you can also install from your browser menu', 'info');
       }
     } finally {
       setInstallingPwa(false);
@@ -248,7 +248,7 @@ export function SettingsPage() {
     try {
       await api.system.patchPreferences({ fxOverride: null });
       setFxOverrideInput('');
-      notify('Cleared FX override — using automatic Bank of Canada rate', 'info');
+      notify('Cleared FX override, using automatic Bank of Canada rate', 'info');
       await refreshAll();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to clear FX override', 'error');
@@ -509,7 +509,7 @@ export function SettingsPage() {
                     {isStandalone
                       ? 'Running in standalone Home Screen mode with full-screen navigation and safe-area framing.'
                       : !isSecureContext
-                        ? 'This page is open over plain HTTP. Chrome, Samsung Internet, and Safari only create a browser shortcut over HTTP — open your HTTPS URL (Tailscale Serve or Cloud) to install Meridian as an app.'
+                        ? 'This page is open over plain HTTP. Chrome, Samsung Internet, and Safari only create a browser shortcut over HTTP: open your HTTPS URL (Tailscale Serve or Cloud) to install Meridian as an app.'
                         : canPromptInstall
                           ? 'Your browser supports 1-click Home Screen installation for Meridian.'
                           : 'Add Meridian to your iPhone or Android Home Screen over HTTPS for an app-like experience.'}
@@ -957,8 +957,7 @@ export function SettingsPage() {
                       style={{
                         padding: '10px 12px',
                         borderRadius: 'var(--radius-md)',
-                        background: 'var(--surface-subtle)',
-                        border: '1px solid var(--border-subtle)',
+                        background: 'var(--bg-subtle)',
                       }}
                     >
                       <div className="row-sm">
@@ -1057,7 +1056,7 @@ export function SettingsPage() {
                 }
               }}
             >
-              <div className="form-grid-2">
+              <div className="grid-2">
                 <div className="field">
                   <label htmlFor="settings-new-username" className="field-label">
                     Username (no email)
@@ -1107,7 +1106,7 @@ export function SettingsPage() {
                   placeholder={
                     authMode === 'cloud'
                       ? 'Enter password or PIN for this profile'
-                      : 'Optional — leave blank for username-only login'
+                      : 'Optional: leave blank for username-only login'
                   }
                   value={newProfilePassword}
                   onChange={(e) => {

@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
-import { Compass, Lock, Moon, ShieldCheck, Sun, UserPlus, Users } from 'lucide-react';
+import { Moon, Sun } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { SegmentedControl } from './ui';
 
 function formatRateLimitError(err: ApiError): string {
   const details =
@@ -293,40 +294,21 @@ export function PinLockGate() {
 
       <div className="pin-card">
         <div className="pin-card-header">
-          <div className="row-sm" style={{ color: 'var(--text-muted)', marginBottom: 4 }}>
-            <Compass size={16} />
-            <span className="micro-label" style={{ letterSpacing: '0.1em' }}>
-              Meridian
-            </span>
-          </div>
-
-          <div className="pin-lock-emblem" aria-hidden="true">
-            {effectiveMode === 'register' ? (
-              <UserPlus size={20} strokeWidth={1.8} />
-            ) : multiUserEnabled ? (
-              <Users size={20} strokeWidth={1.8} />
-            ) : authBootstrapRequired ? (
-              <ShieldCheck size={20} strokeWidth={1.8} />
-            ) : (
-              <Lock size={20} strokeWidth={1.8} />
-            )}
-          </div>
-
-          <h1 className="font-display" style={{ fontSize: '1.5rem', lineHeight: 1.2 }}>
+          <h1 className="font-display" style={{ fontSize: '1.625rem', lineHeight: 1.15 }}>
             {effectiveMode === 'register'
-              ? 'Create Your Profile'
+              ? 'Create your Meridian profile'
               : effectiveMode === 'login'
-                ? 'Sign In to Meridian'
+                ? 'Sign in to Meridian'
                 : authBootstrapRequired
-                  ? 'Set Your Cloud Password'
+                  ? 'Set your cloud password'
                   : isCloud
-                    ? 'Sign In to Meridian'
-                    : 'Local Vault Locked'}
+                    ? 'Sign in to Meridian'
+                    : 'Unlock Meridian'}
           </h1>
 
           <p className="text-secondary" style={{ fontSize: '0.875rem' }}>
             {effectiveMode === 'register'
-              ? 'Pick a simple username (like your first name) — no email required. Your bank connections and dashboard stay private to you.'
+              ? 'Pick a simple username (like your first name), no email required. Your bank connections and dashboard stay private to you.'
               : effectiveMode === 'login'
                 ? 'Sign in with your username to access your personal accounts, bank connections, and dashboard.'
                 : authBootstrapRequired
@@ -338,31 +320,18 @@ export function PinLockGate() {
         </div>
 
         {(multiUserEnabled || effectiveMode === 'register') && (
-          <div
-            className="row-sm"
-            style={{
-              display: 'grid',
-              gridTemplateColumns: '1fr 1fr',
-              gap: 8,
-              marginBottom: 16,
-            }}
-          >
-            <button
-              type="button"
-              className={`btn btn-sm ${effectiveMode === 'login' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => switchMode('login')}
-              disabled={submitting}
-            >
-              Sign In
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm ${effectiveMode === 'register' ? 'btn-primary' : 'btn-secondary'}`}
-              onClick={() => switchMode('register')}
-              disabled={submitting}
-            >
-              Create Profile
-            </button>
+          <div style={{ marginBottom: 16 }}>
+            <SegmentedControl
+              ariaLabel="Authentication mode"
+              value={effectiveMode === 'register' ? 'register' : 'login'}
+              onChange={(val) => {
+                if (!submitting) switchMode(val);
+              }}
+              options={[
+                { value: 'login', label: 'Sign In' },
+                { value: 'register', label: 'Create Profile' },
+              ]}
+            />
           </div>
         )}
 
@@ -422,7 +391,7 @@ export function PinLockGate() {
                 type="password"
                 autoComplete="current-password"
                 className="input"
-                placeholder={isCloud ? 'Enter your password or PIN' : 'Optional — leave blank for username-only'}
+                placeholder={isCloud ? 'Enter your password or PIN' : 'Optional: leave blank for username-only'}
                 value={pin}
                 onChange={(e) => {
                   setPin(e.target.value);
@@ -513,7 +482,7 @@ export function PinLockGate() {
                 placeholder={
                   isCloud
                     ? `At least ${minUserPasswordLen} characters`
-                    : 'Optional — leave blank to sign in with just username'
+                    : 'Optional: leave blank to sign in with just username'
                 }
                 value={pin}
                 onChange={(e) => {

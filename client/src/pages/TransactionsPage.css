@@ -129,8 +129,8 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 120px;
-  max-width: 175px;
+  min-width: 140px;
+  max-width: 260px;
 }
 
 .tx-merchant-name {
@@ -172,10 +172,10 @@
   border: 1px solid var(--border-strong);
   background-color: var(--bg-surface);
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
-  transition: all var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .tx-transfer-pill:hover:not(:disabled) {

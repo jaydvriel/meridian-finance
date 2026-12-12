@@ -110,7 +110,7 @@ export function Layout({ children }: { children: ReactNode }) {
             </span>
             <span className="brand-text">
               <span className="brand-name">Meridian</span>
-              <span className="brand-tag">Wealth Ledger · CA</span>
+              <span className="brand-tag">Wealth ledger</span>
             </span>
           </Link>
 
@@ -125,7 +125,6 @@ export function Layout({ children }: { children: ReactNode }) {
         </div>
 
         <nav className="sidebar-nav">
-          <div className="sidebar-section-label">Workspace</div>
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -245,7 +244,7 @@ export function Layout({ children }: { children: ReactNode }) {
               }}
               aria-label={privacyBlur ? 'Show dollar amounts' : 'Hide dollar amounts'}
               aria-pressed={privacyBlur}
-              title={privacyBlur ? 'Privacy Blur on — click to reveal' : 'Privacy Blur — hide amounts'}
+              title={privacyBlur ? 'Privacy Blur on: click to reveal' : 'Privacy Blur: hide amounts'}
             >
               {privacyBlur ? <EyeOff size={17} /> : <Eye size={17} />}
             </button>

@@ -1557,8 +1557,8 @@ export function BudgetPage() {
                   {monthPacing.state === 'current'
                     ? `Vertical tick marks day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}% of month elapsed). Click any limit to quick-edit.`
                     : monthPacing.state === 'past'
-                      ? 'Completed month — showing final utilization against monthly limits. Click any limit to quick-edit.'
-                      : 'Upcoming month — click any limit to adjust budget targets ahead of time.'}
+                      ? 'Completed month, showing final utilization against monthly limits. Click any limit to quick-edit.'
+                      : 'Upcoming month: click any limit to adjust budget targets ahead of time.'}
                 </p>
               </div>
 
@@ -2252,7 +2252,7 @@ export function BudgetPage() {
               <div className="row-between row-wrap">
                 <div>
                   <span className="field-label">Paycheque Deductions (Tax, QPP/CPP, EI, QPIP, Benefits)</span>
-                  <div className="text-muted text-xs">
+                  <div className="field-hint">
                     Click Auto-Calculate Taxes to estimate 2026 CRA &amp; Revenu Québec deductions while keeping Benefits rows.
                   </div>
                 </div>

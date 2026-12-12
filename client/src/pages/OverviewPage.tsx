@@ -12,7 +12,6 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
-  Building2,
   Landmark,
   Plus,
   RefreshCw,
@@ -395,24 +394,10 @@ export function OverviewPage() {
             title="Your live wealth ledger is ready"
             description="No accounts are connected in My Real Data yet. Import an NBC or NBDB statement, connect Plaid / SnapTrade at $0/mo, or add a manual account to begin tracking."
             action={
-              <div className="row row-wrap" style={{ justifyContent: 'center' }}>
-                <Link to="/accounts?tab=import" className="btn btn-primary">
-                  <Upload size={15} />
-                  <span>Import NBC / NBDB Statement</span>
-                </Link>
-                <Link to="/accounts?tab=sync" className="btn btn-secondary">
-                  <Building2 size={15} />
-                  <span>Connect Live Sync ($0/mo)</span>
-                </Link>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={handleOpenAddModal}
-                >
-                  <Plus size={15} />
-                  <span>Add Manual Account</span>
-                </button>
-              </div>
+              <Link to="/accounts?tab=import" className="btn btn-primary">
+                <Upload size={15} />
+                <span>Import NBC / NBDB Statement</span>
+              </Link>
             }
           />
         </div>
@@ -432,25 +417,23 @@ export function OverviewPage() {
                       <MoneyText amount={data.netWorthCad} currency="CAD" />
                     </div>
 
-                    <StatusBadge
-                      tone={
+                    <span
+                      className={`overview-hero-delta ${
                         data.netWorthDelta30dCad > 0
-                          ? 'positive'
+                          ? 'text-positive'
                           : data.netWorthDelta30dCad < 0
-                            ? 'negative'
-                            : 'neutral'
-                      }
+                            ? 'text-negative'
+                            : 'text-secondary'
+                      }`}
                     >
-                      <span className="overview-hero-delta">
-                        {data.netWorthDelta30dCad >= 0 ? (
-                          <TrendingUp size={13} />
-                        ) : (
-                          <TrendingDown size={13} />
-                        )}
-                        <MoneyText amount={data.netWorthDelta30dCad} currency="CAD" signed />
-                        <span>({formatPct(data.netWorthDelta30dPct, true, 1)}) 30d</span>
-                      </span>
-                    </StatusBadge>
+                      {data.netWorthDelta30dCad >= 0 ? (
+                        <TrendingUp size={14} />
+                      ) : (
+                        <TrendingDown size={14} />
+                      )}
+                      <MoneyText amount={data.netWorthDelta30dCad} currency="CAD" signed />
+                      <span>({formatPct(data.netWorthDelta30dPct, true, 1)}) 30d</span>
+                    </span>
                   </div>
 
                   <div className="overview-hero-note">
