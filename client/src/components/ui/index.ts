@@ -20,3 +20,9 @@ export {
 } from './InfoTooltip';
 export { DateRangePopover, type DateRangePopoverProps } from './DateRangePopover';
 export { SearchableSelect, type SearchableSelectProps } from './SearchableSelect';
+export {
+  RecommendationsBox,
+  type RecommendationsBoxProps,
+  type RecommendationItem,
+  type RecommendationPriority,
+} from './RecommendationsBox';

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Calculator,
   Check,
@@ -40,6 +41,7 @@ import {
   KpiCard,
   Modal,
   MoneyText,
+  RecommendationsBox,
   ScrollCalendarPopover,
   SegmentedControl,
   StatusBadge,
@@ -53,6 +55,7 @@ import {
   getCadenceLabel,
   getPayFrequencyLabel,
 } from '../utils/format';
+import { buildBudgetRecommendations } from '../utils/recommendations';
 import './BudgetPage.css';
 
 const DEMO_DEFAULT_MONTH = '2026-12';
@@ -317,6 +320,7 @@ type DeleteTarget =
 
 export function BudgetPage() {
   const { workspace, refreshKey, notify } = useApp();
+  const navigate = useNavigate();
 
   const defaultMonth = workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM();
   const defaultAsOfDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
@@ -1236,6 +1240,28 @@ export function BudgetPage() {
               }
             />
           </div>
+
+          <RecommendationsBox
+            title="Budget Recommendations"
+            subtitle="Granular pacing, limit, and savings adjustments for this month"
+            items={buildBudgetRecommendations(
+              overview,
+              monthPacing,
+              salarySummary.monthlyNetCad,
+              {
+                onQuickEditCategory: (cat) => {
+                  setInlineLimitId(cat.id);
+                  setInlineLimitValue(String(cat.monthlyLimit));
+                },
+                onViewCategoryTransactions: () => navigate('/transactions'),
+                onOpenGoalModal: (goalId) => {
+                  const found = overview.savingsGoals.find((g) => g.id === goalId);
+                  if (found) openEditGoalModal(found);
+                },
+                onOpenSalaryModal: openSalaryModal,
+              },
+            )}
+          />
 
           {/* Salary & Paycheque Studio */}
           <section className="card" aria-labelledby="salary-studio-heading">

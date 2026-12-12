@@ -30,6 +30,7 @@ import {
   KpiCard,
   Modal,
   MoneyText,
+  RecommendationsBox,
   StatusBadge,
   type StatusTone,
 } from '../components/ui';
@@ -40,6 +41,7 @@ import {
   formatPct,
   getBucketLabel,
 } from '../utils/format';
+import { buildOverviewRecommendations } from '../utils/recommendations';
 import './OverviewPage.css';
 
 interface ChartTooltipEntry {
@@ -594,6 +596,12 @@ export function OverviewPage() {
               onClick={() => navigate('/budget')}
             />
           </section>
+
+          <RecommendationsBox
+            title="Recommended Actions"
+            subtitle="Concrete steps tailored to your current balances, cash flow, and CRA room"
+            items={buildOverviewRecommendations(data, { onNavigate: navigate })}
+          />
 
           {/* Chart + Cash-Flow & 50/30/20 Buckets */}
           <section className="grid-asymmetric">

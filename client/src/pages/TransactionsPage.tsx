@@ -33,6 +33,7 @@ import {
   KpiCard,
   Modal,
   MoneyText,
+  RecommendationsBox,
   SearchableSelect,
   SegmentedControl,
   StatusBadge,
@@ -41,6 +42,7 @@ import {
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatNumber, getBucketLabel } from '../utils/format';
+import { buildTransactionRecommendations } from '../utils/recommendations';
 import './TransactionsPage.css';
 
 type BucketFilter = 'all' | TransactionBucket;
@@ -787,6 +789,44 @@ export function TransactionsPage() {
           subtitle="Filtered inflows − outflows"
         />
       </div>
+
+      <RecommendationsBox
+        title="Ledger Recommendations"
+        subtitle="Cleanup, transfer pairing, and spending insights from your visible transactions"
+        items={buildTransactionRecommendations(
+          transactions,
+          rules,
+          totalInflowCad,
+          totalOutflowCad,
+          {
+            onFilterUncategorized: (cat) => {
+              setCategoryFilter(cat);
+              setIncludeTransfers(false);
+            },
+            onApplyRules: () => {
+              void handleApplyRulesNow();
+            },
+            onShowTransfersOnly: () => {
+              setIncludeTransfers(true);
+              setBucketFilter('transfer');
+            },
+            onCreateRuleForMerchant: (merchantPattern, suggestedCategory) => {
+              const mappedCat = suggestedCategory || knownCategories[0] || 'Shopping';
+              const mappedBucket = categoryBucketMap.get(mappedCat.toLowerCase()) ?? 'wants';
+              setRuleForm({
+                pattern: merchantPattern,
+                matchType: 'contains',
+                category: mappedCat,
+                bucket: mappedBucket,
+                merchantOverride: merchantPattern,
+                isTransfer: mappedBucket === 'transfer',
+                priority: '25',
+              });
+              setRulesOpen(true);
+            },
+          },
+        )}
+      />
 
       {/* Filter Toolbar */}
       <section className="card tx-toolbar-card" aria-label="Transaction filters">
