@@ -145,7 +145,9 @@ export function TransactionsPage() {
   });
   const [fromDate, setFromDate] = useState<string>(() => searchParams.get('from') ?? '');
   const [toDate, setToDate] = useState<string>(() => searchParams.get('to') ?? '');
-  const [includeTransfers, setIncludeTransfers] = useState<boolean>(true);
+  const [includeTransfers, setIncludeTransfers] = useState<boolean>(
+    () => searchParams.get('bucket') === 'transfer',
+  );
 
   // Pagination
   const [limit, setLimit] = useState<number>(50);
@@ -371,7 +373,7 @@ export function TransactionsPage() {
     bucketFilter !== 'all' ||
     Boolean(fromDate) ||
     Boolean(toDate) ||
-    !includeTransfers;
+    includeTransfers;
 
   const resetFilters = () => {
     setSearchInput('');
@@ -381,7 +383,7 @@ export function TransactionsPage() {
     setBucketFilter('all');
     setFromDate('');
     setToDate('');
-    setIncludeTransfers(true);
+    setIncludeTransfers(false);
   };
 
   // Selection helpers
