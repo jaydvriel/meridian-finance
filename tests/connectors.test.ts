@@ -292,29 +292,40 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
 
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
+      const u = new URL(url);
       const headers = new Headers(init?.headers);
       const body = init?.body ? JSON.parse(String(init.body)) : undefined;
       seenHeaders.push({ url, signature: headers.get('Signature'), body });
 
-      if (url.includes('/api/v1/snapTrade/registerUser')) {
+      if (u.pathname === '/snapTrade/registerUser') {
         return new Response(
           JSON.stringify({ userId: body.userId, userSecret: 'user-sec-abc' }),
           { status: 200 },
         );
       }
-      if (url.includes('/api/v1/snapTrade/login')) {
+      if (u.pathname === '/snapTrade/login') {
         return new Response(
           JSON.stringify({ redirectURI: 'https://app.snaptrade.com/connect/portal?token=xyz' }),
           { status: 200 },
         );
       }
-      if (url.includes('/api/v1/accounts/snap-acc-tfsa/balances')) {
+      if (
+        u.pathname === '/accounts/all' ||
+        u.pathname === '/authorizations' ||
+        u.pathname === '/accounts/snap-acc-tfsa/balances/v2' ||
+        u.pathname === '/accounts/snap-acc-tfsa/positions/all' ||
+        u.pathname === '/accounts/snap-acc-tfsa/transactions' ||
+        u.pathname === '/accounts/snap-acc-tfsa/activities'
+      ) {
+        return new Response('{}', { status: 404 });
+      }
+      if (u.pathname === '/accounts/snap-acc-tfsa/balances') {
         return new Response(
           JSON.stringify([{ currency: { code: 'CAD' }, cash: 1420.75 }]),
           { status: 200 },
         );
       }
-      if (url.includes('/api/v1/accounts/snap-acc-tfsa/positions')) {
+      if (u.pathname === '/accounts/snap-acc-tfsa/positions') {
         return new Response(
           JSON.stringify([
             {
@@ -333,7 +344,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
           { status: 200 },
         );
       }
-      if (url.includes('/api/v1/accounts')) {
+      if (u.pathname === '/accounts') {
         return new Response(
           JSON.stringify([
             {
@@ -347,7 +358,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
           { status: 200 },
         );
       }
-      if (url.includes('/api/v1/activities')) {
+      if (u.pathname === '/activities') {
         return new Response(
           JSON.stringify([
             {
@@ -394,7 +405,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     expect(xeqt.target_weight).toBe(45);
   });
 
-  it('supports SnapTrade Personal API keys (skips registerUser, omits userId/userSecret) and parses /positions/all V2 schema', async () => {
+  it('supports SnapTrade Personal API keys via canonical V2 endpoints (/accounts/all, /balances/v2, /positions/all, /transactions) without /api/v1', async () => {
     saveApiCredentials(db, {
       snaptradeClientId: 'PER-TEST-S3LC',
       snaptradeConsumerKey: 'personal-secret',
@@ -402,6 +413,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
 
     let registerUserCalls = 0;
     let loginCalls = 0;
+    let legacyAccountsCalls = 0;
     let legacyPositionsCalls = 0;
     const seenUrls: URL[] = [];
 
@@ -412,13 +424,14 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
       seenUrls.push(url);
 
       const headers = new Headers(init?.headers);
+      expect(url.pathname.startsWith('/api/v1/')).toBe(false);
       expect(url.searchParams.get('clientId')).toBe('PER-TEST-S3LC');
       expect(url.searchParams.get('timestamp')).toBeTruthy();
       expect(url.searchParams.has('userId')).toBe(false);
       expect(url.searchParams.has('userSecret')).toBe(false);
       expect(headers.get('Signature')).toBeTruthy();
 
-      if (url.pathname === '/api/v1/snapTrade/registerUser') {
+      if (url.pathname === '/snapTrade/registerUser') {
         registerUserCalls += 1;
         return new Response(
           JSON.stringify({
@@ -429,7 +442,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
         );
       }
 
-      if (url.pathname === '/api/v1/snapTrade/login') {
+      if (url.pathname === '/snapTrade/login') {
         loginCalls += 1;
         return new Response(
           JSON.stringify({
@@ -439,16 +452,26 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
         );
       }
 
-      if (url.pathname === '/api/v1/accounts') {
+      if (url.pathname === '/accounts') {
+        legacyAccountsCalls += 1;
+        return new Response(
+          JSON.stringify({ detail: 'This endpoint is no longer available for your account.' }),
+          { status: 410, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/accounts/all') {
         return new Response(
           JSON.stringify({
             results: [
               {
                 id: 'snap-pers-tfsa',
-                name: 'NBDB TFSA Personal',
-                number: '90881234',
-                institution_name: 'National Bank Direct Brokerage',
-                meta: { type: 'TFSA' },
+                kind: 'investment',
+                connection_id: 'auth-nbdb-1',
+                display_name: 'NBDB TFSA Personal',
+                masked_account_number: '****1234',
+                raw_type: 'TFSA',
+                net_value: { amount: 7250.5, currency: 'CAD' },
               },
             ],
           }),
@@ -456,24 +479,41 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
         );
       }
 
-      if (url.pathname === '/api/v1/accounts/snap-pers-tfsa/balances') {
+      if (url.pathname === '/authorizations') {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'auth-nbdb-1',
+              brokerage: { name: 'National Bank Direct Brokerage' },
+            },
+          ]),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+
+      if (url.pathname === '/accounts/snap-pers-tfsa/balances/v2') {
         return new Response(
           JSON.stringify({
+            account_id: 'snap-pers-tfsa',
+            cash_or_margin: 'cash',
+            net_value: { amount: '7250.50', currency: 'CAD' },
             cash: [{ currency: 'CAD', amount: '950.25' }],
+            buying_power: null,
+            margin: null,
           }),
           { status: 200, headers: { 'content-type': 'application/json' } },
         );
       }
 
-      if (url.pathname === '/api/v1/accounts/snap-pers-tfsa/positions') {
+      if (url.pathname === '/accounts/snap-pers-tfsa/positions') {
         legacyPositionsCalls += 1;
         return new Response(
-          JSON.stringify({ detail: 'Endpoint retired. Use /positions/all.' }),
+          JSON.stringify({ detail: 'This endpoint is no longer available for your account.' }),
           { status: 410, headers: { 'content-type': 'application/json' } },
         );
       }
 
-      if (url.pathname === '/api/v1/accounts/snap-pers-tfsa/positions/all') {
+      if (url.pathname === '/accounts/snap-pers-tfsa/positions/all') {
         return new Response(
           JSON.stringify({
             results: [
@@ -505,11 +545,34 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
         );
       }
 
-      if (url.pathname.endsWith('/activities')) {
-        return new Response(JSON.stringify({ results: [] }), {
-          status: 200,
-          headers: { 'content-type': 'application/json' },
-        });
+      if (url.pathname === '/accounts/snap-pers-tfsa/transactions') {
+        return new Response(
+          JSON.stringify({
+            data: [
+              {
+                transaction_id: 'tx-v2-1',
+                type: 'DIVIDEND',
+                date: '2026-12-10T00:00:00Z',
+                description: 'VFV Distribution',
+                instrument: {
+                  kind: 'etf',
+                  symbol: 'VFV',
+                  raw_symbol: 'VFV',
+                  currency: 'CAD',
+                  exchange: 'XTSE',
+                },
+                priced_in: { kind: 'cash', code: 'CAD' },
+                amount: '18.75',
+                price: null,
+                units: '0',
+                fee: '0',
+                fx_rate: null,
+              },
+            ],
+            pagination: { offset: 0, limit: 1000, total: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
       }
 
       throw new Error(`Unexpected SnapTrade URL in Personal key test: ${url.toString()}`);
@@ -530,13 +593,24 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     const syncRes = await syncSnapTradeAccount(db, 'live');
     expect(syncRes.accountsSynced).toBe(1);
     expect(syncRes.holdingsSynced).toBe(1);
+    expect(syncRes.activitiesSynced).toBe(1);
+    expect(legacyAccountsCalls).toBe(0);
     expect(legacyPositionsCalls).toBe(0);
 
     const syncedAcc = db
       .prepare(
-        `SELECT balance, subtype FROM accounts WHERE workspace = 'live' AND external_account_id = 'snap-pers-tfsa'`,
+        `SELECT institution, name, mask, balance, subtype FROM accounts WHERE workspace = 'live' AND external_account_id = 'snap-pers-tfsa'`,
       )
-      .get() as { balance: number; subtype: string };
+      .get() as {
+      institution: string;
+      name: string;
+      mask: string;
+      balance: number;
+      subtype: string;
+    };
+    expect(syncedAcc.institution).toBe('National Bank Direct Brokerage');
+    expect(syncedAcc.name).toBe('NBDB TFSA Personal');
+    expect(syncedAcc.mask).toBe('1234');
     expect(syncedAcc.balance).toBe(950.25);
     expect(syncedAcc.subtype).toBe('tfsa');
 
@@ -552,11 +626,33 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
       .get();
     expect(cashHolding).toBeUndefined();
 
+    const syncedAct = db
+      .prepare(
+        `SELECT external_activity_id, symbol, type, amount, currency FROM investment_activities WHERE workspace = 'live' AND external_activity_id = 'tx-v2-1'`,
+      )
+      .get() as {
+      external_activity_id: string;
+      symbol: string;
+      type: string;
+      amount: number;
+      currency: string;
+    };
+    expect(syncedAct.external_activity_id).toBe('tx-v2-1');
+    expect(syncedAct.symbol).toBe('VFV.TO');
+    expect(syncedAct.type).toBe('dividend');
+    expect(syncedAct.amount).toBe(18.75);
+    expect(syncedAct.currency).toBe('CAD');
+
     const directSync = await syncSnapTradeAccount(db, 'demo');
     expect(directSync.accountsSynced).toBe(1);
     expect(directSync.holdingsSynced).toBe(1);
+    expect(directSync.activitiesSynced).toBe(1);
     expect(registerUserCalls).toBe(1);
-    expect(seenUrls.some((u) => u.pathname.endsWith('/positions/all'))).toBe(true);
+    expect(seenUrls.some((u) => u.pathname.startsWith('/api/v1/'))).toBe(false);
+    expect(seenUrls.some((u) => u.pathname === '/accounts/all')).toBe(true);
+    expect(seenUrls.some((u) => u.pathname === '/accounts/snap-pers-tfsa/balances/v2')).toBe(true);
+    expect(seenUrls.some((u) => u.pathname === '/accounts/snap-pers-tfsa/positions/all')).toBe(true);
+    expect(seenUrls.some((u) => u.pathname === '/accounts/snap-pers-tfsa/transactions')).toBe(true);
   });
 
   it('refreshes BoC Valet FXUSDCAD & Yahoo benchmarks and falls back gracefully offline', async () => {
