@@ -27,6 +27,7 @@ const PIN_EXEMPT_PATHS = new Set<string>([
   '/api/system/pin/unlock',
   '/api/system/auth/login',
   '/api/system/auth/register',
+  '/api/system/auth/demo',
   '/api/system/auth/logout',
   '/api/system/auth/recover-username',
   '/api/system/auth/passkey/login/options',
@@ -198,7 +199,32 @@ export function isAuthBootstrapRequired(db: DatabaseSync): boolean {
   return getAuthMode() === 'cloud' && getEffectiveAuthHash(db) === null;
 }
 
+export function isDemoGuestSession(req: Request): boolean {
+  const reqWithCookies = req as Request & { cookies?: Record<string, string> };
+  const cookies = reqWithCookies.cookies ?? parseCookieHeader(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE_NAME];
+  if (!token) {
+    return false;
+  }
+  const verified = verifySessionToken(token);
+  return verified.valid && verified.scope === 'demo-guest';
+}
+
+const DEMO_RESTRICTED_PREFIXES = [
+  '/api/system/users',
+  '/api/system/pin/',
+  '/api/system/auth/passkey',
+  '/api/system/backup/drive',
+  '/api/system/backup/sqlite',
+  '/api/system/backup/import',
+  '/api/connections/credentials',
+];
+
 export function isRequestPinUnlocked(req: Request, db: DatabaseSync): boolean {
+  if (isDemoGuestSession(req)) {
+    return true;
+  }
+
   if (hasUsers(db)) {
     return getAuthenticatedUser(req, db) !== null;
   }
@@ -255,6 +281,17 @@ export function pinAuth(db: DatabaseSync) {
 
     if (!isRequestPinUnlocked(req, db)) {
       res.status(401).json({ error: 'PIN_LOCKED' });
+      return;
+    }
+
+    if (
+      isDemoGuestSession(req) &&
+      DEMO_RESTRICTED_PREFIXES.some((prefix) => fullPath.startsWith(prefix))
+    ) {
+      res.status(403).json({
+        error: 'DEMO_RESTRICTED',
+        message: 'Sign in to a personal profile to access this action.',
+      });
       return;
     }
 

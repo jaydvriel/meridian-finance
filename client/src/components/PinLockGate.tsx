@@ -39,6 +39,7 @@ export function PinLockGate() {
     loginUser,
     loginWithPasskey,
     registerUser,
+    enterDemo,
     refreshAll,
     theme,
     toggleTheme,
@@ -70,7 +71,21 @@ export function PinLockGate() {
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [biometricSubmitting, setBiometricSubmitting] = useState(false);
+  const [demoSubmitting, setDemoSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleEnterDemo = async () => {
+    setDemoSubmitting(true);
+    setError(null);
+    try {
+      await enterDemo();
+      notify('Exploring Demo View (sample NBC & NBDB data)', 'info');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to enter demo mode right now.');
+    } finally {
+      setDemoSubmitting(false);
+    }
+  };
 
   const supportsBiometrics =
     typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
@@ -864,6 +879,33 @@ export function PinLockGate() {
             </button>
           </form>
         )}
+
+        <div
+          style={{
+            marginTop: 18,
+            paddingTop: 14,
+            borderTop: '1px solid var(--border-hairline)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 8,
+            textAlign: 'center',
+          }}
+        >
+          <span className="text-muted" style={{ fontSize: '0.78125rem' }}>
+            Want to look around first without signing in?
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            style={{ width: '100%' }}
+            onClick={() => {
+              void handleEnterDemo();
+            }}
+            disabled={submitting || biometricSubmitting || demoSubmitting}
+          >
+            {demoSubmitting ? 'Opening Demo View…' : 'Try Demo View'}
+          </button>
+        </div>
       </div>
     </div>
   );

@@ -208,6 +208,10 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(req),
       }),
+    enterDemo: () =>
+      request<LogoutResponse>('/api/system/auth/demo', {
+        method: 'POST',
+      }),
     logout: () =>
       request<LogoutResponse>('/api/system/auth/logout', {
         method: 'POST',

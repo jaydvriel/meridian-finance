@@ -56,6 +56,7 @@ export function Layout({ children }: { children: ReactNode }) {
     authMode,
     currentUser,
     multiUserEnabled,
+    demoGuest,
     toggleTheme,
     togglePrivacyBlur,
     logout,
@@ -63,7 +64,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const location = useLocation();
-  const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled;
+  const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
 
   // Close mobile drawer on route navigation
   useEffect(() => {
@@ -138,14 +139,16 @@ export function Layout({ children }: { children: ReactNode }) {
               aria-hidden="true"
             />
             <span>
-              {currentUser
-                ? `${currentUser.displayName} · ${workspace === 'demo' ? 'Demo' : 'Personal'}`
-                : workspace === 'demo'
-                  ? 'Demo dataset active'
-                  : 'Local SQLite vault'}
-              {!currentUser && authMode === 'cloud'
+              {demoGuest
+                ? 'Demo View · Sample data'
+                : currentUser
+                  ? `${currentUser.displayName} · ${workspace === 'demo' ? 'Demo' : 'Personal'}`
+                  : workspace === 'demo'
+                    ? 'Demo dataset active'
+                    : 'Local SQLite vault'}
+              {!demoGuest && !currentUser && authMode === 'cloud'
                 ? ' · Cloud auth'
-                : !currentUser && pinEnabled
+                : !demoGuest && !currentUser && pinEnabled
                   ? ' · PIN protected'
                   : ''}
             </span>
@@ -159,13 +162,19 @@ export function Layout({ children }: { children: ReactNode }) {
                 void logout();
               }}
             >
-              {currentUser || authMode === 'cloud' ? <LogOut size={14} /> : <Lock size={14} />}
+              {demoGuest || currentUser || authMode === 'cloud' ? (
+                <LogOut size={14} />
+              ) : (
+                <Lock size={14} />
+              )}
               <span>
-                {currentUser
-                  ? 'Switch User / Sign Out'
-                  : authMode === 'cloud'
-                    ? 'Sign Out'
-                    : 'Lock Vault'}
+                {demoGuest
+                  ? 'Exit Demo / Sign In'
+                  : currentUser
+                    ? 'Switch User / Sign Out'
+                    : authMode === 'cloud'
+                      ? 'Sign Out'
+                      : 'Lock Vault'}
               </span>
             </button>
           ) : null}
@@ -197,7 +206,9 @@ export function Layout({ children }: { children: ReactNode }) {
                   )?.label) ||
                   'Meridian'}
               </span>
-              {currentUser ? (
+              {demoGuest ? (
+                <span className="mobile-topbar-user">Demo</span>
+              ) : currentUser ? (
                 <span className="mobile-topbar-user">@{currentUser.username}</span>
               ) : null}
             </div>

@@ -31,6 +31,7 @@ import {
   getStoredPinHash,
   hasUsers,
   isAuthBootstrapRequired,
+  isDemoGuestSession,
   isPasswordManagedByEnv,
   isRequestPinUnlocked,
 } from '../middleware/pinAuth.js';
@@ -158,6 +159,10 @@ function listUserProfiles(db: DatabaseSync): UserProfile[] {
 }
 
 export function resolveWorkspace(db: DatabaseSync, req: Request): Workspace {
+  if (isDemoGuestSession(req)) {
+    return 'demo';
+  }
+
   const user = getAuthenticatedUser(req, db);
   const queryWs = req.query.workspace;
   let requested: Workspace;
@@ -186,20 +191,31 @@ export function buildSystemStatus(
   req: Request,
   overridePinUnlocked?: boolean,
   overrideUser?: AuthenticatedUser | null,
+  overrideDemoGuest?: boolean,
 ): SystemStatusResponse {
   const multiUserEnabled = hasUsers(db);
-  const resolvedUser =
-    overrideUser !== undefined
-      ? overrideUser
+  const demoGuest =
+    overrideDemoGuest !== undefined
+      ? overrideDemoGuest
       : overridePinUnlocked === false
-        ? null
-        : getAuthenticatedUser(req, db);
+        ? false
+        : isDemoGuestSession(req);
+  const resolvedUser =
+    demoGuest
+      ? null
+      : overrideUser !== undefined
+        ? overrideUser
+        : overridePinUnlocked === false
+          ? null
+          : getAuthenticatedUser(req, db);
 
-  const activeWorkspace: Workspace = resolvedUser
-    ? resolvedUser.activeWorkspace
-    : readSetting(db, 'active_workspace') === 'live'
-      ? 'live'
-      : 'demo';
+  const activeWorkspace: Workspace = demoGuest
+    ? 'demo'
+    : resolvedUser
+      ? resolvedUser.activeWorkspace
+      : readSetting(db, 'active_workspace') === 'live'
+        ? 'live'
+        : 'demo';
   const rawTheme = resolvedUser
     ? (readSetting(db, `theme_mode_${resolvedUser.id}`) ?? resolvedUser.theme)
     : readSetting(db, 'theme');
@@ -214,7 +230,8 @@ export function buildSystemStatus(
   const canDisableLock = !multiUserEnabled && authMode === 'local' && !passwordManagedByEnv;
   const pinEnabled = multiUserEnabled || getEffectiveAuthHash(db) !== null;
   const pinUnlocked =
-    overridePinUnlocked !== undefined ? overridePinUnlocked : isRequestPinUnlocked(req, db);
+    demoGuest ||
+    (overridePinUnlocked !== undefined ? overridePinUnlocked : isRequestPinUnlocked(req, db));
   const pinLocked = (pinEnabled || authMode === 'cloud') && !pinUnlocked;
   const fx = getEffectiveFxRate(db);
   const fxOverride = resolvedUser?.fxOverride ?? fx.override;
@@ -229,7 +246,7 @@ export function buildSystemStatus(
 
   const currentUser = resolvedUser ? toUserProfile(resolvedUser) : null;
   const profiles =
-    multiUserEnabled && (authMode === 'local' || currentUser !== null)
+    !demoGuest && multiUserEnabled && (authMode === 'local' || currentUser !== null)
       ? listUserProfiles(db)
       : [];
 
@@ -253,6 +270,7 @@ export function buildSystemStatus(
     fxSource,
     fxOverride,
     fhsaEligible,
+    demoGuest,
   };
 }
 
@@ -899,6 +917,13 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
   router.post('/workspace', (req, res) => {
     const body = z.object({ workspace: workspaceSchema }).parse(req.body);
+    if (isDemoGuestSession(req) && body.workspace === 'live') {
+      throw new HttpError(
+        403,
+        'DEMO_RESTRICTED',
+        'Sign in to a personal profile to access live data.',
+      );
+    }
     const user = getAuthenticatedUser(req, db);
     if (user) {
       db.prepare(`UPDATE users SET active_workspace = ?, updated_at = ? WHERE id = ?`).run(
@@ -1098,11 +1123,21 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.json(payload);
   });
 
+  router.post('/auth/demo', (req, res) => {
+    const token = createSessionToken({ scope: 'demo-guest' });
+    setSessionCookie(req, res, token);
+    const payload: LogoutResponse = {
+      ok: true,
+      status: buildSystemStatus(db, req, true, null, true),
+    };
+    res.json(payload);
+  });
+
   router.post('/auth/logout', (req, res) => {
     clearSessionCookie(req, res);
     const payload: LogoutResponse = {
       ok: true,
-      status: buildSystemStatus(db, req, false),
+      status: buildSystemStatus(db, req, false, null, false),
     };
     res.json(payload);
   });

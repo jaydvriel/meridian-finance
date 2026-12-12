@@ -343,6 +343,77 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       .send({ identifier: 'nobody@example.com' })
       .expect(404);
   });
+
+  it('allows entering interactive Demo View from login page without exposing live data or admin routes', async () => {
+    const app = createApp(db);
+
+    // Create a real user with private live data
+    const jayRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Jay', password: 'secret-password-123' })
+      .expect(201);
+    const jayCookie = (jayRes.headers['set-cookie'] as string[])[0];
+
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', jayCookie)
+      .send({
+        institution: 'NBC',
+        name: 'Jay Private Vault',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 99999,
+      })
+      .expect(201);
+
+    // Guest clicks "Try Demo View" on login page
+    const demoRes = await request(app).post('/api/system/auth/demo').expect(200);
+    expect(demoRes.body.ok).toBe(true);
+    expect(demoRes.body.status.demoGuest).toBe(true);
+    expect(demoRes.body.status.pinLocked).toBe(false);
+    expect(demoRes.body.status.activeWorkspace).toBe('demo');
+    expect(demoRes.body.status.currentUser).toBeNull();
+    const demoCookie = (demoRes.headers['set-cookie'] as string[])[0];
+    expect(demoCookie).toContain('meridian_session=');
+
+    // Demo guest can browse demo accounts & dashboard
+    const demoAccounts = await request(app)
+      .get('/api/accounts')
+      .set('Cookie', demoCookie)
+      .expect(200);
+    expect(demoAccounts.body.accounts.length).toBeGreaterThan(0);
+    expect(
+      demoAccounts.body.accounts.some((a: { name: string }) => a.name === 'Jay Private Vault'),
+    ).toBe(false);
+
+    // Even if guest passes ?workspace=live, they stay isolated in demo
+    const forcedLive = await request(app)
+      .get('/api/accounts?workspace=live')
+      .set('Cookie', demoCookie)
+      .expect(200);
+    expect(
+      forcedLive.body.accounts.some((a: { name: string }) => a.name === 'Jay Private Vault'),
+    ).toBe(false);
+
+    // Demo guest cannot switch workspace to live or hit admin/users/backup/credentials routes
+    await request(app)
+      .post('/api/system/workspace')
+      .set('Cookie', demoCookie)
+      .send({ workspace: 'live' })
+      .expect(403);
+    await request(app).get('/api/system/users').set('Cookie', demoCookie).expect(403);
+    await request(app).get('/api/system/backup/drive-status').set('Cookie', demoCookie).expect(403);
+    await request(app).get('/api/connections/credentials').set('Cookie', demoCookie).expect(403);
+
+    // Exiting demo clears session and returns to locked login screen
+    const logoutRes = await request(app)
+      .post('/api/system/auth/logout')
+      .set('Cookie', demoCookie)
+      .expect(200);
+    expect(logoutRes.body.status.demoGuest).toBe(false);
+    expect(logoutRes.body.status.pinLocked).toBe(true);
+  });
 });
 
 

@@ -46,6 +46,7 @@ export interface AppContextValue {
   passwordManagedByEnv: boolean;
   canDisableLock: boolean;
   multiUserEnabled: boolean;
+  demoGuest: boolean;
   currentUser: UserProfile | null;
   profiles: UserProfile[];
   loading: boolean;
@@ -66,6 +67,7 @@ export interface AppContextValue {
     recoveryPhone?: string,
     recoveryEmail?: string,
   ) => Promise<void>;
+  enterDemo: () => Promise<void>;
   logout: () => Promise<void>;
   notify: (input: NotifyInput, tone?: ToastTone) => string;
   dismissToast: (id: string) => void;
@@ -422,24 +424,35 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [applyStatus],
   );
 
+  const enterDemo = useCallback(async () => {
+    const res = await api.system.enterDemo();
+    applyStatus(res.status);
+    setPinLocked(false);
+    setRefreshKey((k) => k + 1);
+  }, [applyStatus]);
+
   const logout = useCallback(async () => {
     try {
+      const wasDemo = Boolean(systemStatus?.demoGuest);
       const res = await api.system.logout();
       applyStatus(res.status);
       setRefreshKey((k) => k + 1);
       notify(
-        res.status.multiUserEnabled || res.status.authMode === 'cloud'
-          ? 'Signed out of Meridian'
-          : 'Local vault locked',
+        wasDemo
+          ? 'Exited Demo View'
+          : res.status.multiUserEnabled || res.status.authMode === 'cloud'
+            ? 'Signed out of Meridian'
+            : 'Local vault locked',
         'info',
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to lock session';
       notify(message, 'error');
     }
-  }, [applyStatus, notify]);
+  }, [applyStatus, notify, systemStatus?.demoGuest]);
 
   const fhsaEligible = Boolean(systemStatus?.fhsaEligible);
+  const demoGuest = Boolean(systemStatus?.demoGuest);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -457,6 +470,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       passwordManagedByEnv,
       canDisableLock,
       multiUserEnabled,
+      demoGuest,
       currentUser,
       profiles,
       loading,
@@ -471,6 +485,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       loginUser,
       loginWithPasskey,
       registerUser,
+      enterDemo,
       logout,
       notify,
       dismissToast,
@@ -490,6 +505,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       passwordManagedByEnv,
       canDisableLock,
       multiUserEnabled,
+      demoGuest,
       currentUser,
       profiles,
       loading,
@@ -504,6 +520,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       loginUser,
       loginWithPasskey,
       registerUser,
+      enterDemo,
       logout,
       notify,
       dismissToast,
