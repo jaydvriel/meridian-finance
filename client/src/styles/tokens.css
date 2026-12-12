@@ -14,8 +14,8 @@
 
   /* Typography */
   --text-primary: #1A1E1C;
-  --text-secondary: #4D5551;
-  --text-muted: #5B635E;
+  --text-secondary: #3E4642;
+  --text-muted: #4C5450;
 
   /* Brand & Semantic Accents */
   --accent-primary: #1B6E50;
@@ -95,9 +95,9 @@
   --border-hairline: #2B3431;
   --border-strong: #3B4743;
 
-  --text-primary: #ECE8DF;
-  --text-secondary: #A7B0AB;
-  --text-muted: #8E9993;
+  --text-primary: #F3F0E8;
+  --text-secondary: #C6CEC9;
+  --text-muted: #B0B9B4;
 
   --accent-primary: #39A882;
   --accent-primary-hover: #46BC94;
