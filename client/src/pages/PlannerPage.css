@@ -269,6 +269,33 @@
   font-weight: 600;
 }
 
+.surplus-rate-edit-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.surplus-rate-input {
+  width: 92px;
+}
+
+.surplus-rate-input .input {
+  font-weight: 600;
+  padding: 4px 6px;
+  height: 28px;
+}
+
+.surplus-rate-input .input-group-addon {
+  padding: 0 7px;
+  font-size: var(--text-sm);
+}
+
+.surplus-rate-delta {
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
 .age-inputs-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

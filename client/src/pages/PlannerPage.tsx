@@ -505,6 +505,17 @@ export function PlannerPage() {
     return (totalMonthlyInvested / inputs.monthlyIncome) * 100;
   }, [inputs, totalMonthlyInvested]);
 
+  const handleSavingsRateChange = useCallback(
+    (rawPct: number) => {
+      if (!inputs || inputs.monthlyIncome <= 0) return;
+      const clampedPct = Number.isFinite(rawPct) ? Math.min(100, Math.max(0, rawPct)) : 0;
+      const targetTotalInvested = Math.round((inputs.monthlyIncome * clampedPct) / 100);
+      const nextContribution = Math.max(0, targetTotalInvested - inputs.extraMonthlySavings);
+      updateInput('monthlyContribution', nextContribution);
+    },
+    [inputs, updateInput],
+  );
+
   const expensesDeltaPct = useMemo(() => {
     if (!defaults || !inputs || defaults.monthlyExpenses <= 0) return null;
     return ((inputs.monthlyExpenses - defaults.monthlyExpenses) / defaults.monthlyExpenses) * 100;
@@ -903,23 +914,37 @@ export function PlannerPage() {
                       </span>
                     </div>
                     <div className="surplus-readout-item">
-                      <span className="micro-label">Savings Rate</span>
-                      <span
-                        className={`surplus-readout-val tabular-nums ${
-                          savingsRatePct >= 20
-                            ? 'text-positive'
-                            : savingsRatePct > 0
-                              ? 'text-primary'
-                              : 'text-negative'
-                        }`}
-                      >
-                        {formatPct(savingsRatePct, false, 1)}
+                      <label htmlFor="ctrl-savings-rate" className="micro-label">
+                        Savings Rate
+                      </label>
+                      <div className="surplus-rate-edit-row">
+                        <div className="input-group surplus-rate-input">
+                          <input
+                            id="ctrl-savings-rate"
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            className={`input input-sm tabular-nums ${
+                              savingsRatePct >= 20
+                                ? 'text-positive'
+                                : savingsRatePct > 0
+                                  ? 'text-primary'
+                                  : 'text-negative'
+                            }`}
+                            value={Math.round(savingsRatePct * 10) / 10}
+                            disabled={inputs.monthlyIncome <= 0}
+                            title="Change to auto-adjust your monthly investment contribution"
+                            onChange={(e) => handleSavingsRateChange(Number(e.target.value))}
+                          />
+                          <span className="input-group-addon">%</span>
+                        </div>
                         {expensesDeltaPct !== null && Math.abs(expensesDeltaPct) >= 1 ? (
-                          <span className="text-muted" style={{ fontSize: '0.7rem', marginLeft: 5 }}>
+                          <span className="text-muted surplus-rate-delta">
                             ({formatPct(expensesDeltaPct, true, 0)} exp)
                           </span>
                         ) : null}
-                      </span>
+                      </div>
                     </div>
                   </div>
                 </div>
