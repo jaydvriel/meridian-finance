@@ -1504,7 +1504,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     );
 
     const options = await generateRegistrationOptions({
-      rpName: 'Meridian Finance',
+      rpName: 'Meridian',
       rpID,
       userID: new TextEncoder().encode(user.id),
       userName: user.username,
