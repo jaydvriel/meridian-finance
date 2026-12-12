@@ -45,6 +45,7 @@ export interface UserProfile {
   recoveryPhone?: string | null;
   recoveryEmail?: string | null;
   isAdmin: boolean;
+  hasPasskey?: boolean;
   createdAt?: string;
 }
 

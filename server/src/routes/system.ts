@@ -142,9 +142,17 @@ function listUserProfiles(db: DatabaseSync): UserProfile[] {
   return normalizeRows<Record<string, unknown>>(
     db
       .prepare(
-        `SELECT id, username, display_name, recovery_phone, recovery_email, is_admin, created_at
-         FROM users
-         ORDER BY created_at ASC, LOWER(username) ASC`,
+        `SELECT
+           u.id,
+           u.username,
+           u.display_name,
+           u.recovery_phone,
+           u.recovery_email,
+           u.is_admin,
+           u.created_at,
+           EXISTS(SELECT 1 FROM passkeys p WHERE p.user_id = u.id) AS has_passkey
+         FROM users u
+         ORDER BY u.created_at ASC, LOWER(u.username) ASC`,
       )
       .all() as Record<string, unknown>[],
   ).map((r) => ({
@@ -154,6 +162,7 @@ function listUserProfiles(db: DatabaseSync): UserProfile[] {
     recoveryPhone: r.recovery_phone ? String(r.recovery_phone) : null,
     recoveryEmail: r.recovery_email ? String(r.recovery_email) : null,
     isAdmin: Boolean(r.is_admin),
+    hasPasskey: Boolean(r.has_passkey),
     createdAt: String(r.created_at),
   }));
 }

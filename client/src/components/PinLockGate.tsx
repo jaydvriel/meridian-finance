@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Fingerprint, Monitor, Moon, Sun } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
@@ -90,36 +90,56 @@ export function PinLockGate() {
   const supportsBiometrics =
     typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
 
-  const handleBiometricSignIn = async () => {
-    setBiometricSubmitting(true);
-    setError(null);
-    try {
-      const targetUser = username.trim() || undefined;
-      await loginWithPasskey(targetUser);
-      if (targetUser) {
-        try {
-          localStorage.setItem('meridian_last_username', targetUser);
-        } catch {
-          // ignore
+  const autoPromptedRef = useRef<boolean>(false);
+
+  const handleBiometricSignIn = useCallback(
+    async (overrideUsername?: string, options?: { silent?: boolean }) => {
+      const targetUser = (overrideUsername ?? username).trim() || undefined;
+      setBiometricSubmitting(true);
+      if (!options?.silent) setError(null);
+      try {
+        await loginWithPasskey(targetUser);
+        if (targetUser) {
+          try {
+            localStorage.setItem('meridian_last_username', targetUser);
+          } catch {
+            // ignore
+          }
         }
+        notify('Signed in with biometrics', 'success');
+      } catch (err) {
+        if (options?.silent) {
+          // Silently ignore cancellation or browser gesture blocks on automatic prompt
+          return;
+        }
+        if (err instanceof Error && err.name === 'NotAllowedError') {
+          setError('Biometric verification was cancelled.');
+        } else if (err instanceof ApiError && err.status === 429) {
+          setError(formatRateLimitError(err));
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Unable to sign in with Face ID or fingerprint.',
+          );
+        }
+      } finally {
+        setBiometricSubmitting(false);
       }
-      notify('Signed in with biometrics', 'success');
-    } catch (err) {
-      if (err instanceof Error && err.name === 'NotAllowedError') {
-        setError('Biometric verification was cancelled.');
-      } else if (err instanceof ApiError && err.status === 429) {
-        setError(formatRateLimitError(err));
-      } else {
-        setError(
-          err instanceof Error
-            ? err.message
-            : 'Unable to sign in with Face ID or fingerprint.',
-        );
-      }
-    } finally {
-      setBiometricSubmitting(false);
-    }
-  };
+    },
+    [loginWithPasskey, notify, username],
+  );
+
+  useEffect(() => {
+    if (autoPromptedRef.current) return;
+    if (effectiveMode !== 'login' || !supportsBiometrics) return;
+    const trimmed = username.trim().toLowerCase();
+    if (!trimmed) return;
+    const matched = profiles.find((p) => p.username.toLowerCase() === trimmed);
+    if (!matched?.hasPasskey) return;
+    autoPromptedRef.current = true;
+    void handleBiometricSignIn(matched.username, { silent: true });
+  }, [effectiveMode, handleBiometricSignIn, profiles, supportsBiometrics, username]);
 
   const minUserPasswordLen = isCloud ? 6 : 4;
 
@@ -418,13 +438,18 @@ export function PinLockGate() {
                         key={p.id}
                         type="button"
                         className={`btn btn-sm ${selected ? 'btn-primary' : 'btn-secondary'}`}
+                        style={{ gap: 5 }}
                         onClick={() => {
                           setUsername(p.username);
                           if (error) setError(null);
+                          if (p.hasPasskey && supportsBiometrics) {
+                            void handleBiometricSignIn(p.username);
+                          }
                         }}
-                        disabled={submitting}
+                        disabled={submitting || biometricSubmitting}
                       >
-                        {p.displayName}
+                        {p.hasPasskey ? <Fingerprint size={13} /> : null}
+                        <span>{p.displayName}</span>
                       </button>
                     );
                   })}
