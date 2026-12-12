@@ -192,7 +192,7 @@
   border-color: var(--accent-primary);
 }
 
-.btn-primary:hover:not(:disabled) {
+.btn-primary:active:not(:disabled) {
   background-color: var(--accent-primary-hover);
   border-color: var(--accent-primary-hover);
 }
@@ -203,7 +203,7 @@
   border-color: var(--border-strong);
 }
 
-.btn-secondary:hover:not(:disabled) {
+.btn-secondary:active:not(:disabled) {
   background-color: var(--bg-hover);
 }
 
@@ -212,7 +212,7 @@
   color: var(--text-secondary);
 }
 
-.btn-ghost:hover:not(:disabled) {
+.btn-ghost:active:not(:disabled) {
   background-color: var(--bg-subtle);
   color: var(--text-primary);
 }
@@ -223,10 +223,32 @@
   border-color: rgba(184, 74, 57, 0.25);
 }
 
-.btn-danger:hover:not(:disabled) {
+.btn-danger:active:not(:disabled) {
   background-color: var(--negative);
   color: #FFFFFF;
   border-color: var(--negative);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .btn-primary:hover:not(:disabled) {
+    background-color: var(--accent-primary-hover);
+    border-color: var(--accent-primary-hover);
+  }
+
+  .btn-secondary:hover:not(:disabled) {
+    background-color: var(--bg-hover);
+  }
+
+  .btn-ghost:hover:not(:disabled) {
+    background-color: var(--bg-subtle);
+    color: var(--text-primary);
+  }
+
+  .btn-danger:hover:not(:disabled) {
+    background-color: var(--negative);
+    color: #FFFFFF;
+    border-color: var(--negative);
+  }
 }
 
 /* Form Controls */
