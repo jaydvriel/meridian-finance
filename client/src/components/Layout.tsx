@@ -208,8 +208,6 @@ export function Layout({ children }: { children: ReactNode }) {
               </span>
               {demoGuest ? (
                 <span className="mobile-topbar-user">Demo</span>
-              ) : currentUser ? (
-                <span className="mobile-topbar-user">@{currentUser.username}</span>
               ) : null}
             </div>
 
