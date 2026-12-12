@@ -18,13 +18,13 @@
   --text-muted: #7C847F;
 
   /* Brand & Semantic Accents */
-  --accent-primary: #14634B;
-  --accent-primary-hover: #0F4F3C;
-  --accent-primary-soft: rgba(20, 99, 75, 0.10);
+  --accent-primary: #22825F;
+  --accent-primary-hover: #1A694C;
+  --accent-primary-soft: rgba(34, 130, 95, 0.11);
   --accent-contrast: #FFFFFF;
 
-  --positive: #14634B;
-  --positive-soft: rgba(20, 99, 75, 0.10);
+  --positive: #22825F;
+  --positive-soft: rgba(34, 130, 95, 0.11);
   --negative: #B84A39;
   --negative-soft: rgba(184, 74, 57, 0.10);
   --warning: #B47B2B;
@@ -33,7 +33,7 @@
   --benchmark-soft: rgba(44, 89, 115, 0.10);
 
   /* Editorial Chart Palette */
-  --chart-1: #14634B;
+  --chart-1: #22825F;
   --chart-2: #2C5973;
   --chart-3: #B47B2B;
   --chart-4: #6E5A4F;

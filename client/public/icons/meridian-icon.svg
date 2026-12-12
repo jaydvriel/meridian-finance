@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Meridian icon">
-  <rect x="0" y="0" width="512" height="512" rx="112" fill="#14634B" />
+  <rect x="0" y="0" width="512" height="512" rx="112" fill="#22825F" />
   <rect
     x="10"
     y="10"
@@ -46,5 +46,5 @@
   </g>
 
   <!-- Precision pivot hub -->
-  <circle cx="256" cy="256" r="18" fill="#14634B" stroke="#F6F3EC" stroke-width="8" />
+  <circle cx="256" cy="256" r="18" fill="#22825F" stroke="#F6F3EC" stroke-width="8" />
 </svg>

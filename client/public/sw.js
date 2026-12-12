@@ -35,7 +35,7 @@ const OFFLINE_FALLBACK_HTML = `<!doctype html>
       h1 {
         margin: 0 0 8px;
         font-size: 1.25rem;
-        color: #14634B;
+        color: #22825F;
       }
       p {
         margin: 0 0 18px;
@@ -44,7 +44,7 @@ const OFFLINE_FALLBACK_HTML = `<!doctype html>
         color: #5A625E;
       }
       button {
-        background: #14634B;
+        background: #22825F;
         color: #FFFFFF;
         border: 0;
         border-radius: 10px;

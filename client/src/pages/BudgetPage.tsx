@@ -68,7 +68,7 @@ const PROVINCES = [
 ];
 
 const CATEGORY_SWATCHES = [
-  '#14634B',
+  '#22825F',
   '#2C5973',
   '#B47B2B',
   '#B84A39',
