@@ -183,6 +183,24 @@ export function Layout({ children }: { children: ReactNode }) {
               <Menu size={20} />
             </button>
 
+            <div className="mobile-topbar-brand">
+              <span className="mobile-topbar-mark" aria-hidden="true">
+                <Compass size={15} strokeWidth={2} />
+              </span>
+              <span className="mobile-topbar-title">
+                {(NAV_ITEMS.find((item) =>
+                  item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
+                )?.shortLabel ??
+                  NAV_ITEMS.find((item) =>
+                    item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
+                  )?.label) ||
+                  'Meridian'}
+              </span>
+              {currentUser ? (
+                <span className="mobile-topbar-user">@{currentUser.username}</span>
+              ) : null}
+            </div>
+
             <div className="topbar-workspace-context">
               <span
                 className={`dot-indicator ${

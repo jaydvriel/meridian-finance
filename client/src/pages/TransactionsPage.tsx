@@ -1410,7 +1410,8 @@ export function TransactionsPage() {
             }
           />
         ) : (
-          <div className="table-wrap">
+          <>
+          <div className="table-wrap desktop-only-table">
             <table className="data-table tx-table">
               <thead>
                 <tr>
@@ -1599,6 +1600,102 @@ export function TransactionsPage() {
               </tbody>
             </table>
           </div>
+
+          <div className="mobile-card-list">
+            {transactions.map((tx) => {
+              const account = accountsById[tx.accountId];
+              const isSelected = selectedIds.has(tx.id);
+              const isBusy = updatingRowIds.has(tx.id);
+              const catOptions = knownCategories.includes(tx.category)
+                ? knownCategories
+                : [tx.category, ...knownCategories];
+
+              return (
+                <div
+                  key={tx.id}
+                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''}`}
+                >
+                  <div className="mobile-list-top">
+                    <div className="row-sm" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>
+                      <input
+                        type="checkbox"
+                        className="tx-checkbox"
+                        style={{ marginTop: 3 }}
+                        checked={isSelected}
+                        onChange={() => toggleRowSelection(tx.id)}
+                        aria-label={`Select ${tx.merchant || tx.description}`}
+                      />
+                      <div className="mobile-list-main">
+                        <div className="mobile-list-title">{tx.merchant || tx.description}</div>
+                        <div className="mobile-list-subtitle">
+                          {formatDate(tx.date, 'medium')} · {account ? account.name : 'Unknown account'}
+                          {tx.pending ? ' · Pending' : ''}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mobile-list-amount">
+                      <div style={{ fontWeight: 600 }}>
+                        <MoneyText
+                          amount={tx.amount}
+                          currency={tx.currency}
+                          signed
+                          colorize={!tx.isTransfer}
+                          className={tx.isTransfer ? 'text-secondary' : ''}
+                        />
+                      </div>
+                      {tx.currency !== 'CAD' ? (
+                        <div className="tx-amount-cad-note">
+                          ≈ <MoneyText amount={tx.amountCad} currency="CAD" signed />
+                        </div>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="mobile-list-bottom">
+                    <div className="mobile-list-meta">
+                      <select
+                        className="select select-sm tx-inline-cat-select"
+                        value={tx.category}
+                        disabled={isBusy}
+                        aria-label={`Category for ${tx.merchant || tx.description}`}
+                        onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
+                      >
+                        {catOptions.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </select>
+                      <StatusBadge
+                        tone={getBucketTone(tx.bucket)}
+                        label={getBucketLabel(tx.bucket)}
+                      />
+                    </div>
+                    <div className="mobile-list-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon btn-sm"
+                        onClick={() => openEditTxModal(tx)}
+                        aria-label={`Edit ${tx.merchant || tx.description}`}
+                      >
+                        <Pencil size={14} />
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon btn-sm text-negative"
+                        onClick={() => setDeleteTxTarget(tx)}
+                        aria-label={`Delete ${tx.merchant || tx.description}`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+          </>
         )}
 
         {/* Endless Scroll Footer */}

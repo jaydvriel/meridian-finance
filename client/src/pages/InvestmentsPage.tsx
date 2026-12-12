@@ -1789,7 +1789,7 @@ export function InvestmentsPage() {
               </div>
             </div>
 
-            <div className="card-body-flush table-wrap">
+            <div className="card-body-flush table-wrap desktop-only-table">
               <table className="data-table">
                 <thead>
                   <tr>
@@ -2024,6 +2024,105 @@ export function InvestmentsPage() {
                   </tr>
                 </tbody>
               </table>
+            </div>
+
+            <div className="mobile-card-list">
+              {filteredHoldings.length === 0 ? (
+                <div className="text-center text-secondary" style={{ padding: 20 }}>
+                  No holdings in this account view.
+                </div>
+              ) : (
+                filteredHoldings.map((h) => {
+                  const glTone =
+                    h.unrealizedGainCad > 0
+                      ? 'text-positive'
+                      : h.unrealizedGainCad < 0
+                        ? 'text-negative'
+                        : 'text-muted';
+                  return (
+                    <div key={h.id} className="mobile-list-row">
+                      <div className="mobile-list-top">
+                        <div className="mobile-list-main">
+                          <div className="mobile-list-title">
+                            <span className="holding-ticker">{h.symbol}</span>{' '}
+                            <span style={{ fontWeight: 500 }}>{h.name}</span>
+                          </div>
+                          <div className="mobile-list-subtitle">
+                            {h.accountName} · {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)} sh @{' '}
+                            <MoneyText amount={h.currentPrice} currency={h.currency} />
+                          </div>
+                        </div>
+                        <div className="mobile-list-amount">
+                          <div style={{ fontWeight: 600 }}>
+                            <MoneyText amount={h.marketValueCad} currency="CAD" />
+                          </div>
+                          <div className={`tabular-nums ${glTone}`} style={{ fontSize: '0.75rem' }}>
+                            <MoneyText
+                              amount={h.unrealizedGainCad}
+                              currency="CAD"
+                              signed
+                              colorize
+                            />{' '}
+                            ({formatPct(h.unrealizedGainPct, true, 1)})
+                          </div>
+                        </div>
+                      </div>
+                      <div className="mobile-list-bottom">
+                        <div className="mobile-list-meta">
+                          <span>{getAssetClassLabel(h.assetClass)}</span>
+                          <span>·</span>
+                          <span>Weight {formatPct(h.actualWeight, false, 1)}</span>
+                          {h.targetWeight > 0 ? (
+                            <>
+                              <span>·</span>
+                              <span>Target {formatPct(h.targetWeight, false, 1)}</span>
+                            </>
+                          ) : null}
+                        </div>
+                        <div className="mobile-list-actions">
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            onClick={() => openEditHoldingModal(h)}
+                            aria-label={`Edit ${h.symbol}`}
+                          >
+                            <Edit3 size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            onClick={() => setDeleteTarget(h)}
+                            aria-label={`Delete ${h.symbol}`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+
+              {filteredCashAccounts.map((acct) => (
+                <div key={acct.id} className="mobile-list-row">
+                  <div className="mobile-list-top">
+                    <div className="mobile-list-main">
+                      <div className="mobile-list-title">
+                        <span className="holding-ticker">CASH</span>{' '}
+                        <span style={{ fontWeight: 500 }}>{acct.name}</span>
+                      </div>
+                      <div className="mobile-list-subtitle">
+                        {getSubtypeLabel(acct.subtype)} · {acct.currency} uninvested cash
+                      </div>
+                    </div>
+                    <div className="mobile-list-amount">
+                      <div style={{ fontWeight: 600 }}>
+                        <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              ))}
             </div>
           </section>
 
