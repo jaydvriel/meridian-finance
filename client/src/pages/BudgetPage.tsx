@@ -1779,201 +1779,6 @@ export function BudgetPage() {
             )}
           />
 
-          {/* Salary & Paycheque Studio */}
-          <section className="card" aria-labelledby="salary-studio-heading">
-            <div className="card-header">
-              <div>
-                <h2 id="salary-studio-heading" className="card-title">
-                  Salary &amp; Paycheque Studio
-                </h2>
-                <p className="card-subtitle">
-                  {salaryProfile
-                    ? `${salaryProfile.name} · ${salaryProfile.province} · ${getPayFrequencyLabel(salaryProfile.payFrequency)}`
-                    : 'Configure your gross paycheque, tax/statutory deductions, and employer RRSP match.'}
-                </p>
-              </div>
-              <div className="row-sm">
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={openSalaryModal}
-                >
-                  <Pencil size={14} />
-                  <span>{salaryProfile ? 'Edit Paycheque' : 'Configure Salary'}</span>
-                </button>
-              </div>
-            </div>
-
-            <div className="card-body">
-              {!salaryProfile ? (
-                <EmptyState
-                  compact
-                  title="No salary profile configured yet"
-                  description="Add your gross paycheque, Canadian/Quebec tax and statutory deductions, and employer RRSP match to calculate monthly take-home equivalents."
-                  action={
-                    <button
-                      type="button"
-                      className="btn btn-primary btn-sm"
-                      onClick={openSalaryModal}
-                    >
-                      <Plus size={14} />
-                      <span>Configure Paycheque</span>
-                    </button>
-                  }
-                />
-              ) : (
-                <div className="salary-studio-grid">
-                  {/* Left: Per-pay vs Monthly Equivalency + Composition Bar */}
-                  <div className="stack-md">
-                    <div className="salary-metrics-grid">
-                      <div className="salary-metric-tile">
-                        <span className="salary-metric-label">Gross Paycheque</span>
-                        <span className="salary-metric-primary">
-                          <MoneyText amount={salaryProfile.grossPerPay} />
-                        </span>
-                        <span className="salary-metric-sub">
-                          <MoneyText amount={salarySummary.monthlyGrossCad} /> / mo equiv.
-                        </span>
-                      </div>
-
-                      <div className="salary-metric-tile salary-metric-tile--highlight">
-                        <span className="salary-metric-label">Net Take-Home</span>
-                        <span className="salary-metric-primary text-positive">
-                          <MoneyText amount={salaryProfile.netPerPay} />
-                        </span>
-                        <span className="salary-metric-sub">
-                          <MoneyText amount={salarySummary.monthlyNetCad} /> / mo (×{' '}
-                          {salarySummary.paychecksPerYear}/12)
-                        </span>
-                      </div>
-
-                      <div className="salary-metric-tile">
-                        <span className="salary-metric-label">Total Deductions</span>
-                        <span className="salary-metric-primary">
-                          <MoneyText
-                            amount={Math.max(0, salaryProfile.grossPerPay - salaryProfile.netPerPay)}
-                          />
-                        </span>
-                        <span className="salary-metric-sub tabular-nums">
-                          <MoneyText amount={salarySummary.monthlyDeductionsCad} /> / mo ·{' '}
-                          {formatPct(salarySummary.effectiveDeductionPct, false, 1)} effective
-                        </span>
-                      </div>
-
-                      <div className="salary-metric-tile">
-                        <span className="salary-metric-label">Employer RRSP Match</span>
-                        <span className="salary-metric-primary text-benchmark">
-                          <MoneyText amount={salaryProfile.employerMatchPerPay} />
-                        </span>
-                        <span className="salary-metric-sub">
-                          <MoneyText amount={salarySummary.monthlyEmployerMatchCad} /> / mo added
-                        </span>
-                      </div>
-                    </div>
-
-                    <div className="salary-bar-wrap">
-                      <div className="row-between">
-                        <span className="micro-label">Paycheque Distribution</span>
-                        <span className="text-secondary tabular-nums" style={{ fontSize: '0.75rem' }}>
-                          {formatPct(salaryBreakdownSegments.netPct, false, 1)} take-home
-                        </span>
-                      </div>
-                      <div className="salary-stack-bar" aria-label="Paycheque distribution">
-                        <div
-                          className="salary-stack-segment salary-stack-segment--net"
-                          style={{ width: `${salaryBreakdownSegments.netPct}%` }}
-                          title={`Net Take-Home: ${formatPct(salaryBreakdownSegments.netPct, false, 1)}`}
-                        />
-                        <div
-                          className="salary-stack-segment salary-stack-segment--tax"
-                          style={{ width: `${salaryBreakdownSegments.taxPct}%` }}
-                          title={`Income Tax: ${formatPct(salaryBreakdownSegments.taxPct, false, 1)}`}
-                        />
-                        <div
-                          className="salary-stack-segment salary-stack-segment--statutory"
-                          style={{ width: `${salaryBreakdownSegments.statutoryPct}%` }}
-                          title={`Statutory (QPP/CPP, EI, QPIP): ${formatPct(salaryBreakdownSegments.statutoryPct, false, 1)}`}
-                        />
-                        <div
-                          className="salary-stack-segment salary-stack-segment--benefit"
-                          style={{ width: `${salaryBreakdownSegments.benefitPct}%` }}
-                          title={`Benefits & Other: ${formatPct(salaryBreakdownSegments.benefitPct, false, 1)}`}
-                        />
-                      </div>
-                      <div className="salary-legend">
-                        <span className="salary-legend-item">
-                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--positive)' }} />
-                          Net Pay
-                        </span>
-                        <span className="salary-legend-item">
-                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--benchmark)' }} />
-                          Income Tax
-                        </span>
-                        <span className="salary-legend-item">
-                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--warning)' }} />
-                          QPP / EI / QPIP
-                        </span>
-                        <span className="salary-legend-item">
-                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--chart-4)' }} />
-                          Benefits
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Right: Deductions Breakdown Table */}
-                  <div className="table-wrap">
-                    <table className="data-table salary-deductions-table">
-                      <thead>
-                        <tr>
-                          <th>Deduction / Contribution</th>
-                          <th>Type</th>
-                          <th className="num">Per Pay</th>
-                          <th className="num">Monthly Eq.</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {salaryProfile.deductions.length === 0 ? (
-                          <tr>
-                            <td colSpan={4} className="text-muted">
-                              No itemized deductions recorded.
-                            </td>
-                          </tr>
-                        ) : (
-                          salaryProfile.deductions.map((ded) => {
-                            const monthlyEq = round2(
-                              ded.amount * (salarySummary.paychecksPerYear / 12),
-                            );
-                            const isMatch = ded.isEmployerMatch || ded.kind === 'retirement_match';
-                            return (
-                              <tr key={ded.id}>
-                                <td>
-                                  <span style={{ fontWeight: 500 }}>{ded.label}</span>
-                                </td>
-                                <td>
-                                  <StatusBadge
-                                    tone={isMatch ? 'positive' : 'neutral'}
-                                    label={getDeductionKindLabel(ded.kind)}
-                                  />
-                                </td>
-                                <td className="num">
-                                  <MoneyText amount={ded.amount} />
-                                </td>
-                                <td className="num">
-                                  <MoneyText amount={monthlyEq} />
-                                </td>
-                              </tr>
-                            );
-                          })
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                </div>
-              )}
-            </div>
-          </section>
-
           {/* Needs / Wants / Savings (50 / 30 / 20) Split Bar */}
           <section className="card" aria-labelledby="split-heading">
             <div className="card-header">
@@ -2738,6 +2543,202 @@ export function BudgetPage() {
               )}
             </div>
           </section>
+
+          {/* Salary & Paycheque Studio */}
+          <section className="card" aria-labelledby="salary-studio-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="salary-studio-heading" className="card-title">
+                  Salary &amp; Paycheque Studio
+                </h2>
+                <p className="card-subtitle">
+                  {salaryProfile
+                    ? `${salaryProfile.name} · ${salaryProfile.province} · ${getPayFrequencyLabel(salaryProfile.payFrequency)}`
+                    : 'Configure your gross paycheque, tax/statutory deductions, and employer RRSP match.'}
+                </p>
+              </div>
+              <div className="row-sm">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={openSalaryModal}
+                >
+                  <Pencil size={14} />
+                  <span>{salaryProfile ? 'Edit Paycheque' : 'Configure Salary'}</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="card-body">
+              {!salaryProfile ? (
+                <EmptyState
+                  compact
+                  title="No salary profile configured yet"
+                  description="Add your gross paycheque, Canadian/Quebec tax and statutory deductions, and employer RRSP match to calculate monthly take-home equivalents."
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={openSalaryModal}
+                    >
+                      <Plus size={14} />
+                      <span>Configure Paycheque</span>
+                    </button>
+                  }
+                />
+              ) : (
+                <div className="salary-studio-grid">
+                  {/* Left: Per-pay vs Monthly Equivalency + Composition Bar */}
+                  <div className="stack-md">
+                    <div className="salary-metrics-grid">
+                      <div className="salary-metric-tile">
+                        <span className="salary-metric-label">Gross Paycheque</span>
+                        <span className="salary-metric-primary">
+                          <MoneyText amount={salaryProfile.grossPerPay} />
+                        </span>
+                        <span className="salary-metric-sub">
+                          <MoneyText amount={salarySummary.monthlyGrossCad} /> / mo equiv.
+                        </span>
+                      </div>
+
+                      <div className="salary-metric-tile salary-metric-tile--highlight">
+                        <span className="salary-metric-label">Net Take-Home</span>
+                        <span className="salary-metric-primary text-positive">
+                          <MoneyText amount={salaryProfile.netPerPay} />
+                        </span>
+                        <span className="salary-metric-sub">
+                          <MoneyText amount={salarySummary.monthlyNetCad} /> / mo (×{' '}
+                          {salarySummary.paychecksPerYear}/12)
+                        </span>
+                      </div>
+
+                      <div className="salary-metric-tile">
+                        <span className="salary-metric-label">Total Deductions</span>
+                        <span className="salary-metric-primary">
+                          <MoneyText
+                            amount={Math.max(0, salaryProfile.grossPerPay - salaryProfile.netPerPay)}
+                          />
+                        </span>
+                        <span className="salary-metric-sub tabular-nums">
+                          <MoneyText amount={salarySummary.monthlyDeductionsCad} /> / mo ·{' '}
+                          {formatPct(salarySummary.effectiveDeductionPct, false, 1)} effective
+                        </span>
+                      </div>
+
+                      <div className="salary-metric-tile">
+                        <span className="salary-metric-label">Employer RRSP Match</span>
+                        <span className="salary-metric-primary text-benchmark">
+                          <MoneyText amount={salaryProfile.employerMatchPerPay} />
+                        </span>
+                        <span className="salary-metric-sub">
+                          <MoneyText amount={salarySummary.monthlyEmployerMatchCad} /> / mo added
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="salary-bar-wrap">
+                      <div className="row-between">
+                        <span className="micro-label">Paycheque Distribution</span>
+                        <span className="text-secondary tabular-nums" style={{ fontSize: '0.75rem' }}>
+                          {formatPct(salaryBreakdownSegments.netPct, false, 1)} take-home
+                        </span>
+                      </div>
+                      <div className="salary-stack-bar" aria-label="Paycheque distribution">
+                        <div
+                          className="salary-stack-segment salary-stack-segment--net"
+                          style={{ width: `${salaryBreakdownSegments.netPct}%` }}
+                          title={`Net Take-Home: ${formatPct(salaryBreakdownSegments.netPct, false, 1)}`}
+                        />
+                        <div
+                          className="salary-stack-segment salary-stack-segment--tax"
+                          style={{ width: `${salaryBreakdownSegments.taxPct}%` }}
+                          title={`Income Tax: ${formatPct(salaryBreakdownSegments.taxPct, false, 1)}`}
+                        />
+                        <div
+                          className="salary-stack-segment salary-stack-segment--statutory"
+                          style={{ width: `${salaryBreakdownSegments.statutoryPct}%` }}
+                          title={`Statutory (QPP/CPP, EI, QPIP): ${formatPct(salaryBreakdownSegments.statutoryPct, false, 1)}`}
+                        />
+                        <div
+                          className="salary-stack-segment salary-stack-segment--benefit"
+                          style={{ width: `${salaryBreakdownSegments.benefitPct}%` }}
+                          title={`Benefits & Other: ${formatPct(salaryBreakdownSegments.benefitPct, false, 1)}`}
+                        />
+                      </div>
+                      <div className="salary-legend">
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--positive)' }} />
+                          Net Pay
+                        </span>
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--benchmark)' }} />
+                          Income Tax
+                        </span>
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--warning)' }} />
+                          QPP / EI / QPIP
+                        </span>
+                        <span className="salary-legend-item">
+                          <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--chart-4)' }} />
+                          Benefits
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Deductions Breakdown Table */}
+                  <div className="table-wrap">
+                    <table className="data-table salary-deductions-table">
+                      <thead>
+                        <tr>
+                          <th>Deduction / Contribution</th>
+                          <th>Type</th>
+                          <th className="num">Per Pay</th>
+                          <th className="num">Monthly Eq.</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {salaryProfile.deductions.length === 0 ? (
+                          <tr>
+                            <td colSpan={4} className="text-muted">
+                              No itemized deductions recorded.
+                            </td>
+                          </tr>
+                        ) : (
+                          salaryProfile.deductions.map((ded) => {
+                            const monthlyEq = round2(
+                              ded.amount * (salarySummary.paychecksPerYear / 12),
+                            );
+                            const isMatch = ded.isEmployerMatch || ded.kind === 'retirement_match';
+                            return (
+                              <tr key={ded.id}>
+                                <td>
+                                  <span style={{ fontWeight: 500 }}>{ded.label}</span>
+                                </td>
+                                <td>
+                                  <StatusBadge
+                                    tone={isMatch ? 'positive' : 'neutral'}
+                                    label={getDeductionKindLabel(ded.kind)}
+                                  />
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={ded.amount} />
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={monthlyEq} />
+                                </td>
+                              </tr>
+                            );
+                          })
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          </section>
+
         </>
       ) : null}
 
