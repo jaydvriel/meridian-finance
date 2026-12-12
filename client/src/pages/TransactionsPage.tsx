@@ -75,6 +75,18 @@ function getTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function getCurrentMonthRange(): { from: string; to: string } {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const ym = `${y}-${String(m).padStart(2, '0')}`;
+  return {
+    from: `${ym}-01`,
+    to: `${ym}-${String(daysInMonth).padStart(2, '0')}`,
+  };
+}
+
 function getBucketTone(bucket: TransactionBucket): StatusTone {
   switch (bucket) {
     case 'needs':
@@ -146,8 +158,14 @@ export function TransactionsPage() {
     const b = searchParams.get('bucket');
     return isValidBucketParam(b) ? b : 'all';
   });
-  const [fromDate, setFromDate] = useState<string>(() => searchParams.get('from') ?? '');
-  const [toDate, setToDate] = useState<string>(() => searchParams.get('to') ?? '');
+  const defaultMonthRange = useMemo(() => getCurrentMonthRange(), []);
+  const hasDateParams = searchParams.has('from') || searchParams.has('to');
+  const [fromDate, setFromDate] = useState<string>(() =>
+    hasDateParams ? (searchParams.get('from') ?? '') : defaultMonthRange.from,
+  );
+  const [toDate, setToDate] = useState<string>(() =>
+    hasDateParams ? (searchParams.get('to') ?? '') : defaultMonthRange.to,
+  );
   const [includeTransfers, setIncludeTransfers] = useState<boolean>(
     () => searchParams.get('bucket') === 'transfer',
   );
@@ -374,8 +392,8 @@ export function TransactionsPage() {
     Boolean(accountFilter) ||
     Boolean(categoryFilter) ||
     bucketFilter !== 'all' ||
-    Boolean(fromDate) ||
-    Boolean(toDate) ||
+    fromDate !== defaultMonthRange.from ||
+    toDate !== defaultMonthRange.to ||
     includeTransfers;
 
   const resetFilters = () => {
@@ -384,8 +402,8 @@ export function TransactionsPage() {
     setAccountFilter('');
     setCategoryFilter('');
     setBucketFilter('all');
-    setFromDate('');
-    setToDate('');
+    setFromDate(defaultMonthRange.from);
+    setToDate(defaultMonthRange.to);
     setIncludeTransfers(false);
   };
 
