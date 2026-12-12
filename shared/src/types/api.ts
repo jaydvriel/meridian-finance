@@ -121,6 +121,7 @@ export interface RecoverUsernameResponse {
 }
 
 export interface UpdateUserProfileRequest {
+  username?: string;
   displayName?: string;
   recoveryPhone?: string | null;
   recoveryEmail?: string | null;

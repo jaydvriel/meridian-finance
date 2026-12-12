@@ -1352,6 +1352,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
     const body = z
       .object({
+        username: z.string().trim().min(1).max(40).optional(),
         displayName: z.string().trim().min(1).max(60).optional(),
         recoveryPhone: z.string().trim().max(40).nullable().optional(),
         recoveryEmail: z.string().trim().max(120).nullable().optional(),
@@ -1361,6 +1362,17 @@ export function createSystemRouter(db: DatabaseSync): Router {
       .parse(req.body);
 
     const nowIso = new Date().toISOString();
+    const nextUsername =
+      body.username !== undefined ? body.username.trim() : user.username;
+    if (nextUsername.toLowerCase() !== user.username.toLowerCase()) {
+      const conflict = db
+        .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?) AND id != ?`)
+        .get(nextUsername, user.id) as Record<string, unknown> | undefined;
+      if (conflict) {
+        throw new HttpError(409, 'USERNAME_TAKEN', `Username "${nextUsername}" is already taken`);
+      }
+    }
+
     const nextDisplayName =
       body.displayName !== undefined ? body.displayName.trim() : user.displayName;
     const nextRecoveryPhone =
@@ -1397,20 +1409,22 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
       const newHash = hashPin(body.newPassword);
       db.prepare(
-        `UPDATE users SET display_name = ?, recovery_phone = ?, recovery_email = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
-      ).run(nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, newHash, nowIso, user.id);
+        `UPDATE users SET username = ?, display_name = ?, recovery_phone = ?, recovery_email = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextUsername, nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, newHash, nowIso, user.id);
     } else if (
+      body.username !== undefined ||
       body.displayName !== undefined ||
       body.recoveryPhone !== undefined ||
       body.recoveryEmail !== undefined
     ) {
       db.prepare(
-        `UPDATE users SET display_name = ?, recovery_phone = ?, recovery_email = ?, updated_at = ? WHERE id = ?`,
-      ).run(nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, nowIso, user.id);
+        `UPDATE users SET username = ?, display_name = ?, recovery_phone = ?, recovery_email = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextUsername, nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, nowIso, user.id);
     }
 
     const updatedUser: AuthenticatedUser = {
       ...user,
+      username: nextUsername,
       displayName: nextDisplayName,
       recoveryPhone: nextRecoveryPhone,
       recoveryEmail: nextRecoveryEmail,

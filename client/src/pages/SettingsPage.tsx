@@ -12,6 +12,7 @@ import {
   LockOpen,
   LogOut,
   Moon,
+  Pencil,
   RotateCcw,
   ShieldCheck,
   Smartphone,
@@ -98,15 +99,17 @@ export function SettingsPage() {
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null);
+  const [showCreateProfile, setShowCreateProfile] = useState(false);
   const [myRecoveryPhone, setMyRecoveryPhone] = useState('');
   const [myRecoveryEmail, setMyRecoveryEmail] = useState('');
-  const [savingRecovery, setSavingRecovery] = useState(false);
 
   useEffect(() => {
     setMyRecoveryPhone(currentUser?.recoveryPhone ?? '');
     setMyRecoveryEmail(currentUser?.recoveryEmail ?? '');
   }, [currentUser?.id, currentUser?.recoveryPhone, currentUser?.recoveryEmail]);
 
+  const myProfileCardRef = useRef<HTMLElement | null>(null);
+  const [myUsername, setMyUsername] = useState(currentUser?.username ?? '');
   const [myDisplayName, setMyDisplayName] = useState(currentUser?.displayName ?? '');
   const [myCurrentPassword, setMyCurrentPassword] = useState('');
   const [myNewPassword, setMyNewPassword] = useState('');
@@ -115,8 +118,9 @@ export function SettingsPage() {
   const [myProfileError, setMyProfileError] = useState<string | null>(null);
 
   useEffect(() => {
+    setMyUsername(currentUser?.username ?? '');
     setMyDisplayName(currentUser?.displayName ?? '');
-  }, [currentUser?.displayName]);
+  }, [currentUser?.username, currentUser?.displayName]);
 
   const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
@@ -1044,31 +1048,48 @@ export function SettingsPage() {
                         </div>
                       </div>
 
-                      {canDelete && (
-                        <button
-                          type="button"
-                          className="btn btn-ghost btn-sm"
-                          disabled={deletingProfileId === p.id}
-                          onClick={async () => {
-                            setDeletingProfileId(p.id);
-                            try {
-                              await api.system.deleteUser(p.id);
-                              await refreshAll();
-                              notify(`Removed profile "${p.displayName}"`, 'info');
-                            } catch (err) {
-                              notify(
-                                err instanceof Error ? err.message : 'Unable to remove profile',
-                                'error',
-                              );
-                            } finally {
-                              setDeletingProfileId(null);
-                            }
-                          }}
-                          aria-label={`Remove profile ${p.displayName}`}
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      )}
+                      <div className="row-sm" style={{ gap: 4 }}>
+                        {isSelf && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              myProfileCardRef.current?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              });
+                            }}
+                          >
+                            <Pencil size={13} />
+                            <span>Edit</span>
+                          </button>
+                        )}
+                        {canDelete && (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            disabled={deletingProfileId === p.id}
+                            onClick={async () => {
+                              setDeletingProfileId(p.id);
+                              try {
+                                await api.system.deleteUser(p.id);
+                                await refreshAll();
+                                notify(`Removed profile "${p.displayName}"`, 'info');
+                              } catch (err) {
+                                notify(
+                                  err instanceof Error ? err.message : 'Unable to remove profile',
+                                  'error',
+                                );
+                              } finally {
+                                setDeletingProfileId(null);
+                              }
+                            }}
+                            aria-label={`Remove profile ${p.displayName}`}
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -1081,6 +1102,28 @@ export function SettingsPage() {
               </div>
             )}
 
+            {profiles.length > 0 && !showCreateProfile ? (
+              <div className="row-sm row-wrap">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setShowCreateProfile(true)}
+                >
+                  <UserPlus size={14} />
+                  <span>Add Another Profile</span>
+                </button>
+                {currentUser && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => void logout()}
+                  >
+                    <LogOut size={14} />
+                    <span>Switch User / Sign Out</span>
+                  </button>
+                )}
+              </div>
+            ) : (
             <form
               className="stack-sm"
               onSubmit={async (e: FormEvent) => {
@@ -1245,89 +1288,17 @@ export function SettingsPage() {
                 )}
               </div>
             </form>
-
-            {currentUser && (
-              <form
-                className="stack-sm"
-                style={{
-                  marginTop: '12px',
-                  paddingTop: '12px',
-                  borderTop: '1px solid var(--border-hairline)',
-                }}
-                onSubmit={async (e: FormEvent) => {
-                  e.preventDefault();
-                  setSavingRecovery(true);
-                  try {
-                    await api.system.updateMyProfile({
-                      recoveryPhone: myRecoveryPhone.trim() || null,
-                      recoveryEmail: myRecoveryEmail.trim() || null,
-                    });
-                    await refreshAll();
-                    notify('Username recovery info saved', 'success');
-                  } catch (err) {
-                    notify(
-                      err instanceof Error ? err.message : 'Unable to save recovery info',
-                      'error',
-                    );
-                  } finally {
-                    setSavingRecovery(false);
-                  }
-                }}
-              >
-                <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>
-                  My Username Recovery Info (@{currentUser.username})
-                </div>
-                <div className="form-grid-2">
-                  <div className="field">
-                    <label htmlFor="settings-my-recovery-phone" className="field-label">
-                      Phone Number
-                    </label>
-                    <input
-                      id="settings-my-recovery-phone"
-                      type="tel"
-                      className="input"
-                      placeholder="e.g. (514) 555-1234"
-                      value={myRecoveryPhone}
-                      onChange={(e) => setMyRecoveryPhone(e.target.value)}
-                      disabled={savingRecovery}
-                    />
-                  </div>
-                  <div className="field">
-                    <label htmlFor="settings-my-recovery-email" className="field-label">
-                      Email Address
-                    </label>
-                    <input
-                      id="settings-my-recovery-email"
-                      type="email"
-                      className="input"
-                      placeholder="e.g. jay@email.com"
-                      value={myRecoveryEmail}
-                      onChange={(e) => setMyRecoveryEmail(e.target.value)}
-                      disabled={savingRecovery}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <button
-                    type="submit"
-                    className="btn btn-secondary btn-sm"
-                    disabled={savingRecovery}
-                  >
-                    {savingRecovery ? 'Saving…' : 'Save Recovery Info'}
-                  </button>
-                </div>
-              </form>
             )}
           </div>
         </section>
 
         {currentUser ? (
-          <section className="card">
+          <section ref={myProfileCardRef} id="my-profile-card" className="card">
             <div className="card-header">
               <div>
                 <h2 className="card-title">My Profile &amp; Password</h2>
                 <p className="card-subtitle">
-                  Update your display name or change the password/PIN for @{currentUser.username}
+                  Modify your username, display name, recovery info, or password/PIN for @{currentUser.username}
                 </p>
               </div>
               <StatusBadge tone="positive" dot label={`@${currentUser.username}`} />
@@ -1338,11 +1309,16 @@ export function SettingsPage() {
                 className="stack-sm"
                 onSubmit={async (e: FormEvent) => {
                   e.preventDefault();
+                  const trimmedUsername = myUsername.trim();
                   const trimmedDisplay = myDisplayName.trim();
                   const changingPassword =
                     myNewPassword.trim().length > 0 || myConfirmPassword.trim().length > 0;
                   const minLen = authMode === 'cloud' ? 6 : 4;
 
+                  if (!trimmedUsername) {
+                    setMyProfileError('Username cannot be empty.');
+                    return;
+                  }
                   if (!trimmedDisplay) {
                     setMyProfileError('Display name cannot be empty.');
                     return;
@@ -1366,8 +1342,12 @@ export function SettingsPage() {
                   setMyProfileError(null);
                   try {
                     await api.system.updateMyProfile({
+                      username:
+                        trimmedUsername !== currentUser.username ? trimmedUsername : undefined,
                       displayName:
                         trimmedDisplay !== currentUser.displayName ? trimmedDisplay : undefined,
+                      recoveryPhone: myRecoveryPhone.trim() || null,
+                      recoveryEmail: myRecoveryEmail.trim() || null,
                       currentPassword: changingPassword ? myCurrentPassword : undefined,
                       newPassword: changingPassword ? myNewPassword.trim() : undefined,
                     });
@@ -1378,7 +1358,7 @@ export function SettingsPage() {
                     notify(
                       changingPassword
                         ? 'Profile and password updated'
-                        : 'Profile display name updated',
+                        : 'Profile updated',
                       'success',
                     );
                   } catch (err) {
@@ -1390,22 +1370,72 @@ export function SettingsPage() {
                   }
                 }}
               >
-                <div className="field">
-                  <label htmlFor="my-profile-displayname" className="field-label">
-                    Display Name
-                  </label>
-                  <input
-                    id="my-profile-displayname"
-                    type="text"
-                    maxLength={60}
-                    className="input"
-                    value={myDisplayName}
-                    onChange={(e) => {
-                      setMyDisplayName(e.target.value);
-                      if (myProfileError) setMyProfileError(null);
-                    }}
-                    disabled={savingMyProfile}
-                  />
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="my-profile-username" className="field-label">
+                      Username
+                    </label>
+                    <input
+                      id="my-profile-username"
+                      type="text"
+                      maxLength={40}
+                      className="input"
+                      value={myUsername}
+                      onChange={(e) => {
+                        setMyUsername(e.target.value);
+                        if (myProfileError) setMyProfileError(null);
+                      }}
+                      disabled={savingMyProfile}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="my-profile-displayname" className="field-label">
+                      Display Name
+                    </label>
+                    <input
+                      id="my-profile-displayname"
+                      type="text"
+                      maxLength={60}
+                      className="input"
+                      value={myDisplayName}
+                      onChange={(e) => {
+                        setMyDisplayName(e.target.value);
+                        if (myProfileError) setMyProfileError(null);
+                      }}
+                      disabled={savingMyProfile}
+                    />
+                  </div>
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="settings-my-recovery-phone" className="field-label">
+                      Recovery Phone (optional)
+                    </label>
+                    <input
+                      id="settings-my-recovery-phone"
+                      type="tel"
+                      className="input"
+                      placeholder="e.g. (514) 555-1234"
+                      value={myRecoveryPhone}
+                      onChange={(e) => setMyRecoveryPhone(e.target.value)}
+                      disabled={savingMyProfile}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="settings-my-recovery-email" className="field-label">
+                      Recovery Email (optional)
+                    </label>
+                    <input
+                      id="settings-my-recovery-email"
+                      type="email"
+                      className="input"
+                      placeholder="e.g. jay@email.com"
+                      value={myRecoveryEmail}
+                      onChange={(e) => setMyRecoveryEmail(e.target.value)}
+                      disabled={savingMyProfile}
+                    />
+                  </div>
                 </div>
 
                 <hr className="section-divider" />
