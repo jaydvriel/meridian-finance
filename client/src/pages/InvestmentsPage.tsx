@@ -1149,7 +1149,7 @@ export function InvestmentsPage() {
                               className="series-swatch"
                               style={{ backgroundColor: 'var(--chart-1)' }}
                             />
-                            <span>Meridian Portfolio</span>
+                            <span>My Portfolio</span>
                           </span>
                           <label className={`series-chip ${showSp500 ? 'is-active' : ''}`}>
                             <input
@@ -1519,7 +1519,7 @@ export function InvestmentsPage() {
                             <Line
                               type="monotone"
                               dataKey="portfolioReturnPct"
-                              name="Meridian Portfolio"
+                              name="My Portfolio"
                               stroke="var(--chart-1)"
                               strokeWidth={2.35}
                               dot={data.performanceSeries.length <= 2}
