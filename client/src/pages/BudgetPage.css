@@ -923,3 +923,94 @@
   }
 }
 
+.budget-preview-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.budget-preview-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.budget-preview-label {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.budget-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.budget-preview-pill.is-remove.is-active {
+  background-color: var(--negative-soft);
+  border-color: rgba(180, 67, 50, 0.45);
+  color: var(--negative);
+  font-weight: 600;
+}
+
+.budget-preview-pill.is-review.is-active {
+  background-color: var(--warning-soft);
+  border-color: rgba(150, 96, 22, 0.45);
+  color: var(--warning);
+  font-weight: 600;
+}
+
+.budget-preview-pill-meta {
+  color: var(--text-muted);
+  font-size: var(--text-sm);
+}
+
+.budget-preview-pill.is-active .budget-preview-pill-meta {
+  color: currentColor;
+  opacity: 0.85;
+}
+
+.budget-preview-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: var(--text-sm);
+}
+
+.budget-cat-expense-row.is-excluded {
+  opacity: 0.55;
+}
+
+.budget-cat-expense-row.is-excluded .budget-cat-expense-merchant,
+.budget-cat-expense-row.is-excluded .budget-cat-expense-amount {
+  text-decoration: line-through;
+}
+
+.budget-cat-expense-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

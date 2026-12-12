@@ -273,7 +273,25 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       >[],
     ).map(mapTransactionRow);
 
-    const budgetSummary = computeMonthlyBudgetSummary(transactions, categories, month, asOfDate);
+    const rawExcludeAudit =
+      typeof req.query.excludeAudit === 'string' ? req.query.excludeAudit : '';
+    const excludedAuditTags = new Set<string>(
+      rawExcludeAudit
+        .split(',')
+        .map((s) => s.trim().toLowerCase())
+        .filter((s) => s === 'remove' || s === 'review'),
+    );
+    const effectiveTransactions =
+      excludedAuditTags.size > 0
+        ? transactions.filter((tx) => !tx.auditTag || !excludedAuditTags.has(tx.auditTag))
+        : transactions;
+
+    const budgetSummary = computeMonthlyBudgetSummary(
+      effectiveTransactions,
+      categories,
+      month,
+      asOfDate,
+    );
 
     const recurringItems = normalizeRows<Record<string, unknown>>(
       db

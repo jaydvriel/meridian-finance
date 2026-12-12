@@ -587,13 +587,23 @@ export function BudgetPage() {
     >
   >({});
 
+  // Audit preview toggles ("What if I hadn't spent Remove / Review?")
+  const [excludeRemove, setExcludeRemove] = useState(false);
+  const [excludeReview, setExcludeReview] = useState(false);
+  const excludeAuditParam = useMemo(() => {
+    const parts: string[] = [];
+    if (excludeRemove) parts.push('remove');
+    if (excludeReview) parts.push('review');
+    return parts.join(',');
+  }, [excludeRemove, excludeReview]);
+
   const loadBudgetData = useCallback(
     async (targetMonth: string, showSpinner = false) => {
       if (showSpinner) setLoading(true);
       setError(null);
       try {
         const [budgetRes, accountsRes] = await Promise.all([
-          api.budget.overview(targetMonth),
+          api.budget.overview(targetMonth, excludeAuditParam || undefined),
           api.accounts.list(),
         ]);
         setOverview(budgetRes);
@@ -605,7 +615,7 @@ export function BudgetPage() {
         setLoading(false);
       }
     },
-    [],
+    [excludeAuditParam],
   );
 
   useEffect(() => {
@@ -1937,6 +1947,66 @@ export function BudgetPage() {
               </div>
             </div>
 
+            {((overview.auditSummary?.removeCount ?? 0) > 0 ||
+              (overview.auditSummary?.reviewCount ?? 0) > 0 ||
+              excludeRemove ||
+              excludeReview) ? (
+              <div className="budget-preview-strip" role="region" aria-label="Audit preview controls">
+                <div className="budget-preview-controls">
+                  <span className="budget-preview-label">Preview without:</span>
+                  <button
+                    type="button"
+                    className={`budget-preview-pill is-remove${excludeRemove ? ' is-active' : ''}`}
+                    aria-pressed={excludeRemove}
+                    onClick={() => setExcludeRemove((prev) => !prev)}
+                    disabled={!excludeRemove && (overview.auditSummary?.removeCount ?? 0) === 0}
+                  >
+                    <span>Remove</span>
+                    <span className="budget-preview-pill-meta tabular-nums">
+                      <MoneyText amount={overview.auditSummary?.removeCad ?? 0} /> (
+                      {overview.auditSummary?.removeCount ?? 0})
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`budget-preview-pill is-review${excludeReview ? ' is-active' : ''}`}
+                    aria-pressed={excludeReview}
+                    onClick={() => setExcludeReview((prev) => !prev)}
+                    disabled={!excludeReview && (overview.auditSummary?.reviewCount ?? 0) === 0}
+                  >
+                    <span>Review</span>
+                    <span className="budget-preview-pill-meta tabular-nums">
+                      <MoneyText amount={overview.auditSummary?.reviewCad ?? 0} /> (
+                      {overview.auditSummary?.reviewCount ?? 0})
+                    </span>
+                  </button>
+                </div>
+
+                {excludeRemove || excludeReview ? (
+                  <div className="budget-preview-status">
+                    <StatusBadge
+                      tone="positive"
+                      label={`Previewing −$${round2(
+                        (excludeRemove ? (overview.auditSummary?.removeCad ?? 0) : 0) +
+                          (excludeReview ? (overview.auditSummary?.reviewCad ?? 0) : 0),
+                      ).toFixed(2)}`}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      style={{ height: 26, padding: '0 8px' }}
+                      onClick={() => {
+                        setExcludeRemove(false);
+                        setExcludeReview(false);
+                      }}
+                    >
+                      Reset
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
             {visibleCategories.length === 0 ? (
               <EmptyState
                 compact
@@ -2190,16 +2260,32 @@ export function BudgetPage() {
                               <div className="budget-cat-expenses-list">
                                 {catTxEntry.items.map((tx) => {
                                   const acct = accountsById[tx.accountId];
+                                  const isExcluded =
+                                    (excludeRemove && tx.auditTag === 'remove') ||
+                                    (excludeReview && tx.auditTag === 'review');
                                   return (
-                                    <div key={tx.id} className="budget-cat-expense-row">
+                                    <div
+                                      key={tx.id}
+                                      className={`budget-cat-expense-row${isExcluded ? ' is-excluded' : ''}`}
+                                    >
                                       <div className="budget-cat-expense-main">
-                                        <span className="budget-cat-expense-merchant">
-                                          {tx.merchant || tx.description}
-                                        </span>
+                                        <div className="budget-cat-expense-title-row">
+                                          <span className="budget-cat-expense-merchant">
+                                            {tx.merchant || tx.description}
+                                          </span>
+                                          {tx.auditTag === 'remove' ? (
+                                            <StatusBadge tone="negative" label="Remove" />
+                                          ) : tx.auditTag === 'review' ? (
+                                            <StatusBadge tone="warning" label="Review" />
+                                          ) : tx.auditTag === 'okay' ? (
+                                            <StatusBadge tone="positive" label="Okay" />
+                                          ) : null}
+                                        </div>
                                         <span className="budget-cat-expense-meta">
                                           {formatDate(tx.date, 'medium')}
                                           {acct ? ` · ${acct.name}` : ''}
                                           {tx.pending ? ' · Pending' : ''}
+                                          {isExcluded ? ' · Excluded in preview' : ''}
                                         </span>
                                       </div>
                                       <div className="budget-cat-expense-amount tabular-nums">

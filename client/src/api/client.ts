@@ -373,8 +373,10 @@ export const api = {
   },
 
   budget: {
-    overview: (month?: string) =>
-      request<BudgetOverviewResponse>(`/api/budget${buildQuery({ month })}`),
+    overview: (month?: string, excludeAudit?: string) =>
+      request<BudgetOverviewResponse>(
+        `/api/budget${buildQuery({ month, excludeAudit: excludeAudit || undefined })}`,
+      ),
     upsertSalary: (req: UpsertSalaryProfileRequest) =>
       request<{ salaryProfile: SalaryProfile }>('/api/budget/salary', {
         method: 'PUT',
