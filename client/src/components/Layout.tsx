@@ -18,9 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import type { Workspace } from '@shared/types/finance';
 import { useApp } from '../context/AppContext';
-import { SegmentedControl, type SegmentedOption } from './ui';
 
 interface NavEntry {
   to: string;
@@ -58,7 +56,6 @@ export function Layout({ children }: { children: ReactNode }) {
     authMode,
     currentUser,
     multiUserEnabled,
-    switchWorkspace,
     toggleTheme,
     togglePrivacyBlur,
     logout,
@@ -82,15 +79,6 @@ export function Layout({ children }: { children: ReactNode }) {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [mobileNavOpen]);
-
-  const workspaceOptions: SegmentedOption<Workspace>[] = [
-    { value: 'demo', label: 'Demo Mode', dotTone: 'warning' },
-    {
-      value: 'live',
-      label: 'My Real Data',
-      dotTone: workspace === 'live' ? 'positive' : undefined,
-    },
-  ];
 
   const fxDisplay = Number.isFinite(fxRate) ? fxRate.toFixed(3) : '1.385';
 
@@ -212,16 +200,6 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="topbar-right">
-            <SegmentedControl
-              size="sm"
-              ariaLabel="Switch workspace"
-              options={workspaceOptions}
-              value={workspace}
-              onChange={(ws) => {
-                void switchWorkspace(ws);
-              }}
-            />
-
             <div className="fx-pill" title="Effective USD to CAD exchange rate">
               <span className="fx-pill-rate tabular-nums">1 USD = {fxDisplay} CAD</span>
             </div>
