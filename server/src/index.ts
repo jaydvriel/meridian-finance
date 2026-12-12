@@ -1,4 +1,7 @@
+import fs from 'node:fs';
+import https from 'node:https';
 import os from 'node:os';
+import path from 'node:path';
 import { openDatabase } from './db/connection.js';
 import { createApp } from './app.js';
 import { getAuthMode } from './middleware/pinAuth.js';
@@ -36,8 +39,32 @@ function getNetworkIpv4Addresses(): Array<{ ip: string; kind: 'Tailscale' | 'LAN
   return results;
 }
 
+function resolveTlsCredentials(): { certPath: string; keyPath: string; cert: Buffer; key: Buffer } | null {
+  const envCert = process.env.MERIDIAN_TLS_CERT?.trim();
+  const envKey = process.env.MERIDIAN_TLS_KEY?.trim();
+  const defaultDir = path.join(os.homedir(), 'Library', 'Application Support', 'Meridian');
+  const certPath = envCert || path.join(defaultDir, 'ts.crt');
+  const keyPath = envKey || path.join(defaultDir, 'ts.key');
+
+  try {
+    if (!fs.existsSync(certPath) || !fs.existsSync(keyPath)) {
+      return null;
+    }
+    return {
+      certPath,
+      keyPath,
+      cert: fs.readFileSync(certPath),
+      key: fs.readFileSync(keyPath),
+    };
+  } catch {
+    return null;
+  }
+}
+
 const parsedPort = Number(process.env.PORT ?? 3001);
 const port = Number.isFinite(parsedPort) && parsedPort > 0 ? parsedPort : 3001;
+const parsedHttpsPort = Number(process.env.MERIDIAN_HTTPS_PORT ?? 3443);
+const httpsPort = Number.isFinite(parsedHttpsPort) && parsedHttpsPort > 0 ? parsedHttpsPort : 3443;
 const host =
   process.env.MERIDIAN_HOST && process.env.MERIDIAN_HOST.trim() !== ''
     ? process.env.MERIDIAN_HOST.trim()
@@ -77,10 +104,21 @@ const server = app.listen(port, host, () => {
   }
 });
 
+let httpsServer: https.Server | null = null;
+const tlsCreds = resolveTlsCredentials();
+if (tlsCreds) {
+  httpsServer = https.createServer({ cert: tlsCreds.cert, key: tlsCreds.key }, app);
+  httpsServer.listen(httpsPort, host, () => {
+    console.log(`  HTTPS:      https://${host === '0.0.0.0' ? 'localhost' : host}:${httpsPort} (cert=${tlsCreds.certPath})`);
+  });
+}
+
 function shutdown(signal: string): void {
   console.log(`Received ${signal}, shutting down Meridian server...`);
   autoBackup.stop();
   autoSync.stop();
+  httpsServer?.closeIdleConnections?.();
+  httpsServer?.close();
   server.closeIdleConnections?.();
   server.close(() => {
     try {
