@@ -34,6 +34,7 @@ export interface AppContextValue {
   systemStatus: SystemStatusResponse | null;
   workspace: Workspace;
   theme: ThemeMode;
+  resolvedTheme: 'light' | 'dark';
   privacyBlur: boolean;
   fxRate: number;
   fhsaEligible: boolean;
@@ -50,6 +51,7 @@ export interface AppContextValue {
   refreshKey: number;
   toasts: ToastItem[];
   switchWorkspace: (workspace: Workspace) => Promise<void>;
+  setThemeMode: (nextTheme: ThemeMode) => Promise<void>;
   toggleTheme: () => Promise<void>;
   togglePrivacyBlur: () => Promise<void>;
   refreshAll: () => Promise<void>;
@@ -75,11 +77,18 @@ const BLUR_STORAGE_KEY = 'meridian-privacy-blur';
 function readInitialTheme(): ThemeMode {
   try {
     const stored = localStorage.getItem(THEME_STORAGE_KEY);
-    if (stored === 'dark' || stored === 'light') return stored;
+    if (stored === 'dark' || stored === 'light' || stored === 'auto') return stored;
   } catch {
     // Ignore storage errors
   }
   return 'light';
+}
+
+function getSystemPrefersDark(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-color-scheme: dark)').matches;
 }
 
 function readInitialPrivacyBlur(): boolean {
@@ -94,6 +103,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [systemStatus, setSystemStatus] = useState<SystemStatusResponse | null>(null);
   const [workspace, setWorkspace] = useState<Workspace>('demo');
   const [theme, setTheme] = useState<ThemeMode>(readInitialTheme);
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(getSystemPrefersDark);
+  const resolvedTheme: 'light' | 'dark' =
+    theme === 'auto' ? (systemPrefersDark ? 'dark' : 'light') : theme;
   const [privacyBlur, setPrivacyBlur] = useState<boolean>(readInitialPrivacyBlur);
   const [fxRate, setFxRate] = useState<number>(1.385);
   const [pinEnabled, setPinEnabled] = useState<boolean>(false);
@@ -172,19 +184,36 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Sync theme attribute and browser theme-color meta tag
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return;
+    }
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setSystemPrefersDark(e.matches);
+    };
+    setSystemPrefersDark(mq.matches);
+    if (typeof mq.addEventListener === 'function') {
+      mq.addEventListener('change', onChange);
+      return () => mq.removeEventListener('change', onChange);
+    }
+    mq.addListener(onChange);
+    return () => mq.removeListener(onChange);
+  }, []);
+
+  // Sync resolved theme attribute and browser theme-color meta tag
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', resolvedTheme);
     const metaTheme = document.getElementById('meridian-theme-color');
     if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#161B19' : '#FAF8F5');
+      metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#161B19' : '#FAF8F5');
     }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);
     } catch {
       // Ignore storage errors
     }
-  }, [theme]);
+  }, [theme, resolvedTheme]);
 
   // Sync privacy blur class to <html>
   useEffect(() => {
@@ -276,17 +305,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [applyStatus, notify, workspace],
   );
 
+  const setThemeMode = useCallback(
+    async (nextTheme: ThemeMode) => {
+      setTheme(nextTheme);
+      if (pinLocked) return;
+      try {
+        const status = await api.system.patchPreferences({ theme: nextTheme });
+        applyStatus(status);
+      } catch {
+        // Keep optimistic theme locally even if offline/locked
+      }
+    },
+    [applyStatus, pinLocked],
+  );
+
   const toggleTheme = useCallback(async () => {
-    const nextTheme: ThemeMode = theme === 'light' ? 'dark' : 'light';
-    setTheme(nextTheme);
-    if (pinLocked) return;
-    try {
-      const status = await api.system.patchPreferences({ theme: nextTheme });
-      applyStatus(status);
-    } catch {
-      // Keep optimistic theme locally even if offline/locked
-    }
-  }, [applyStatus, pinLocked, theme]);
+    const nextTheme: ThemeMode =
+      theme === 'light' ? 'dark' : theme === 'dark' ? 'auto' : 'light';
+    await setThemeMode(nextTheme);
+  }, [setThemeMode, theme]);
 
   const togglePrivacyBlur = useCallback(async () => {
     const nextBlur = !privacyBlur;
@@ -388,6 +425,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       systemStatus,
       workspace,
       theme,
+      resolvedTheme,
       privacyBlur,
       fxRate,
       fhsaEligible,
@@ -404,6 +442,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshKey,
       toasts,
       switchWorkspace,
+      setThemeMode,
       toggleTheme,
       togglePrivacyBlur,
       refreshAll,
@@ -418,6 +457,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       systemStatus,
       workspace,
       theme,
+      resolvedTheme,
       privacyBlur,
       fxRate,
       fhsaEligible,
@@ -434,6 +474,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshKey,
       toasts,
       switchWorkspace,
+      setThemeMode,
       toggleTheme,
       togglePrivacyBlur,
       refreshAll,

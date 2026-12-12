@@ -11,6 +11,7 @@ import {
   Lock,
   LockOpen,
   LogOut,
+  Monitor,
   Moon,
   Pencil,
   RotateCcw,
@@ -84,7 +85,7 @@ export function SettingsPage() {
     profiles,
     refreshKey,
     switchWorkspace,
-    toggleTheme,
+    setThemeMode,
     togglePrivacyBlur,
     refreshAll,
     logout,
@@ -481,8 +482,9 @@ export function SettingsPage() {
   };
 
   const themeOptions: SegmentedOption<ThemeMode>[] = [
-    { value: 'light', label: 'Light Editorial' },
-    { value: 'dark', label: 'Dark Slate' },
+    { value: 'light', label: 'Day' },
+    { value: 'dark', label: 'Night' },
+    { value: 'auto', label: 'Auto' },
   ];
 
   const remoteGuideOptions: SegmentedOption<RemoteGuideTab>[] = [
@@ -875,14 +877,20 @@ export function SettingsPage() {
                   </span>
                 </div>
                 <div className="row-sm">
-                  {theme === 'dark' ? <Moon size={16} /> : <Sun size={16} />}
+                  {theme === 'light' ? (
+                    <Sun size={16} />
+                  ) : theme === 'dark' ? (
+                    <Moon size={16} />
+                  ) : (
+                    <Monitor size={16} />
+                  )}
                   <SegmentedControl
                     size="sm"
                     ariaLabel="Theme selection"
                     options={themeOptions}
                     value={theme}
                     onChange={(next) => {
-                      if (next !== theme) void toggleTheme();
+                      if (next !== theme) void setThemeMode(next);
                     }}
                   />
                 </div>

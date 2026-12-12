@@ -187,11 +187,11 @@ export function buildSystemStatus(
     : readSetting(db, 'active_workspace') === 'live'
       ? 'live'
       : 'demo';
-  const theme: ThemeMode = resolvedUser
-    ? resolvedUser.theme
-    : readSetting(db, 'theme') === 'dark'
-      ? 'dark'
-      : 'light';
+  const rawTheme = resolvedUser
+    ? (readSetting(db, `theme_mode_${resolvedUser.id}`) ?? resolvedUser.theme)
+    : readSetting(db, 'theme');
+  const theme: ThemeMode =
+    rawTheme === 'dark' ? 'dark' : rawTheme === 'auto' ? 'auto' : 'light';
   const privacyBlur = resolvedUser
     ? resolvedUser.privacyBlur
     : readSetting(db, 'privacy_blur') === '1';
@@ -904,7 +904,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
   router.patch('/preferences', (req, res) => {
     const body = z
       .object({
-        theme: z.enum(['light', 'dark']).optional(),
+        theme: z.enum(['light', 'dark', 'auto']).optional(),
         privacyBlur: z.boolean().optional(),
         fxOverride: z.number().positive().max(100).nullable().optional(),
         fhsaEligible: z.boolean().optional(),
@@ -913,14 +913,19 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
     const user = getAuthenticatedUser(req, db);
     if (user) {
-      const nextTheme = body.theme ?? user.theme;
+      const nextDbTheme: 'light' | 'dark' =
+        body.theme === 'light' || body.theme === 'dark' ? body.theme : user.theme;
       const nextBlur = body.privacyBlur ?? user.privacyBlur;
       const nextFx = body.fxOverride !== undefined ? body.fxOverride : user.fxOverride;
       db.prepare(
         `UPDATE users
          SET theme = ?, privacy_blur = ?, fx_override = ?, updated_at = ?
          WHERE id = ?`,
-      ).run(nextTheme, nextBlur ? 1 : 0, nextFx, new Date().toISOString(), user.id);
+      ).run(nextDbTheme, nextBlur ? 1 : 0, nextFx, new Date().toISOString(), user.id);
+
+      if (body.theme !== undefined) {
+        upsertSetting(db, `theme_mode_${user.id}`, body.theme);
+      }
 
       if (body.fhsaEligible !== undefined) {
         upsertSetting(db, `fhsa_eligible_${user.id}`, body.fhsaEligible ? '1' : '0');
@@ -932,7 +937,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
       const updatedUser: AuthenticatedUser = {
         ...user,
-        theme: nextTheme,
+        theme: nextDbTheme,
         privacyBlur: nextBlur,
         fxOverride: nextFx,
       };

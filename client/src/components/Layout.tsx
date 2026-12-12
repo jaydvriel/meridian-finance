@@ -10,6 +10,7 @@ import {
   Lock,
   LogOut,
   Menu,
+  Monitor,
   Moon,
   PieChart,
   Settings,
@@ -250,10 +251,28 @@ export function Layout({ children }: { children: ReactNode }) {
               onClick={() => {
                 void toggleTheme();
               }}
-              aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
-              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              aria-label={
+                theme === 'light'
+                  ? 'Theme: Day (click for Night)'
+                  : theme === 'dark'
+                    ? 'Theme: Night (click for Auto)'
+                    : 'Theme: Auto / Device (click for Day)'
+              }
+              title={
+                theme === 'light'
+                  ? 'Theme: Day (click for Night)'
+                  : theme === 'dark'
+                    ? 'Theme: Night (click for Auto)'
+                    : 'Theme: Auto / Device (click for Day)'
+              }
             >
-              {theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+              {theme === 'light' ? (
+                <Sun size={17} />
+              ) : theme === 'dark' ? (
+                <Moon size={17} />
+              ) : (
+                <Monitor size={17} />
+              )}
             </button>
 
             {canLockOrSignOut ? (

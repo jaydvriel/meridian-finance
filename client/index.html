@@ -24,7 +24,14 @@
       (function () {
         try {
           var theme = localStorage.getItem('meridian-theme');
-          var resolved = theme === 'dark' || theme === 'light' ? theme : 'light';
+          var resolved =
+            theme === 'dark' || theme === 'light'
+              ? theme
+              : theme === 'auto' &&
+                  window.matchMedia &&
+                  window.matchMedia('(prefers-color-scheme: dark)').matches
+                ? 'dark'
+                : 'light';
           document.documentElement.setAttribute('data-theme', resolved);
           var metaTheme = document.getElementById('meridian-theme-color');
           if (metaTheme) {

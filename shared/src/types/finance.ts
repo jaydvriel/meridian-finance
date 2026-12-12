@@ -1,6 +1,6 @@
 export type Workspace = 'demo' | 'live';
 export type Currency = 'CAD' | 'USD';
-export type ThemeMode = 'light' | 'dark';
+export type ThemeMode = 'light' | 'dark' | 'auto';
 
 export type AccountClass = 'banking' | 'credit' | 'investment' | 'liability' | 'asset';
 
