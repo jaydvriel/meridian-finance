@@ -589,6 +589,11 @@ export function TransactionsPage() {
     return map;
   }, [accounts]);
 
+  const visibleAccounts = useMemo(
+    () => accounts.filter((acc) => !acc.isHidden),
+    [accounts],
+  );
+
   const categoryBucketMap = useMemo(() => {
     const map = new Map<string, TransactionBucket>();
     for (const f of FALLBACK_CATEGORIES) {
@@ -1475,7 +1480,7 @@ export function TransactionsPage() {
               onChange={(e) => setAccountFilter(e.target.value)}
             >
               <option value="">All Accounts</option>
-              {accounts.map((acc) => (
+              {visibleAccounts.map((acc) => (
                 <option key={acc.id} value={acc.id}>
                   {acc.name} ({acc.currency})
                 </option>
@@ -2234,7 +2239,7 @@ export function TransactionsPage() {
                   }}
                   required
                 >
-                  {accounts.map((acc) => (
+                  {visibleAccounts.map((acc) => (
                     <option key={acc.id} value={acc.id}>
                       {acc.name} ({acc.currency})
                     </option>
