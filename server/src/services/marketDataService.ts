@@ -135,6 +135,7 @@ interface YahooChartResponse {
         symbol?: string;
         currency?: string;
         regularMarketPrice?: number;
+        regularMarketPreviousClose?: number;
         chartPreviousClose?: number;
         previousClose?: number;
         shortName?: string;
@@ -297,9 +298,11 @@ export async function refreshMarketQuotesAndBenchmarks(
       const price = round2(rawPrice);
       const fallbackPrev =
         validCloses.length >= 2 ? validCloses[validCloses.length - 2].close : price;
+      // Note: On range=1y charts, Yahoo's meta.chartPreviousClose is the close from 1 year ago,
+      // NOT yesterday's close. Prefer regularMarketPreviousClose / previousClose / prior daily bar.
       const rawPrev =
-        typeof meta.chartPreviousClose === 'number' && meta.chartPreviousClose > 0
-          ? meta.chartPreviousClose
+        typeof meta.regularMarketPreviousClose === 'number' && meta.regularMarketPreviousClose > 0
+          ? meta.regularMarketPreviousClose
           : typeof meta.previousClose === 'number' && meta.previousClose > 0
             ? meta.previousClose
             : fallbackPrev;

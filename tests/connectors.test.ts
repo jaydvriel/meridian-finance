@@ -816,10 +816,10 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
                     symbol: '^GSPC',
                     currency: 'USD',
                     regularMarketPrice: 6180.5,
-                    chartPreviousClose: 6145.2,
+                    chartPreviousClose: 4950.0,
                   },
-                  timestamp: [1797033600],
-                  indicators: { quote: [{ close: [6180.5] }] },
+                  timestamp: [1796947200, 1797033600],
+                  indicators: { quote: [{ close: [6145.2, 6180.5] }] },
                 },
               ],
             },
@@ -833,6 +833,9 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     const refreshed = await refreshMarketQuotesAndBenchmarks(db, 'demo');
     expect(refreshed.fxRate).toBe(1.3912);
     expect(refreshed.updatedQuotes.length).toBeGreaterThan(0);
+    const gspcQuote = refreshed.updatedQuotes.find((q) => q.symbol === '^GSPC');
+    expect(gspcQuote?.previousClose).toBe(6145.2);
+    expect(gspcQuote?.changePct).toBeCloseTo(((6180.5 - 6145.2) / 6145.2) * 100, 1);
 
     // 3. Offline failure falls back cleanly to SQLite cached quotes without throwing
     globalThis.fetch = vi.fn(async () => {
