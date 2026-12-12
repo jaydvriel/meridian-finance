@@ -184,6 +184,51 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
         .all(workspace) as Record<string, unknown>[],
     ).map(mapSnapshotRow);
 
+    if (workspace !== 'demo' && totalPortfolioCad > 0) {
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const lastSnap = snapshots.length > 0 ? snapshots[snapshots.length - 1] : null;
+      const contributionsCad =
+        lastSnap && lastSnap.contributionsCad > 0 && lastSnap.date < todayIso
+          ? round2(lastSnap.contributionsCad)
+          : round2(totalCostBasisCad + totalCashCad);
+
+      const snapshotId = `live-snap-${workspace}-${todayIso}`;
+      db.prepare(
+        `INSERT INTO portfolio_snapshots (
+           id, workspace, date, total_value_cad, contributions_cad, cash_cad, fx_rate
+         ) VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace, date) DO UPDATE SET
+           total_value_cad = excluded.total_value_cad,
+           contributions_cad = excluded.contributions_cad,
+           cash_cad = excluded.cash_cad,
+           fx_rate = excluded.fx_rate`,
+      ).run(
+        snapshotId,
+        workspace,
+        todayIso,
+        round2(totalPortfolioCad),
+        contributionsCad,
+        round2(totalCashCad),
+        fxRate,
+      );
+
+      const existingIdx = snapshots.findIndex((s) => s.date === todayIso);
+      const todaySnap = {
+        id: existingIdx >= 0 ? snapshots[existingIdx].id : snapshotId,
+        workspace,
+        date: todayIso,
+        totalValueCad: round2(totalPortfolioCad),
+        contributionsCad,
+        cashCad: round2(totalCashCad),
+        fxRate,
+      };
+      if (existingIdx >= 0) {
+        snapshots[existingIdx] = todaySnap;
+      } else {
+        snapshots.push(todaySnap);
+      }
+    }
+
     const sp500History = normalizeRows<{ symbol: string; date: string; close: number }>(
       db
         .prepare(
