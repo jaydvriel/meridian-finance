@@ -319,3 +319,24 @@
     border-color: var(--border-strong);
   }
 }
+
+.date-range-footer {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 12px;
+  border-top: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+}
+
+@media (max-width: 640px) {
+  .date-range-popover {
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .date-range-tab {
+    padding: 4px 8px;
+  }
+}

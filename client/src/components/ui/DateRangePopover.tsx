@@ -10,7 +10,7 @@ export interface DateRangePopoverProps {
   ariaLabel?: string;
 }
 
-type PopoverTab = 'months' | 'calendar';
+type PopoverTab = 'months' | 'year' | 'range';
 
 const FULL_MONTHS = [
   'January',
@@ -63,8 +63,38 @@ function detectFullMonth(
   return bounds.from === fromDate && bounds.to === toDate ? { year, month } : null;
 }
 
-function formatTriggerLabel(fromDate: string, toDate: string): string {
+function detectFullYear(fromDate: string, toDate: string): number | null {
+  if (!fromDate || !toDate) return null;
+  const match = /^(\d{4})-01-01$/.exec(fromDate);
+  if (!match) return null;
+  const year = Number(match[1]);
+  return toDate === `${year}-12-31` ? year : null;
+}
+
+function computeYearPageOffset(targetYear: number, ongoingYear: number): number {
+  if (targetYear > ongoingYear) {
+    return Math.floor((targetYear - ongoingYear - 1) / 12) + 1;
+  }
+  if (targetYear < ongoingYear - 10) {
+    return -Math.floor((ongoingYear - 11 - targetYear) / 12) - 1;
+  }
+  return 0;
+}
+
+type YearGridCell =
+  | { kind: 'year'; year: number; key: string }
+  | { kind: 'ytd'; year: number; key: string };
+
+function formatTriggerLabel(fromDate: string, toDate: string, todayIso: string): string {
   if (!fromDate && !toDate) return 'All Dates';
+  const ongoingYear = Number(todayIso.slice(0, 4));
+  if (fromDate === `${ongoingYear}-01-01` && toDate === todayIso) {
+    return `${ongoingYear} YTD`;
+  }
+  const fullYear = detectFullYear(fromDate, toDate);
+  if (fullYear !== null) {
+    return `${fullYear} (Full Year)`;
+  }
   const fullMonth = detectFullMonth(fromDate, toDate);
   if (fullMonth) {
     return `${FULL_MONTHS[fullMonth.month - 1]} ${fullMonth.year}`;
@@ -75,7 +105,7 @@ function formatTriggerLabel(fromDate: string, toDate: string): string {
     return SHORT_DATE_FMT.format(new Date(Date.UTC(y, m - 1, d)));
   };
   if (fromDate && toDate) {
-    return fromDate === toDate ? fmt(fromDate) : `${fmt(fromDate)} to ${fmt(toDate)}`;
+    return fromDate === toDate ? fmt(fromDate) : `${fmt(fromDate)} – ${fmt(toDate)}`;
   }
   if (fromDate) return `From ${fmt(fromDate)}`;
   return `Until ${fmt(toDate)}`;
@@ -103,6 +133,10 @@ export function DateRangePopover({
     if (fromDate) return Number(fromDate.slice(0, 4)) || currentYear;
     return currentYear;
   });
+  const [yearPageOffset, setYearPageOffset] = useState<number>(() => {
+    const y = fromDate ? Number(fromDate.slice(0, 4)) || currentYear : currentYear;
+    return computeYearPageOffset(y, currentYear);
+  });
   const [calYear, setCalYear] = useState<number>(() => {
     if (fromDate) return Number(fromDate.slice(0, 4)) || currentYear;
     return currentYear;
@@ -116,6 +150,19 @@ export function DateRangePopover({
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const prevOpenRef = useRef(false);
 
+  const activeFullMonth = useMemo(
+    () => detectFullMonth(fromDate, toDate),
+    [fromDate, toDate],
+  );
+  const activeFullYear = useMemo(
+    () => detectFullYear(fromDate, toDate),
+    [fromDate, toDate],
+  );
+  const isOngoingYtdActive =
+    fromDate === `${currentYear}-01-01` && toDate === todayIso;
+  const isTodayActive =
+    activeFullMonth?.year === currentYear && activeFullMonth?.month === currentMonth;
+
   useEffect(() => {
     const justOpened = open && !prevOpenRef.current;
     prevOpenRef.current = open;
@@ -125,14 +172,26 @@ export function DateRangePopover({
       const m = Number(fromDate.slice(5, 7));
       if (Number.isFinite(y) && y > 1900) {
         setMonthYear(y);
+        setYearPageOffset(computeYearPageOffset(y, currentYear));
         setCalYear(y);
       }
       if (Number.isFinite(m) && m >= 1 && m <= 12) {
         setCalMonth(m);
       }
+    } else {
+      setYearPageOffset(0);
+    }
+    if (activeFullYear !== null || isOngoingYtdActive) {
+      setTab('year');
+    } else if (!fromDate && !toDate) {
+      setTab('months');
+    } else if (activeFullMonth) {
+      setTab('months');
+    } else {
+      setTab('range');
     }
     setPickingStart(null);
-  }, [open, fromDate]);
+  }, [open, fromDate, toDate, currentYear, activeFullYear, activeFullMonth, isOngoingYtdActive]);
 
   useEffect(() => {
     if (!open) return;
@@ -154,10 +213,36 @@ export function DateRangePopover({
     };
   }, [open]);
 
-  const activeFullMonth = useMemo(
-    () => detectFullMonth(fromDate, toDate),
-    [fromDate, toDate],
-  );
+  // Chronological year grid matching MonthYearPopover:
+  // Page 0 ends with [currentYear - 1, YTD, currentYear].
+  const { yearRangeLabel, yearCells } = useMemo(() => {
+    if (yearPageOffset === 0) {
+      const start = currentYear - 10;
+      const cells: YearGridCell[] = [];
+      for (let yr = start; yr <= currentYear - 1; yr += 1) {
+        cells.push({ kind: 'year', year: yr, key: `y-${yr}` });
+      }
+      cells.push({ kind: 'ytd', year: currentYear, key: `ytd-${currentYear}` });
+      cells.push({ kind: 'year', year: currentYear, key: `y-${currentYear}` });
+      return { yearRangeLabel: `${start}–${currentYear}`, yearCells: cells };
+    }
+    if (yearPageOffset < 0) {
+      const end = currentYear - 11 + (yearPageOffset + 1) * 12;
+      const start = end - 11;
+      const cells: YearGridCell[] = Array.from({ length: 12 }, (_, idx) => {
+        const yr = start + idx;
+        return { kind: 'year', year: yr, key: `y-${yr}` };
+      });
+      return { yearRangeLabel: `${start}–${end}`, yearCells: cells };
+    }
+    const start = currentYear + 1 + (yearPageOffset - 1) * 12;
+    const end = start + 11;
+    const cells: YearGridCell[] = Array.from({ length: 12 }, (_, idx) => {
+      const yr = start + idx;
+      return { kind: 'year', year: yr, key: `y-${yr}` };
+    });
+    return { yearRangeLabel: `${start}–${end}`, yearCells: cells };
+  }, [yearPageOffset, currentYear]);
 
   const calendarGrid = useMemo(() => {
     const firstDay = new Date(Date.UTC(calYear, calMonth - 1, 1));
@@ -195,7 +280,7 @@ export function DateRangePopover({
   const stepCalMonth = (delta: number) => {
     const total = calYear * 12 + (calMonth - 1) + delta;
     setCalYear(Math.floor(total / 12));
-    setCalMonth(((total % 12) + 12) % 12 + 1);
+    setCalMonth((((total % 12) + 12) % 12) + 1);
   };
 
   const hasValue = Boolean(fromDate || toDate);
@@ -210,9 +295,9 @@ export function DateRangePopover({
         aria-expanded={open}
         aria-haspopup="dialog"
       >
-        <Calendar size={14} className="date-range-trigger-icon" />
+        <Calendar size={14} className="date-range-trigger-icon" aria-hidden="true" />
         <span className="date-range-trigger-label">
-          {formatTriggerLabel(fromDate, toDate)}
+          {formatTriggerLabel(fromDate, toDate, todayIso)}
         </span>
       </button>
       {hasValue ? (
@@ -246,25 +331,35 @@ export function DateRangePopover({
               <button
                 type="button"
                 role="tab"
-                aria-selected={tab === 'calendar'}
-                className={`date-range-tab${tab === 'calendar' ? ' is-active' : ''}`}
-                onClick={() => setTab('calendar')}
+                aria-selected={tab === 'year'}
+                className={`date-range-tab${tab === 'year' ? ' is-active' : ''}`}
+                onClick={() => setTab('year')}
               >
-                Calendar Range
+                Year
               </button>
-            </div>
-            {hasValue ? (
               <button
                 type="button"
-                className="date-range-clear-btn"
-                onClick={() => {
-                  setPickingStart(null);
-                  onChangeRange('', '');
-                }}
+                role="tab"
+                aria-selected={tab === 'range'}
+                className={`date-range-tab${tab === 'range' ? ' is-active' : ''}`}
+                onClick={() => setTab('range')}
               >
-                Clear
+                Range
               </button>
-            ) : null}
+            </div>
+            <button
+              type="button"
+              className={`date-range-ytd-btn${isTodayActive ? ' is-active' : ''}`}
+              onClick={() => {
+                const { from, to } = getMonthBounds(currentYear, currentMonth);
+                setPickingStart(null);
+                onChangeRange(from, to);
+                setOpen(false);
+              }}
+              title="View transactions for the current month"
+            >
+              Today
+            </button>
           </div>
 
           {tab === 'months' ? (
@@ -303,6 +398,65 @@ export function DateRangePopover({
                       onClick={() => handleSelectFullMonth(monthNum)}
                     >
                       {name}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : tab === 'year' ? (
+            <div className="date-range-months-panel">
+              <div className="date-range-year-bar">
+                <button
+                  type="button"
+                  className="date-range-nav-btn"
+                  onClick={() => setYearPageOffset((o) => o - 1)}
+                  aria-label="Previous years"
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="date-range-year-label tabular-nums">{yearRangeLabel}</span>
+                <button
+                  type="button"
+                  className="date-range-nav-btn"
+                  onClick={() => setYearPageOffset((o) => o + 1)}
+                  aria-label="Next years"
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+
+              <div className="date-range-months-grid">
+                {yearCells.map((cell) => {
+                  if (cell.kind === 'ytd') {
+                    return (
+                      <button
+                        key={cell.key}
+                        type="button"
+                        className={`date-range-month-btn${isOngoingYtdActive ? ' is-active' : ''}`}
+                        onClick={() => {
+                          setPickingStart(null);
+                          onChangeRange(`${cell.year}-01-01`, todayIso);
+                          setOpen(false);
+                        }}
+                        title={`${cell.year} year-to-date`}
+                      >
+                        YTD
+                      </button>
+                    );
+                  }
+                  const isActive = activeFullYear === cell.year;
+                  return (
+                    <button
+                      key={cell.key}
+                      type="button"
+                      className={`date-range-month-btn tabular-nums${isActive ? ' is-active' : ''}`}
+                      onClick={() => {
+                        setPickingStart(null);
+                        onChangeRange(`${cell.year}-01-01`, `${cell.year}-12-31`);
+                        setOpen(false);
+                      }}
+                    >
+                      {cell.year}
                     </button>
                   );
                 })}
@@ -407,6 +561,22 @@ export function DateRangePopover({
               </div>
             </div>
           )}
+
+          {hasValue ? (
+            <div className="date-range-footer">
+              <button
+                type="button"
+                className="date-range-clear-btn"
+                onClick={() => {
+                  setPickingStart(null);
+                  onChangeRange('', '');
+                  setOpen(false);
+                }}
+              >
+                Clear (All Dates)
+              </button>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>
