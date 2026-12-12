@@ -10,12 +10,14 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Undo2,
   X,
 } from 'lucide-react';
 import type {
   CreateRuleRequest,
   CreateTransactionRequest,
   DashboardAccountSummary,
+  UpdateTransactionRequest,
 } from '@shared/types/api';
 import type {
   BudgetCategory,
@@ -218,6 +220,35 @@ export function TransactionsPage() {
   // Delete Transaction Modal
   const [deleteTxTarget, setDeleteTxTarget] = useState<Transaction | null>(null);
   const [deletingTx, setDeletingTx] = useState<boolean>(false);
+
+  // Undo stack for transaction edits, creations, deletions, and bulk updates
+  type UndoEntry =
+    | {
+        kind: 'update_many';
+        label: string;
+        snapshots: Array<{ id: string; patch: UpdateTransactionRequest }>;
+      }
+    | {
+        kind: 'delete_created';
+        label: string;
+        id: string;
+      }
+    | {
+        kind: 'recreate_deleted';
+        label: string;
+        payload: CreateTransactionRequest;
+      };
+
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [undoing, setUndoing] = useState<boolean>(false);
+
+  const pushUndo = useCallback((entry: UndoEntry) => {
+    setUndoStack((prev) => [...prev.slice(-24), entry]);
+  }, []);
+
+  useEffect(() => {
+    setUndoStack([]);
+  }, [workspace]);
 
   // Auto-Categorization Rules Slide-over Panel
   const [rulesOpen, setRulesOpen] = useState<boolean>(false);
@@ -466,12 +497,23 @@ export function TransactionsPage() {
             ? false
             : tx.isTransfer;
 
+    const undoSnapshot: UpdateTransactionRequest = {
+      category: tx.category,
+      bucket: tx.bucket,
+      isTransfer: tx.isTransfer,
+    };
+
     markRowUpdating(tx.id, true);
     try {
       await api.transactions.update(tx.id, {
         category: nextCategory,
         bucket: nextBucket,
         isTransfer: nextIsTransfer,
+      });
+      pushUndo({
+        kind: 'update_many',
+        label: `Change "${tx.merchant || tx.description}" to ${nextCategory}`,
+        snapshots: [{ id: tx.id, patch: undoSnapshot }],
       });
       notify(`Updated "${tx.merchant || tx.description}" to ${nextCategory}.`, 'success');
       await loadTransactions();
@@ -497,11 +539,21 @@ export function TransactionsPage() {
       }
     }
 
+    const undoSnapshot: UpdateTransactionRequest = {
+      isTransfer: tx.isTransfer,
+      bucket: tx.bucket,
+    };
+
     markRowUpdating(tx.id, true);
     try {
       await api.transactions.update(tx.id, {
         isTransfer: nextIsTransfer,
         bucket: nextBucket,
+      });
+      pushUndo({
+        kind: 'update_many',
+        label: `Toggle transfer on "${tx.merchant || tx.description}"`,
+        snapshots: [{ id: tx.id, patch: undoSnapshot }],
       });
       notify(
         nextIsTransfer
@@ -527,6 +579,18 @@ export function TransactionsPage() {
       return;
     }
 
+    const selectedSet = new Set(ids);
+    const bulkSnapshots = transactions
+      .filter((t) => selectedSet.has(t.id))
+      .map((t) => ({
+        id: t.id,
+        patch: {
+          category: t.category,
+          bucket: t.bucket,
+          isTransfer: t.isTransfer,
+        } satisfies UpdateTransactionRequest,
+      }));
+
     setSavingBulk(true);
     try {
       const res = await api.transactions.bulkCategorize({
@@ -535,6 +599,13 @@ export function TransactionsPage() {
         bucket: bulkBucket,
         isTransfer: bulkIsTransfer || bulkBucket === 'transfer',
       });
+      if (bulkSnapshots.length > 0) {
+        pushUndo({
+          kind: 'update_many',
+          label: `Bulk categorize ${res.updatedCount} transaction${res.updatedCount === 1 ? '' : 's'}`,
+          snapshots: bulkSnapshots,
+        });
+      }
       setSelectedIds(new Set());
       notify(
         `Updated ${res.updatedCount} transaction${res.updatedCount === 1 ? '' : 's'} to ${bulkCategory.trim()}.`,
@@ -632,10 +703,41 @@ export function TransactionsPage() {
         notes: txModal.notes.trim() ? txModal.notes.trim() : null,
       };
       if (txModal.editingId) {
+        const previousTx = transactions.find((t) => t.id === txModal.editingId);
         await api.transactions.update(txModal.editingId, payload);
+        if (previousTx) {
+          pushUndo({
+            kind: 'update_many',
+            label: `Edit "${previousTx.merchant || previousTx.description}"`,
+            snapshots: [
+              {
+                id: previousTx.id,
+                patch: {
+                  accountId: previousTx.accountId,
+                  date: previousTx.date,
+                  description: previousTx.description,
+                  merchant: previousTx.merchant,
+                  amount: previousTx.amount,
+                  currency: previousTx.currency,
+                  category: previousTx.category,
+                  bucket: previousTx.bucket,
+                  isTransfer: previousTx.isTransfer,
+                  isRecurring: previousTx.isRecurring,
+                  pending: previousTx.pending,
+                  notes: previousTx.notes ?? null,
+                },
+              },
+            ],
+          });
+        }
         notify('Transaction updated.', 'success');
       } else {
-        await api.transactions.create(payload);
+        const created = await api.transactions.create(payload);
+        pushUndo({
+          kind: 'delete_created',
+          label: `Add "${payload.merchant || payload.description}"`,
+          id: created.transaction.id,
+        });
         notify('Transaction added to ledger.', 'success');
       }
       setTxModal((prev) => ({ ...prev, open: false }));
@@ -649,9 +751,29 @@ export function TransactionsPage() {
 
   const handleConfirmDeleteTx = async () => {
     if (!deleteTxTarget) return;
+    const deletedSnapshot: CreateTransactionRequest = {
+      accountId: deleteTxTarget.accountId,
+      date: deleteTxTarget.date,
+      description: deleteTxTarget.description,
+      merchant: deleteTxTarget.merchant,
+      amount: deleteTxTarget.amount,
+      currency: deleteTxTarget.currency,
+      category: deleteTxTarget.category,
+      bucket: deleteTxTarget.bucket,
+      isTransfer: deleteTxTarget.isTransfer,
+      isRecurring: deleteTxTarget.isRecurring,
+      pending: deleteTxTarget.pending,
+      notes: deleteTxTarget.notes ?? null,
+    };
+    const deletedLabel = `Delete "${deleteTxTarget.merchant || deleteTxTarget.description}"`;
     setDeletingTx(true);
     try {
       await api.transactions.remove(deleteTxTarget.id);
+      pushUndo({
+        kind: 'recreate_deleted',
+        label: deletedLabel,
+        payload: deletedSnapshot,
+      });
       setSelectedIds((prev) => {
         const next = new Set(prev);
         next.delete(deleteTxTarget.id);
@@ -666,6 +788,28 @@ export function TransactionsPage() {
       setDeletingTx(false);
     }
   };
+
+  const handleUndo = useCallback(async () => {
+    if (undoing || undoStack.length === 0) return;
+    const entry = undoStack[undoStack.length - 1];
+    setUndoing(true);
+    try {
+      if (entry.kind === 'update_many') {
+        await Promise.all(entry.snapshots.map((s) => api.transactions.update(s.id, s.patch)));
+      } else if (entry.kind === 'delete_created') {
+        await api.transactions.remove(entry.id);
+      } else if (entry.kind === 'recreate_deleted') {
+        await api.transactions.create(entry.payload);
+      }
+      setUndoStack((prev) => prev.slice(0, -1));
+      notify(`Undid: ${entry.label}`, 'info');
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to undo last action', 'error');
+    } finally {
+      setUndoing(false);
+    }
+  }, [loadTransactions, notify, undoStack, undoing]);
 
   // Auto-Categorization Rules handlers
   const handleCreateRule = async (e: React.FormEvent) => {
@@ -761,6 +905,20 @@ export function TransactionsPage() {
         </div>
 
         <div className="page-actions">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => void handleUndo()}
+            disabled={undoStack.length === 0 || undoing}
+            title={
+              undoStack.length > 0
+                ? `Undo: ${undoStack[undoStack.length - 1].label}`
+                : 'Nothing to undo'
+            }
+          >
+            <Undo2 size={15} />
+            <span>{undoing ? 'Undoing…' : 'Undo'}</span>
+          </button>
           <button
             type="button"
             className="btn btn-secondary"
