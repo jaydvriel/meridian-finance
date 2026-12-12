@@ -1290,7 +1290,20 @@ export function BudgetPage() {
                   setInlineLimitId(cat.id);
                   setInlineLimitValue(String(cat.monthlyLimit));
                 },
-                onViewCategoryTransactions: () => navigate('/transactions'),
+                onViewCategoryTransactions: (categoryName) => {
+                  const params = new URLSearchParams({ category: categoryName });
+                  if (/^\d{4}$/.test(month)) {
+                    params.set('from', `${month}-01-01`);
+                    params.set('to', `${month}-12-31`);
+                  } else if (/^\d{4}-\d{2}$/.test(month)) {
+                    const y = Number(month.slice(0, 4));
+                    const m = Number(month.slice(5, 7));
+                    const days = new Date(Date.UTC(y, m, 0)).getUTCDate();
+                    params.set('from', `${month}-01`);
+                    params.set('to', `${month}-${String(days).padStart(2, '0')}`);
+                  }
+                  navigate(`/transactions?${params.toString()}`);
+                },
                 onOpenGoalModal: (goalId) => {
                   const found = overview.savingsGoals.find((g) => g.id === goalId);
                   if (found) openEditGoalModal(found);
