@@ -942,5 +942,104 @@ describe('Meridian Backend API & Services', () => {
       expect(liveAfterMerge.accounts).toHaveLength(10);
     });
   });
+
+  describe('Transaction audit tags', () => {
+    it('supports setting, updating, filtering, bulk-auditing, and summarizing audit tags', async () => {
+      await request(app)
+        .patch('/api/system/preferences')
+        .send({ activeWorkspace: 'live' })
+        .expect(200);
+
+      const acc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'Chequing',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 1000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const tx1 = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: acc.id,
+            date: '2026-12-10',
+            description: 'Google One',
+            merchant: 'Google AI',
+            amount: -31.03,
+            bucket: 'wants',
+            auditTag: 'remove',
+          })
+          .expect(201)
+      ).body.transaction;
+      expect(tx1.auditTag).toBe('remove');
+
+      const tx2 = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: acc.id,
+            date: '2026-12-11',
+            description: 'Coffee Shop',
+            merchant: 'Cafe',
+            amount: -12.5,
+            bucket: 'wants',
+          })
+          .expect(201)
+      ).body.transaction;
+      expect(tx2.auditTag).toBeNull();
+
+      // Patch single transaction
+      const patched = (
+        await request(app)
+          .patch(`/api/transactions/${tx2.id}`)
+          .send({ auditTag: 'review' })
+          .expect(200)
+      ).body.transaction;
+      expect(patched.auditTag).toBe('review');
+
+      // Filter by auditTag
+      const removeOnly = (
+        await request(app)
+          .get('/api/transactions?from=2026-12-01&to=2026-12-31&auditTag=remove')
+          .expect(200)
+      ).body as TransactionsListResponse;
+      expect(removeOnly.transactions).toHaveLength(1);
+      expect(removeOnly.transactions[0].id).toBe(tx1.id);
+      expect(removeOnly.auditSummary?.removeCad).toBeCloseTo(31.03, 2);
+      expect(removeOnly.auditSummary?.removeCount).toBe(1);
+      expect(removeOnly.auditSummary?.reviewCad).toBeCloseTo(12.5, 2);
+      expect(removeOnly.auditSummary?.reviewCount).toBe(1);
+
+      // Budget overview auditSummary
+      const budget = (await request(app).get('/api/budget?month=2026-12').expect(200))
+        .body as BudgetOverviewResponse;
+      expect(budget.auditSummary?.removeCad).toBeCloseTo(31.03, 2);
+      expect(budget.auditSummary?.reviewCad).toBeCloseTo(12.5, 2);
+
+      // Bulk audit to 'okay'
+      const bulkRes = await request(app)
+        .post('/api/transactions/bulk-audit')
+        .send({ ids: [tx1.id, tx2.id], auditTag: 'okay' })
+        .expect(200);
+      expect(bulkRes.body.updatedCount).toBe(2);
+
+      const untagged = (
+        await request(app)
+          .get('/api/transactions?from=2026-12-01&to=2026-12-31&auditTag=untagged')
+          .expect(200)
+      ).body as TransactionsListResponse;
+      expect(untagged.transactions.some((t) => t.id === tx1.id || t.id === tx2.id)).toBe(false);
+      expect(untagged.auditSummary?.okayCount).toBe(2);
+      expect(untagged.auditSummary?.okayCad).toBeCloseTo(43.53, 2);
+    });
+  });
 });
+
 

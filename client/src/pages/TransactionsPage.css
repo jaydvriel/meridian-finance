@@ -298,3 +298,108 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* Audit Tags */
+.tx-audit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 12px 16px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.tx-audit-banner-metrics {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tx-audit-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  border: 1px solid transparent;
+  cursor: pointer;
+  background: transparent;
+  transition: transform var(--transition-fast), opacity var(--transition-fast);
+}
+
+.tx-audit-chip:hover {
+  opacity: 0.9;
+}
+
+.tx-audit-chip.is-remove {
+  background-color: var(--negative-soft);
+  color: var(--negative);
+  border-color: rgba(180, 67, 50, 0.25);
+}
+
+.tx-audit-chip.is-review {
+  background-color: var(--warning-soft);
+  color: var(--warning);
+  border-color: rgba(150, 96, 22, 0.25);
+}
+
+.tx-audit-chip.is-okay {
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  border-color: rgba(27, 110, 80, 0.25);
+}
+
+.tx-audit-select {
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: var(--radius-pill);
+  padding: 3px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+  cursor: pointer;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  text-align: center;
+  min-width: 82px;
+  transition: background-color var(--transition-fast), color var(--transition-fast), border-color var(--transition-fast);
+}
+
+.tx-audit-select.is-remove {
+  background-color: var(--negative-soft);
+  color: var(--negative);
+  border-color: rgba(180, 67, 50, 0.35);
+}
+
+.tx-audit-select.is-review {
+  background-color: var(--warning-soft);
+  color: var(--warning);
+  border-color: rgba(150, 96, 22, 0.35);
+}
+
+.tx-audit-select.is-okay {
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  border-color: rgba(27, 110, 80, 0.35);
+}
+
+.tx-audit-select:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.tx-audit-filter-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+

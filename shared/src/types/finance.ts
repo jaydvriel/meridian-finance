@@ -20,6 +20,7 @@ export type AccountSubtype =
   | 'other';
 
 export type TransactionBucket = 'needs' | 'wants' | 'savings' | 'income' | 'transfer';
+export type TransactionAuditTag = 'remove' | 'review' | 'okay';
 
 export type TimeRange = '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
 
@@ -69,6 +70,7 @@ export interface Transaction {
   amountCad: number;
   category: string;
   bucket: TransactionBucket;
+  auditTag?: TransactionAuditTag | null;
   isTransfer: boolean;
   transferPairId: string | null;
   isRecurring: boolean;

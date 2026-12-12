@@ -29,6 +29,7 @@ import type {
   ThemeMode,
   TimeRange,
   Transaction,
+  TransactionAuditTag,
   TransactionBucket,
   Workspace,
 } from './finance';
@@ -339,11 +340,21 @@ export interface UpsertRegisteredRoomRequest {
 // /api/transactions
 // ---------------------------------------------------------------------------
 
+export interface AuditTagSummary {
+  removeCad: number;
+  removeCount: number;
+  reviewCad: number;
+  reviewCount: number;
+  okayCad: number;
+  okayCount: number;
+}
+
 export interface TransactionsQuery {
   search?: string;
   accountId?: string;
   category?: string;
   bucket?: TransactionBucket;
+  auditTag?: TransactionAuditTag | 'untagged';
   includeTransfers?: boolean;
   from?: string;
   to?: string;
@@ -356,6 +367,7 @@ export interface TransactionsListResponse {
   totalCount: number;
   totalOutflowCad: number;
   totalInflowCad: number;
+  auditSummary?: AuditTagSummary;
   fxRate: number;
 }
 
@@ -368,6 +380,7 @@ export interface CreateTransactionRequest {
   currency?: Currency;
   category?: string;
   bucket?: TransactionBucket;
+  auditTag?: TransactionAuditTag | null;
   isTransfer?: boolean;
   isRecurring?: boolean;
   pending?: boolean;
@@ -388,6 +401,15 @@ export interface BulkCategorizeRequest {
 }
 
 export interface BulkCategorizeResponse {
+  updatedCount: number;
+}
+
+export interface BulkAuditRequest {
+  ids: string[];
+  auditTag: TransactionAuditTag | null;
+}
+
+export interface BulkAuditResponse {
   updatedCount: number;
 }
 
@@ -437,6 +459,7 @@ export interface BudgetOverviewResponse {
   recurringItems: RecurringItem[];
   monthlyRecurringTotalCad: number;
   savingsGoals: SavingsGoal[];
+  auditSummary?: AuditTagSummary;
 }
 
 export interface UpsertSalaryProfileRequest {

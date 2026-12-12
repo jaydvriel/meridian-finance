@@ -281,6 +281,27 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         .all(workspace) as Record<string, unknown>[],
     ).map(mapSavingsGoalRow);
 
+    const periodPrefix = /^\d{4}$/.test(month) ? `${month}-` : month;
+    const auditSummary = transactions
+      .filter((tx) => tx.date.startsWith(periodPrefix) && !tx.isTransfer && tx.bucket !== 'transfer' && tx.amountCad < 0)
+      .reduce(
+        (acc, tx) => {
+          const absCad = Math.abs(tx.amountCad);
+          if (tx.auditTag === 'remove') {
+            acc.removeCad = round2(acc.removeCad + absCad);
+            acc.removeCount += 1;
+          } else if (tx.auditTag === 'review') {
+            acc.reviewCad = round2(acc.reviewCad + absCad);
+            acc.reviewCount += 1;
+          } else if (tx.auditTag === 'okay') {
+            acc.okayCad = round2(acc.okayCad + absCad);
+            acc.okayCount += 1;
+          }
+          return acc;
+        },
+        { removeCad: 0, removeCount: 0, reviewCad: 0, reviewCount: 0, okayCad: 0, okayCount: 0 },
+      );
+
     const response: BudgetOverviewResponse = {
       month,
       salaryProfile,
@@ -294,6 +315,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       recurringItems,
       monthlyRecurringTotalCad,
       savingsGoals,
+      auditSummary,
     };
 
     res.json(response);

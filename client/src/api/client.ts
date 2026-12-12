@@ -9,6 +9,8 @@ import type {
   BackupImportRequest,
   BackupImportResponse,
   BudgetOverviewResponse,
+  BulkAuditRequest,
+  BulkAuditResponse,
   BulkCategorizeRequest,
   BulkCategorizeResponse,
   ConnectionSyncResponse,
@@ -346,6 +348,11 @@ export const api = {
       }),
     bulkCategorize: (req: BulkCategorizeRequest) =>
       request<BulkCategorizeResponse>('/api/transactions/bulk-categorize', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    bulkAudit: (req: BulkAuditRequest) =>
+      request<BulkAuditResponse>('/api/transactions/bulk-audit', {
         method: 'POST',
         body: JSON.stringify(req),
       }),

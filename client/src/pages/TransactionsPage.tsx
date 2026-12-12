@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AuditTagSummary,
   CreateRuleRequest,
   CreateTransactionRequest,
   DashboardAccountSummary,
@@ -22,6 +23,7 @@ import type {
   CategorizationRule,
   Currency,
   Transaction,
+  TransactionAuditTag,
   TransactionBucket,
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
@@ -46,6 +48,46 @@ import { buildTransactionRecommendations } from '../utils/recommendations';
 import './TransactionsPage.css';
 
 type BucketFilter = 'all' | TransactionBucket;
+type AuditFilter = 'all' | TransactionAuditTag | 'untagged';
+
+const EMPTY_AUDIT_SUMMARY: AuditTagSummary = {
+  removeCad: 0,
+  removeCount: 0,
+  reviewCad: 0,
+  reviewCount: 0,
+  okayCad: 0,
+  okayCount: 0,
+};
+
+function isValidAuditFilterParam(val: string | null): val is AuditFilter {
+  return val === 'remove' || val === 'review' || val === 'okay' || val === 'untagged';
+}
+
+function getAuditTagLabel(tag: TransactionAuditTag | null | undefined): string {
+  switch (tag) {
+    case 'remove':
+      return 'Remove';
+    case 'review':
+      return 'Review';
+    case 'okay':
+      return 'Okay';
+    default:
+      return 'Audit —';
+  }
+}
+
+function getAuditTagClass(tag: TransactionAuditTag | null | undefined): string {
+  switch (tag) {
+    case 'remove':
+      return 'is-remove';
+    case 'review':
+      return 'is-review';
+    case 'okay':
+      return 'is-okay';
+    default:
+      return '';
+  }
+}
 
 const FALLBACK_CATEGORIES: Array<{ name: string; bucket: TransactionBucket }> = [
   { name: 'Housing & Rent', bucket: 'needs' },
@@ -123,6 +165,7 @@ interface TxFormState {
   description: string;
   category: string;
   bucket: TransactionBucket;
+  auditTag: TransactionAuditTag | null;
   isTransfer: boolean;
   isRecurring: boolean;
   pending: boolean;
@@ -158,6 +201,10 @@ export function TransactionsPage() {
     const b = searchParams.get('bucket');
     return isValidBucketParam(b) ? b : 'all';
   });
+  const [auditFilter, setAuditFilter] = useState<AuditFilter>(() => {
+    const a = searchParams.get('auditTag');
+    return isValidAuditFilterParam(a) ? a : 'all';
+  });
   const defaultMonthRange = useMemo(() => getCurrentMonthRange(), []);
   const hasDateParams = searchParams.has('from') || searchParams.has('to');
   const [fromDate, setFromDate] = useState<string>(() =>
@@ -179,17 +226,19 @@ export function TransactionsPage() {
   const [totalCount, setTotalCount] = useState<number>(0);
   const [totalInflowCad, setTotalInflowCad] = useState<number>(0);
   const [totalOutflowCad, setTotalOutflowCad] = useState<number>(0);
+  const [auditSummary, setAuditSummary] = useState<AuditTagSummary>(EMPTY_AUDIT_SUMMARY);
   const [accounts, setAccounts] = useState<DashboardAccountSummary[]>([]);
   const [budgetCategories, setBudgetCategories] = useState<BudgetCategory[]>([]);
   const [rules, setRules] = useState<CategorizationRule[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Selection & Bulk Categorize
+  // Selection & Bulk Categorize / Audit
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [bulkCategory, setBulkCategory] = useState<string>('Groceries');
   const [bulkBucket, setBulkBucket] = useState<TransactionBucket>('needs');
   const [bulkIsTransfer, setBulkIsTransfer] = useState<boolean>(false);
+  const [bulkAuditTag, setBulkAuditTag] = useState<TransactionAuditTag | ''>('remove');
   const [savingBulk, setSavingBulk] = useState<boolean>(false);
 
   // Inline row update state
@@ -208,6 +257,7 @@ export function TransactionsPage() {
     description: '',
     category: 'Groceries',
     bucket: 'needs',
+    auditTag: null,
     isTransfer: false,
     isRecurring: false,
     pending: false,
@@ -329,6 +379,7 @@ export function TransactionsPage() {
           accountId: accountFilter || undefined,
           category: categoryFilter || undefined,
           bucket: bucketFilter === 'all' ? undefined : bucketFilter,
+          auditTag: auditFilter === 'all' ? undefined : auditFilter,
           includeTransfers,
           from: fromDate || undefined,
           to: toDate || undefined,
@@ -340,6 +391,7 @@ export function TransactionsPage() {
         setTotalCount(res.totalCount);
         setTotalInflowCad(res.totalInflowCad);
         setTotalOutflowCad(res.totalOutflowCad);
+        setAuditSummary(res.auditSummary ?? EMPTY_AUDIT_SUMMARY);
       } catch (err) {
         if (seq !== txFetchSeqRef.current) return;
         setError(err instanceof ApiError ? err.message : 'Unable to load transactions');
@@ -351,6 +403,7 @@ export function TransactionsPage() {
     },
     [
       accountFilter,
+      auditFilter,
       bucketFilter,
       categoryFilter,
       debouncedSearch,
@@ -370,6 +423,7 @@ export function TransactionsPage() {
         accountId: accountFilter || undefined,
         category: categoryFilter || undefined,
         bucket: bucketFilter === 'all' ? undefined : bucketFilter,
+        auditTag: auditFilter === 'all' ? undefined : auditFilter,
         includeTransfers,
         from: fromDate || undefined,
         to: toDate || undefined,
@@ -385,6 +439,7 @@ export function TransactionsPage() {
       setTotalCount(res.totalCount);
       setTotalInflowCad(res.totalInflowCad);
       setTotalOutflowCad(res.totalOutflowCad);
+      setAuditSummary(res.auditSummary ?? EMPTY_AUDIT_SUMMARY);
     } catch (err) {
       if (seq !== txFetchSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : 'Unable to load more transactions');
@@ -395,6 +450,7 @@ export function TransactionsPage() {
     }
   }, [
     accountFilter,
+    auditFilter,
     bucketFilter,
     categoryFilter,
     debouncedSearch,
@@ -485,6 +541,7 @@ export function TransactionsPage() {
     Boolean(accountFilter) ||
     Boolean(categoryFilter) ||
     bucketFilter !== 'all' ||
+    auditFilter !== 'all' ||
     fromDate !== defaultMonthRange.from ||
     toDate !== defaultMonthRange.to ||
     includeTransfers;
@@ -495,6 +552,7 @@ export function TransactionsPage() {
     setAccountFilter('');
     setCategoryFilter('');
     setBucketFilter('all');
+    setAuditFilter('all');
     setFromDate(defaultMonthRange.from);
     setToDate(defaultMonthRange.to);
     setIncludeTransfers(false);
@@ -583,6 +641,68 @@ export function TransactionsPage() {
       notify(err instanceof ApiError ? err.message : 'Failed to update category', 'error');
     } finally {
       markRowUpdating(tx.id, false);
+    }
+  };
+
+  const handleInlineAuditTagChange = async (
+    tx: Transaction,
+    nextTag: TransactionAuditTag | null,
+  ) => {
+    const prevTag = tx.auditTag ?? null;
+    if (nextTag === prevTag) return;
+
+    markRowUpdating(tx.id, true);
+    try {
+      await api.transactions.update(tx.id, { auditTag: nextTag });
+      pushUndo({
+        kind: 'update_many',
+        label: `Audit tag "${tx.merchant || tx.description}" to ${getAuditTagLabel(nextTag)}`,
+        snapshots: [{ id: tx.id, patch: { auditTag: prevTag } }],
+      });
+      notify(
+        nextTag
+          ? `Tagged "${tx.merchant || tx.description}" as ${getAuditTagLabel(nextTag)}.`
+          : `Cleared audit tag on "${tx.merchant || tx.description}".`,
+        'success',
+      );
+      await loadTransactions(false, true);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to update audit tag', 'error');
+    } finally {
+      markRowUpdating(tx.id, false);
+    }
+  };
+
+  const handleBulkAuditTag = async () => {
+    if (selectedIds.size === 0) return;
+    const ids = Array.from(selectedIds);
+    const nextTag: TransactionAuditTag | null = bulkAuditTag === '' ? null : bulkAuditTag;
+    const snapshots = transactions
+      .filter((t) => selectedIds.has(t.id))
+      .map((t) => ({ id: t.id, patch: { auditTag: t.auditTag ?? null } }));
+
+    setSavingBulk(true);
+    try {
+      const res = await api.transactions.bulkAudit({ ids, auditTag: nextTag });
+      if (snapshots.length > 0) {
+        pushUndo({
+          kind: 'update_many',
+          label: `Bulk audit tag ${res.updatedCount} transaction(s)`,
+          snapshots,
+        });
+      }
+      notify(
+        nextTag
+          ? `Tagged ${res.updatedCount} transaction(s) as ${getAuditTagLabel(nextTag)}.`
+          : `Cleared audit tag on ${res.updatedCount} transaction(s).`,
+        'success',
+      );
+      setSelectedIds(new Set());
+      await loadTransactions(false, true);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to bulk update audit tags', 'error');
+    } finally {
+      setSavingBulk(false);
     }
   };
 
@@ -699,6 +819,7 @@ export function TransactionsPage() {
       description: '',
       category: 'Groceries',
       bucket: 'needs',
+      auditTag: null,
       isTransfer: false,
       isRecurring: false,
       pending: false,
@@ -719,6 +840,7 @@ export function TransactionsPage() {
       description: tx.description,
       category: tx.category,
       bucket: tx.bucket,
+      auditTag: tx.auditTag ?? null,
       isTransfer: tx.isTransfer,
       isRecurring: tx.isRecurring,
       pending: tx.pending,
@@ -759,6 +881,7 @@ export function TransactionsPage() {
         currency: txModal.currency,
         category: txModal.category.trim() || (signedAmount > 0 ? 'Income' : 'Uncategorized'),
         bucket: isTransfer && txModal.bucket !== 'savings' ? 'transfer' : txModal.bucket,
+        auditTag: txModal.auditTag ?? null,
         isTransfer,
         isRecurring: txModal.isRecurring,
         pending: txModal.pending,
@@ -1249,6 +1372,20 @@ export function TransactionsPage() {
           </div>
 
           <div className="row row-wrap">
+            <select
+              className="select select-sm"
+              style={{ width: 138 }}
+              value={auditFilter}
+              aria-label="Filter by audit tag"
+              onChange={(e) => setAuditFilter(e.target.value as AuditFilter)}
+            >
+              <option value="all">All Audit Tags</option>
+              <option value="remove">Remove ({auditSummary.removeCount})</option>
+              <option value="review">Review ({auditSummary.reviewCount})</option>
+              <option value="okay">Okay ({auditSummary.okayCount})</option>
+              <option value="untagged">Untagged</option>
+            </select>
+
             <label className="checkbox-row" style={{ fontSize: '0.8125rem' }}>
               <input
                 type="checkbox"
@@ -1272,6 +1409,62 @@ export function TransactionsPage() {
           </div>
         </div>
       </section>
+
+      {auditSummary.removeCount > 0 || auditSummary.reviewCount > 0 ? (
+        <div className="tx-audit-banner" role="region" aria-label="Next-month audit summary">
+          <div className="tx-audit-banner-metrics">
+            <span className="micro-label">Next-Month Cut Audit</span>
+            {auditSummary.removeCount > 0 ? (
+              <button
+                type="button"
+                className="tx-audit-chip is-remove"
+                onClick={() =>
+                  setAuditFilter((prev) => (prev === 'remove' ? 'all' : 'remove'))
+                }
+              >
+                <span>Remove:</span>
+                <MoneyText amount={auditSummary.removeCad} />
+                <span>({auditSummary.removeCount})</span>
+              </button>
+            ) : null}
+            {auditSummary.reviewCount > 0 ? (
+              <button
+                type="button"
+                className="tx-audit-chip is-review"
+                onClick={() =>
+                  setAuditFilter((prev) => (prev === 'review' ? 'all' : 'review'))
+                }
+              >
+                <span>Review:</span>
+                <MoneyText amount={auditSummary.reviewCad} />
+                <span>({auditSummary.reviewCount})</span>
+              </button>
+            ) : null}
+            {auditSummary.okayCount > 0 ? (
+              <button
+                type="button"
+                className="tx-audit-chip is-okay"
+                onClick={() =>
+                  setAuditFilter((prev) => (prev === 'okay' ? 'all' : 'okay'))
+                }
+              >
+                <span>Okay:</span>
+                <MoneyText amount={auditSummary.okayCad} />
+                <span>({auditSummary.okayCount})</span>
+              </button>
+            ) : null}
+          </div>
+          {auditSummary.removeCad > 0 ? (
+            <span style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
+              Cutting all <strong>Remove</strong> items saves{' '}
+              <strong className="text-positive">
+                <MoneyText amount={auditSummary.removeCad} />
+              </strong>{' '}
+              in this period.
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? (
         <div className="card">
@@ -1369,6 +1562,31 @@ export function TransactionsPage() {
               >
                 {savingBulk ? 'Applying…' : 'Bulk Categorize'}
               </button>
+
+              <div className="tx-audit-filter-wrap">
+                <select
+                  className="select select-sm"
+                  style={{ width: 120 }}
+                  value={bulkAuditTag}
+                  aria-label="Bulk audit tag"
+                  onChange={(e) =>
+                    setBulkAuditTag(e.target.value as TransactionAuditTag | '')
+                  }
+                >
+                  <option value="remove">Remove</option>
+                  <option value="review">Review</option>
+                  <option value="okay">Okay</option>
+                  <option value="">Clear tag</option>
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  disabled={savingBulk}
+                  onClick={() => void handleBulkAuditTag()}
+                >
+                  Set Audit Tag
+                </button>
+              </div>
             </div>
           </form>
         ) : null}
@@ -1440,6 +1658,7 @@ export function TransactionsPage() {
                       />
                     </span>
                   </th>
+                  <th>Audit</th>
                   <th>
                     <span className="title-with-info">
                       <span>Transfer</span>
@@ -1527,6 +1746,27 @@ export function TransactionsPage() {
                           tone={getBucketTone(tx.bucket)}
                           label={getBucketLabel(tx.bucket)}
                         />
+                      </td>
+
+                      <td>
+                        <select
+                          className={`tx-audit-select ${getAuditTagClass(tx.auditTag)}`}
+                          value={tx.auditTag ?? ''}
+                          disabled={isBusy}
+                          aria-label={`Audit tag for ${tx.merchant || tx.description}`}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            void handleInlineAuditTagChange(
+                              tx,
+                              val === '' ? null : (val as TransactionAuditTag),
+                            );
+                          }}
+                        >
+                          <option value="">—</option>
+                          <option value="remove">Remove</option>
+                          <option value="review">Review</option>
+                          <option value="okay">Okay</option>
+                        </select>
                       </td>
 
                       <td>
@@ -1671,6 +1911,24 @@ export function TransactionsPage() {
                         tone={getBucketTone(tx.bucket)}
                         label={getBucketLabel(tx.bucket)}
                       />
+                      <select
+                        className={`tx-audit-select ${getAuditTagClass(tx.auditTag)}`}
+                        value={tx.auditTag ?? ''}
+                        disabled={isBusy}
+                        aria-label={`Audit tag for ${tx.merchant || tx.description}`}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          void handleInlineAuditTagChange(
+                            tx,
+                            val === '' ? null : (val as TransactionAuditTag),
+                          );
+                        }}
+                      >
+                        <option value="">Audit —</option>
+                        <option value="remove">Remove</option>
+                        <option value="review">Review</option>
+                        <option value="okay">Okay</option>
+                      </select>
                     </div>
                     <div className="mobile-list-actions">
                       <button
@@ -1964,6 +2222,29 @@ export function TransactionsPage() {
                   <option value="transfer">Transfer</option>
                 </select>
               </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="tx-modal-audit-tag" className="field-label">
+                Audit Tag (Next-Month Review)
+              </label>
+              <select
+                id="tx-modal-audit-tag"
+                className="select"
+                value={txModal.auditTag ?? ''}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setTxModal({
+                    ...txModal,
+                    auditTag: val === '' ? null : (val as TransactionAuditTag),
+                  });
+                }}
+              >
+                <option value="">Untagged</option>
+                <option value="remove">Remove (stop / cut next month)</option>
+                <option value="review">Review (check if needed)</option>
+                <option value="okay">Okay (keep)</option>
+              </select>
             </div>
 
             <div className="row row-wrap">

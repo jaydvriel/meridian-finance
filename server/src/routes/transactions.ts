@@ -13,9 +13,17 @@ import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { round2 } from './accounts.js';
 import { HttpError, resolveWorkspace } from './system.js';
 import { toCad } from '@shared/analytics/portfolio';
-import type { Currency, Transaction, TransactionBucket, Workspace } from '@shared/types/finance';
+import type {
+  Currency,
+  Transaction,
+  TransactionAuditTag,
+  TransactionBucket,
+  Workspace,
+} from '@shared/types/finance';
 import type {
   ApplyRulesResponse,
+  AuditTagSummary,
+  BulkAuditResponse,
   BulkCategorizeResponse,
   RuleResponse,
   RulesListResponse,
@@ -37,6 +45,10 @@ export function mapTransactionRow(row: Record<string, unknown>): Transaction {
     amountCad: Number(row.amount_cad),
     category: String(row.category),
     bucket: row.bucket as TransactionBucket,
+    auditTag:
+      row.audit_tag === 'remove' || row.audit_tag === 'review' || row.audit_tag === 'okay'
+        ? (row.audit_tag as TransactionAuditTag)
+        : null,
     isTransfer: Boolean(row.is_transfer),
     transferPairId: row.transfer_pair_id ? String(row.transfer_pair_id) : null,
     isRecurring: Boolean(row.is_recurring),
@@ -50,6 +62,7 @@ export function mapTransactionRow(row: Record<string, unknown>): Transaction {
 }
 
 const bucketSchema = z.enum(['needs', 'wants', 'savings', 'income', 'transfer']);
+const auditTagSchema = z.enum(['remove', 'review', 'okay']).nullable();
 const currencySchema = z.enum(['CAD', 'USD']);
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
 
@@ -58,6 +71,7 @@ const listQuerySchema = z.object({
   accountId: z.string().optional(),
   category: z.string().optional(),
   bucket: bucketSchema.optional(),
+  auditTag: z.enum(['remove', 'review', 'okay', 'untagged']).optional(),
   includeTransfers: z.enum(['true', 'false', '1', '0']).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
@@ -74,6 +88,7 @@ const createTransactionSchema = z.object({
   currency: currencySchema.optional(),
   category: z.string().trim().min(1).max(100).optional(),
   bucket: bucketSchema.optional(),
+  auditTag: auditTagSchema.optional(),
   isTransfer: z.boolean().optional(),
   isRecurring: z.boolean().optional().default(false),
   pending: z.boolean().optional().default(false),
@@ -87,6 +102,11 @@ const bulkCategorizeSchema = z.object({
   category: z.string().trim().min(1).max(100),
   bucket: bucketSchema,
   isTransfer: z.boolean().optional(),
+});
+
+const bulkAuditSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1),
+  auditTag: auditTagSchema,
 });
 
 const createRuleSchema = z.object({
@@ -152,7 +172,49 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       params.push(query.to);
     }
 
+    const baseWhereSql = conditions.join(' AND ');
+    const baseParams = [...params];
+
+    if (query.auditTag === 'untagged') {
+      conditions.push(`audit_tag IS NULL`);
+    } else if (query.auditTag) {
+      conditions.push(`audit_tag = ?`);
+      params.push(query.auditTag);
+    }
+
     const whereSql = conditions.join(' AND ');
+
+    const auditRow = normalizeRow<{
+      remove_cad: number;
+      remove_cnt: number;
+      review_cad: number;
+      review_cnt: number;
+      okay_cad: number;
+      okay_cnt: number;
+    }>(
+      db
+        .prepare(
+          `SELECT
+             COALESCE(SUM(CASE WHEN audit_tag = 'remove' AND amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS remove_cad,
+             COALESCE(SUM(CASE WHEN audit_tag = 'remove' AND amount_cad < 0 THEN 1 ELSE 0 END), 0) AS remove_cnt,
+             COALESCE(SUM(CASE WHEN audit_tag = 'review' AND amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS review_cad,
+             COALESCE(SUM(CASE WHEN audit_tag = 'review' AND amount_cad < 0 THEN 1 ELSE 0 END), 0) AS review_cnt,
+             COALESCE(SUM(CASE WHEN audit_tag = 'okay' AND amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS okay_cad,
+             COALESCE(SUM(CASE WHEN audit_tag = 'okay' AND amount_cad < 0 THEN 1 ELSE 0 END), 0) AS okay_cnt
+           FROM transactions
+           WHERE ${baseWhereSql}`,
+        )
+        .get(...baseParams) as Record<string, unknown>,
+    )!;
+
+    const auditSummary: AuditTagSummary = {
+      removeCad: round2(Number(auditRow.remove_cad)),
+      removeCount: Number(auditRow.remove_cnt),
+      reviewCad: round2(Number(auditRow.review_cad)),
+      reviewCount: Number(auditRow.review_cnt),
+      okayCad: round2(Number(auditRow.okay_cad)),
+      okayCount: Number(auditRow.okay_cnt),
+    };
 
     const aggRow = normalizeRow<{
       cnt: number;
@@ -187,6 +249,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       totalCount: Number(aggRow.cnt),
       totalOutflowCad: round2(Number(aggRow.total_outflow_cad)),
       totalInflowCad: round2(Number(aggRow.total_inflow_cad)),
+      auditSummary,
       fxRate,
     };
     res.json(response);
@@ -234,9 +297,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     db.prepare(
       `INSERT INTO transactions (
          id, workspace, account_id, external_tx_id, date, description, merchant,
-         amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id,
+         amount, currency, amount_cad, category, bucket, audit_tag, is_transfer, transfer_pair_id,
          is_recurring, pending, notes, source, import_batch_id, created_at, updated_at
-       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'manual', NULL, ?, ?)`,
+       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'manual', NULL, ?, ?)`,
     ).run(
       id,
       workspace,
@@ -249,6 +312,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       amountCad,
       category,
       bucket,
+      body.auditTag ?? null,
       isTransfer ? 1 : 0,
       body.isRecurring ? 1 : 0,
       body.pending ? 1 : 0,
@@ -288,6 +352,29 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     });
 
     const response: BulkCategorizeResponse = { updatedCount };
+    res.json(response);
+  });
+
+  router.post('/bulk-audit', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = bulkAuditSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+
+    const updatedCount = runInTransaction(db, () => {
+      const stmt = db.prepare(
+        `UPDATE transactions
+         SET audit_tag = ?, updated_at = ?
+         WHERE id = ? AND workspace = ?`,
+      );
+      let count = 0;
+      for (const id of body.ids) {
+        const result = stmt.run(body.auditTag, nowIso, id, workspace);
+        count += Number(result.changes);
+      }
+      return count;
+    });
+
+    const response: BulkAuditResponse = { updatedCount };
     res.json(response);
   });
 
@@ -398,6 +485,8 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
         : existing.amountCad;
 
     const nextBucket = body.bucket ?? existing.bucket;
+    const nextAuditTag =
+      body.auditTag !== undefined ? body.auditTag : (existing.auditTag ?? null);
     const nextIsTransfer =
       body.isTransfer !== undefined
         ? body.isTransfer
@@ -417,6 +506,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
            amount_cad = ?,
            category = ?,
            bucket = ?,
+           audit_tag = ?,
            is_transfer = ?,
            is_recurring = ?,
            pending = ?,
@@ -433,6 +523,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       nextAmountCad,
       body.category ?? existing.category,
       nextBucket,
+      nextAuditTag,
       nextIsTransfer ? 1 : 0,
       body.isRecurring !== undefined ? (body.isRecurring ? 1 : 0) : existing.isRecurring ? 1 : 0,
       body.pending !== undefined ? (body.pending ? 1 : 0) : existing.pending ? 1 : 0,

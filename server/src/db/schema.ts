@@ -79,6 +79,7 @@ export function initSchema(db: DatabaseSync): void {
       amount_cad REAL NOT NULL,
       category TEXT NOT NULL,
       bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
+      audit_tag TEXT CHECK (audit_tag IS NULL OR audit_tag IN ('remove', 'review', 'okay')),
       is_transfer INTEGER NOT NULL DEFAULT 0 CHECK (is_transfer IN (0, 1)),
       transfer_pair_id TEXT,
       is_recurring INTEGER NOT NULL DEFAULT 0 CHECK (is_recurring IN (0, 1)),
@@ -309,8 +310,22 @@ export function initSchema(db: DatabaseSync): void {
 
   migrateWorkspaceCheckConstraints(db);
   migrateUsersRecoveryColumns(db);
+  migrateTransactionsAuditTagColumn(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
+}
+
+function migrateTransactionsAuditTagColumn(db: DatabaseSync): void {
+  const cols = db.prepare(`PRAGMA table_info(transactions)`).all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('audit_tag')) {
+    db.exec(
+      `ALTER TABLE transactions ADD COLUMN audit_tag TEXT CHECK (audit_tag IS NULL OR audit_tag IN ('remove', 'review', 'okay'));`,
+    );
+  }
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_transactions_workspace_audit_tag ON transactions(workspace, audit_tag);`,
+  );
 }
 
 function migrateUsersRecoveryColumns(db: DatabaseSync): void {

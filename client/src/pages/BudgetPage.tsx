@@ -1505,6 +1505,76 @@ export function BudgetPage() {
             );
           })()}
 
+          {(() => {
+            const audit = overview.auditSummary;
+            const buildAuditNavUrl = (tag: 'remove' | 'review' | 'okay') => {
+              const params = new URLSearchParams({ auditTag: tag });
+              if (/^\d{4}$/.test(month)) {
+                params.set('from', `${month}-01-01`);
+                params.set('to', `${month}-12-31`);
+              } else if (/^\d{4}-\d{2}$/.test(month)) {
+                const [yStr, mStr] = month.split('-');
+                const daysInMonth = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+                params.set('from', `${month}-01`);
+                params.set('to', `${month}-${String(daysInMonth).padStart(2, '0')}`);
+              }
+              return `/transactions?${params.toString()}`;
+            };
+
+            const removeCad = audit?.removeCad ?? 0;
+            const removeCount = audit?.removeCount ?? 0;
+            const reviewCad = audit?.reviewCad ?? 0;
+            const reviewCount = audit?.reviewCount ?? 0;
+            const projectedAfterCuts = Math.max(0, round2(totalBudgeted - removeCad));
+
+            return (
+              <section className="card" aria-label="Next-Month Cuts audit summary">
+                <div className="card-body">
+                  <div className="row-between row-wrap" style={{ gap: 12 }}>
+                    <div className="stack-xs">
+                      <span className="micro-label">Next-Month Cuts</span>
+                      <span style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
+                        {removeCount > 0 || reviewCount > 0 ? (
+                          <>
+                            Cutting flagged items lowers this period&rsquo;s budget from{' '}
+                            <MoneyText amount={totalBudgeted} /> to{' '}
+                            <strong className="text-positive">
+                              <MoneyText amount={projectedAfterCuts} />
+                            </strong>
+                            .
+                          </>
+                        ) : (
+                          'Tag expenses as Remove or Review in Transactions to track next-month cuts here.'
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="row-sm row-wrap">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => navigate(buildAuditNavUrl('remove'))}
+                      >
+                        <StatusBadge tone="negative" label="Remove" />
+                        <MoneyText amount={removeCad} />
+                        <span className="text-muted">({removeCount})</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => navigate(buildAuditNavUrl('review'))}
+                      >
+                        <StatusBadge tone="warning" label="Review" />
+                        <MoneyText amount={reviewCad} />
+                        <span className="text-muted">({reviewCount})</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
           <RecommendationsBox
             title="Budget Recommendations"
             subtitle="Granular pacing, limit, and savings adjustments for this month"
