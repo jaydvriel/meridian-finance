@@ -114,9 +114,12 @@ export function DateRangePopover({
   const [pickingStart, setPickingStart] = useState<string | null>(null);
 
   const anchorRef = useRef<HTMLDivElement | null>(null);
+  const prevOpenRef = useRef(false);
 
   useEffect(() => {
-    if (!open) return;
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (!justOpened) return;
     if (fromDate) {
       const y = Number(fromDate.slice(0, 4));
       const m = Number(fromDate.slice(5, 7));
