@@ -520,4 +520,219 @@
   .budget-cat-row {
     padding: 12px 16px;
   }
+
+  .budget-pace-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
+
+/* First-Glance Budget Pace Slider */
+.budget-pace-hero {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-lg);
+  padding: 18px 20px;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.budget-pace-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.budget-pace-title-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.budget-pace-eyebrow {
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.budget-pace-headline {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.budget-pace-amount {
+  font-size: clamp(1.5rem, 2.5vw, 1.875rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+
+.budget-pace-amount.is-under {
+  color: var(--positive);
+}
+
+.budget-pace-amount.is-over {
+  color: var(--negative);
+}
+
+.budget-pace-of {
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+
+.budget-pace-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.budget-pace-pill.is-under {
+  background-color: var(--positive-soft);
+  color: var(--positive);
+}
+
+.budget-pace-pill.is-over {
+  background-color: var(--negative-soft);
+  color: var(--negative);
+}
+
+.budget-pace-slider-wrap {
+  position: relative;
+  padding-top: 24px;
+  padding-bottom: 4px;
+}
+
+.budget-pace-expected-tag {
+  position: absolute;
+  top: 0;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-pill);
+  padding: 2px 8px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.budget-pace-track {
+  position: relative;
+  height: 14px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.budget-pace-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  border-radius: var(--radius-pill);
+  transition: width 260ms cubic-bezier(0.2, 0, 0, 1), background-color 180ms ease;
+}
+
+.budget-pace-fill.is-under {
+  background-color: var(--positive);
+}
+
+.budget-pace-fill.is-over {
+  background-color: var(--negative);
+}
+
+.budget-pace-marker {
+  position: absolute;
+  top: -5px;
+  bottom: -5px;
+  width: 2.5px;
+  transform: translateX(-50%);
+  background-color: var(--text-primary);
+  border-radius: 2px;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.budget-pace-marker::after {
+  content: '';
+  position: absolute;
+  top: -3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--text-primary);
+}
+
+.budget-pace-thumb {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  border: 3px solid var(--bg-surface);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+  z-index: 3;
+  transition: left 260ms cubic-bezier(0.2, 0, 0, 1), background-color 180ms ease;
+}
+
+.budget-pace-thumb.is-under {
+  background-color: var(--positive);
+}
+
+.budget-pace-thumb.is-over {
+  background-color: var(--negative);
+}
+
+.budget-pace-scale {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-top: 8px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.budget-pace-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.budget-pace-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.budget-pace-metric-label {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+}
+
+.budget-pace-metric-val {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+

@@ -1191,6 +1191,143 @@ export function BudgetPage() {
         </div>
       ) : overview ? (
         <>
+          {/* First-Glance Budget Pace Slider */}
+          {(() => {
+            const isYearly = /^\d{4}$/.test(month);
+            const expectedSpend = round2(totalBudgeted * monthPacing.elapsedRatio);
+            const paceDelta = round2(totalSpent - expectedSpend);
+            const isOverPace =
+              totalBudgeted > 0 ? totalSpent > expectedSpend + 0.005 : totalSpent > 0;
+            const toneClass = isOverPace ? 'is-over' : 'is-under';
+            const spentTrackPct =
+              totalBudgeted > 0
+                ? Math.min(100, Math.max(0, (totalSpent / totalBudgeted) * 100))
+                : totalSpent > 0
+                  ? 100
+                  : 0;
+            const expectedTrackPct = Math.min(100, Math.max(0, monthPacing.elapsedPct));
+            const tagAnchorPct = Math.min(82, Math.max(18, expectedTrackPct));
+            const remainingBudget = round2(totalBudgeted - totalSpent);
+
+            const periodDayLabel =
+              monthPacing.state === 'current'
+                ? isYearly
+                  ? `Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`
+                  : `Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`
+                : monthPacing.state === 'past'
+                  ? isYearly
+                    ? `Full year ${month}`
+                    : `${formatDate(month, 'long')} complete`
+                  : isYearly
+                    ? `Upcoming year ${month}`
+                    : `${formatDate(month, 'long')} upcoming`;
+
+            return (
+              <section className="budget-pace-hero" aria-label="Budget pacing at a glance">
+                <div className="budget-pace-header">
+                  <div className="budget-pace-title-wrap">
+                    <span className="budget-pace-eyebrow">
+                      Budget Pace · {periodDayLabel}
+                    </span>
+                    <div className="budget-pace-headline">
+                      <span className={`budget-pace-amount ${toneClass}`}>
+                        <MoneyText amount={totalSpent} />
+                      </span>
+                      <span className="budget-pace-of">
+                        spent of <MoneyText amount={totalBudgeted} /> budgeted (
+                        {formatPct(budgetUtilizationPct, false, 1)})
+                      </span>
+                    </div>
+                  </div>
+                  <span className={`budget-pace-pill ${toneClass}`}>
+                    {isOverPace ? (
+                      <>
+                        <MoneyText amount={Math.abs(paceDelta)} /> over pace
+                      </>
+                    ) : (
+                      <>
+                        <MoneyText amount={Math.abs(paceDelta)} /> under pace
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <div className="budget-pace-slider-wrap">
+                  <div
+                    className="budget-pace-expected-tag"
+                    style={{ left: `${tagAnchorPct}%` }}
+                  >
+                    Expected: <MoneyText amount={expectedSpend} />
+                  </div>
+                  <div
+                    className="budget-pace-track"
+                    role="progressbar"
+                    aria-valuemin={0}
+                    aria-valuemax={totalBudgeted}
+                    aria-valuenow={totalSpent}
+                    aria-label="Budget spending vs expected pace"
+                  >
+                    <div
+                      className={`budget-pace-fill ${toneClass}`}
+                      style={{ width: `${spentTrackPct}%` }}
+                    />
+                    {totalBudgeted > 0 ? (
+                      <div
+                        className="budget-pace-marker"
+                        style={{ left: `${expectedTrackPct}%` }}
+                        title={`Expected spend by ${periodDayLabel}: $${expectedSpend.toFixed(2)}`}
+                      />
+                    ) : null}
+                    <div
+                      className={`budget-pace-thumb ${toneClass}`}
+                      style={{ left: `${spentTrackPct}%` }}
+                      title={`Actual spend: $${totalSpent.toFixed(2)} (${formatPct(budgetUtilizationPct, false, 1)})`}
+                    />
+                  </div>
+                  <div className="budget-pace-scale">
+                    <span>$0</span>
+                    <span>
+                      {monthPacing.state === 'current'
+                        ? `Expected by day ${monthPacing.dayOfMonth}: `
+                        : 'Target: '}
+                      <MoneyText amount={expectedSpend} />
+                    </span>
+                    <span>
+                      <MoneyText amount={totalBudgeted} />
+                    </span>
+                  </div>
+                </div>
+
+                <div className="budget-pace-metrics">
+                  <div className="budget-pace-metric">
+                    <span className="budget-pace-metric-label">Actual Spent</span>
+                    <span className="budget-pace-metric-val">
+                      <MoneyText amount={totalSpent} />
+                    </span>
+                  </div>
+                  <div className="budget-pace-metric">
+                    <span className="budget-pace-metric-label">
+                      {monthPacing.state === 'current'
+                        ? `Expected (Day ${monthPacing.dayOfMonth})`
+                        : 'Budget Target'}
+                    </span>
+                    <span className="budget-pace-metric-val">
+                      <MoneyText amount={expectedSpend} />
+                    </span>
+                  </div>
+                  <div className="budget-pace-metric">
+                    <span className="budget-pace-metric-label">
+                      {remainingBudget >= 0 ? 'Remaining' : 'Over Budget'}
+                    </span>
+                    <span className="budget-pace-metric-val">
+                      <MoneyText amount={Math.abs(remainingBudget)} />
+                    </span>
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
+
           {/* Top KPI Row */}
           {(() => {
             const isYearly = /^\d{4}$/.test(month);
