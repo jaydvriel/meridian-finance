@@ -1,10 +1,14 @@
-const CACHE_NAME = 'meridian-static-v1';
+const CACHE_NAME = 'meridian-static-v2';
 const APP_SHELL_URLS = [
   '/',
   '/icons/meridian-icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
   '/icons/apple-touch-icon.png',
+  '/icons/shortcut-overview.png',
+  '/icons/shortcut-budget.png',
+  '/icons/shortcut-invest.png',
+  '/icons/shortcut-planner.png',
 ];
 
 const OFFLINE_FALLBACK_HTML = `<!doctype html>

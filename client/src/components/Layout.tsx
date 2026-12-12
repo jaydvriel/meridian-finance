@@ -46,7 +46,7 @@ const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Invest', icon: TrendingUp },
-  { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
+  { to: '/transactions', label: 'Ledger', icon: ArrowLeftRight },
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
