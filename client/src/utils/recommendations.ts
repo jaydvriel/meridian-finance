@@ -7,8 +7,6 @@ import type { CategorizationRule, Transaction } from '@shared/types/finance';
 import type { RecommendationItem } from '../components/ui/RecommendationsBox';
 import { formatCurrency, formatPct } from './format';
 
-const MAX_ITEMS = 4;
-
 /* -------------------------------------------------------------------------- */
 /* 1. Overview Recommendations                                                */
 /* -------------------------------------------------------------------------- */
@@ -158,7 +156,7 @@ export function buildOverviewRecommendations(
     });
   }
 
-  return items.slice(0, MAX_ITEMS);
+  return items;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -288,7 +286,7 @@ export function buildBudgetRecommendations(
   const activeWantsRecurring = overview.recurringItems
     .filter((r) => r.active && !r.isIncome && r.bucket === 'wants')
     .sort((a, b) => b.amount - a.amount);
-  if (activeWantsRecurring.length > 0 && items.length < MAX_ITEMS) {
+  if (activeWantsRecurring.length > 0) {
     const totalWantsMonthly = activeWantsRecurring.reduce((sum, r) => sum + r.amount, 0);
     const topSub = activeWantsRecurring[0];
     if (totalWantsMonthly >= 50) {
@@ -314,7 +312,7 @@ export function buildBudgetRecommendations(
     const requiredPerMonth = (g.targetAmount - g.currentAmount) / monthsLeft;
     return requiredPerMonth > g.monthlyContribution * 1.1;
   });
-  if (offPaceGoal && items.length < MAX_ITEMS) {
+  if (offPaceGoal) {
     const targetMs = Date.parse(offPaceGoal.targetDate ?? '');
     const monthsLeft = Math.max(
       1,
@@ -343,7 +341,7 @@ export function buildBudgetRecommendations(
     });
   }
 
-  return items.slice(0, MAX_ITEMS);
+  return items;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -507,7 +505,7 @@ export function buildTransactionRecommendations(
   const topWantMerchant = Array.from(wantsByMerchant.values()).sort(
     (a, b) => b.totalCad - a.totalCad,
   )[0];
-  if (topWantMerchant && topWantMerchant.totalCad >= 100 && items.length < MAX_ITEMS) {
+  if (topWantMerchant && topWantMerchant.totalCad >= 100) {
     const shareOfOutflows =
       totalOutflowCad > 0 ? (topWantMerchant.totalCad / totalOutflowCad) * 100 : 0;
     items.push({
@@ -521,7 +519,7 @@ export function buildTransactionRecommendations(
   }
 
   // 5. Net outflow warning if outflows > inflows in current view
-  if (totalInflowCad > 0 && totalOutflowCad > totalInflowCad && items.length < MAX_ITEMS) {
+  if (totalInflowCad > 0 && totalOutflowCad > totalInflowCad) {
     const deficit = totalOutflowCad - totalInflowCad;
     items.push({
       id: 'tx-cashflow-deficit',
@@ -544,5 +542,5 @@ export function buildTransactionRecommendations(
     });
   }
 
-  return items.slice(0, MAX_ITEMS);
+  return items;
 }

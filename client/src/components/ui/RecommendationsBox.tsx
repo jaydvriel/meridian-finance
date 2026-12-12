@@ -1,5 +1,5 @@
-import { useState, type ReactNode } from 'react';
-import { ArrowRight, ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { ArrowRight, Check, ChevronDown, ChevronUp, RotateCcw, Sparkles } from 'lucide-react';
 import type { Transaction } from '@shared/types/finance';
 import { StatusBadge, type StatusTone } from './StatusBadge';
 import './RecommendationsBox.css';
@@ -23,6 +23,8 @@ export interface RecommendationsBoxProps {
   title?: string;
   subtitle?: string;
   items: RecommendationItem[];
+  maxVisible?: number;
+  storageKey?: string;
 }
 
 function priorityToBadgeTone(priority: RecommendationPriority): StatusTone {
@@ -38,12 +40,51 @@ function priorityToBadgeTone(priority: RecommendationPriority): StatusTone {
   }
 }
 
+function loadDismissedIds(key: string): Set<string> {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return new Set();
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((v): v is string => typeof v === 'string'));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return new Set();
+}
+
 export function RecommendationsBox({
   title = 'Recommended Actions',
   subtitle = 'Concrete next steps based on your current numbers',
   items,
+  maxVisible = 4,
+  storageKey,
 }: RecommendationsBoxProps) {
+  const resolvedKey = `meridian-recs-done:${storageKey ?? title.toLowerCase().replace(/\s+/g, '-')}`;
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
+  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => loadDismissedIds(resolvedKey));
+
+  useEffect(() => {
+    setDismissedIds(loadDismissedIds(resolvedKey));
+  }, [resolvedKey]);
+
+  const persistDismissed = (next: Set<string>) => {
+    setDismissedIds(next);
+    try {
+      window.localStorage.setItem(resolvedKey, JSON.stringify(Array.from(next)));
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  const remainingItems = useMemo(
+    () => items.filter((item) => !dismissedIds.has(item.id)),
+    [items, dismissedIds],
+  );
+
+  const visibleItems = remainingItems.slice(0, maxVisible);
+  const dismissedInCurrentCount = items.length - remainingItems.length;
 
   if (items.length === 0) {
     return null;
@@ -61,6 +102,22 @@ export function RecommendationsBox({
     });
   };
 
+  const markDone = (id: string) => {
+    const next = new Set(dismissedIds);
+    next.add(id);
+    persistDismissed(next);
+    setExpandedIds((prev) => {
+      if (!prev.has(id)) return prev;
+      const copy = new Set(prev);
+      copy.delete(id);
+      return copy;
+    });
+  };
+
+  const restoreAll = () => {
+    persistDismissed(new Set());
+  };
+
   return (
     <section className="recommendations-card" aria-label={title}>
       <div className="recommendations-header">
@@ -73,68 +130,104 @@ export function RecommendationsBox({
             <p className="recommendations-subtitle">{subtitle}</p>
           </div>
         </div>
-        <StatusBadge
-          tone="neutral"
-          label={`${items.length} ${items.length === 1 ? 'action' : 'actions'}`}
-        />
+        <div className="recommendations-header-right">
+          {dismissedInCurrentCount > 0 ? (
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm recommendation-restore-btn"
+              onClick={restoreAll}
+            >
+              <RotateCcw size={13} />
+              <span>Restore ({dismissedInCurrentCount})</span>
+            </button>
+          ) : null}
+          <StatusBadge
+            tone="neutral"
+            label={
+              remainingItems.length > visibleItems.length
+                ? `${visibleItems.length} of ${remainingItems.length} left`
+                : `${remainingItems.length} ${remainingItems.length === 1 ? 'action' : 'actions'}`
+            }
+          />
+        </div>
       </div>
 
-      <div className="recommendations-list">
-        {items.map((item) => {
-          const canExpand = Boolean(item.renderExpanded);
-          const isExpanded = canExpand && expandedIds.has(item.id);
-          return (
-            <div key={item.id} className="recommendation-item">
-              <div className="recommendation-row">
-                <div className="recommendation-main">
-                  <span
-                    className={`recommendation-tone-bar recommendation-tone-bar--${item.priority}`}
-                    aria-hidden="true"
-                  />
-                  <div className="recommendation-copy">
-                    <div className="recommendation-headline-row">
-                      <span className="recommendation-title">{item.title}</span>
-                      <StatusBadge
-                        tone={priorityToBadgeTone(item.priority)}
-                        label={item.badgeLabel}
-                      />
+      {visibleItems.length === 0 ? (
+        <div className="recommendation-empty-done">
+          <span>All recommendations marked done.</span>
+          <button type="button" className="btn btn-secondary btn-sm" onClick={restoreAll}>
+            <RotateCcw size={13} />
+            <span>Show again</span>
+          </button>
+        </div>
+      ) : (
+        <div className="recommendations-list">
+          {visibleItems.map((item) => {
+            const canExpand = Boolean(item.renderExpanded);
+            const isExpanded = canExpand && expandedIds.has(item.id);
+            return (
+              <div key={item.id} className="recommendation-item">
+                <div className="recommendation-row">
+                  <div className="recommendation-main">
+                    <span
+                      className={`recommendation-tone-bar recommendation-tone-bar--${item.priority}`}
+                      aria-hidden="true"
+                    />
+                    <div className="recommendation-copy">
+                      <div className="recommendation-headline-row">
+                        <span className="recommendation-title">{item.title}</span>
+                        <StatusBadge
+                          tone={priorityToBadgeTone(item.priority)}
+                          label={item.badgeLabel}
+                        />
+                      </div>
+                      <p className="recommendation-detail">{item.detail}</p>
                     </div>
-                    <p className="recommendation-detail">{item.detail}</p>
+                  </div>
+
+                  <div className="recommendation-actions-group">
+                    {canExpand ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm recommendation-expand-btn"
+                        onClick={() => toggleExpanded(item.id)}
+                        aria-expanded={isExpanded}
+                      >
+                        <span>{item.expandLabel ?? 'View transactions'}</span>
+                        {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+                      </button>
+                    ) : null}
+                    {item.actionLabel && item.onAction ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm recommendation-action"
+                        onClick={item.onAction}
+                      >
+                        <span>{item.actionLabel}</span>
+                        <ArrowRight size={13} />
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm recommendation-done-btn"
+                      onClick={() => markDone(item.id)}
+                      aria-label={`Mark "${item.title}" as done`}
+                      title="Mark as done"
+                    >
+                      <Check size={14} />
+                      <span>Done</span>
+                    </button>
                   </div>
                 </div>
 
-                <div className="recommendation-actions-group">
-                  {canExpand ? (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-sm recommendation-expand-btn"
-                      onClick={() => toggleExpanded(item.id)}
-                      aria-expanded={isExpanded}
-                    >
-                      <span>{item.expandLabel ?? 'View transactions'}</span>
-                      {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-                    </button>
-                  ) : null}
-                  {item.actionLabel && item.onAction ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm recommendation-action"
-                      onClick={item.onAction}
-                    >
-                      <span>{item.actionLabel}</span>
-                      <ArrowRight size={13} />
-                    </button>
-                  ) : null}
-                </div>
+                {isExpanded && item.renderExpanded ? (
+                  <div className="recommendation-expanded-panel">{item.renderExpanded()}</div>
+                ) : null}
               </div>
-
-              {isExpanded && item.renderExpanded ? (
-                <div className="recommendation-expanded-panel">{item.renderExpanded()}</div>
-              ) : null}
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
     </section>
   );
 }
