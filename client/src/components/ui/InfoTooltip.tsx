@@ -57,6 +57,27 @@ export const TRANSFER_TOOLTIP_ITEMS: InfoTooltipItem[] = [
   },
 ];
 
+export const AUDIT_TOOLTIP_ITEMS: InfoTooltipItem[] = [
+  {
+    label: 'Remove',
+    dotColor: 'var(--negative)',
+    description:
+      'Flag charges or subscriptions you want to cancel or cut next month.',
+  },
+  {
+    label: 'Review',
+    dotColor: 'var(--warning)',
+    description:
+      'Mark purchases to double-check later (unexpected amount, unfamiliar merchant, or optional spend).',
+  },
+  {
+    label: 'Okay',
+    dotColor: 'var(--positive)',
+    description:
+      'Confirm the transaction is expected and approved with no action needed.',
+  },
+];
+
 export interface InfoTooltipProps {
   /** Accessible label for the info icon button. */
   ariaLabel: string;

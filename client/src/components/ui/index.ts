@@ -13,6 +13,7 @@ export { StatusBadge, type StatusBadgeProps, type StatusTone } from './StatusBad
 export { ScrollCalendarPopover, type ScrollCalendarPopoverProps } from './ScrollCalendarPopover';
 export {
   InfoTooltip,
+  AUDIT_TOOLTIP_ITEMS,
   BUCKET_TOOLTIP_ITEMS,
   TRANSFER_TOOLTIP_ITEMS,
   type InfoTooltipProps,

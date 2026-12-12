@@ -28,6 +28,7 @@ import type {
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import {
+  AUDIT_TOOLTIP_ITEMS,
   BUCKET_TOOLTIP_ITEMS,
   DateRangePopover,
   EmptyState,
@@ -1658,7 +1659,17 @@ export function TransactionsPage() {
                       />
                     </span>
                   </th>
-                  <th>Audit</th>
+                  <th>
+                    <span className="title-with-info">
+                      <span>Audit</span>
+                      <InfoTooltip
+                        ariaLabel="Explain audit tags"
+                        title="Audit Tags"
+                        items={AUDIT_TOOLTIP_ITEMS}
+                        align="center"
+                      />
+                    </span>
+                  </th>
                   <th>
                     <span className="title-with-info">
                       <span>Transfer</span>
