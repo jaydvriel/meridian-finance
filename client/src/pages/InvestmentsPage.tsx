@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Area,
@@ -20,6 +20,8 @@ import {
 } from 'recharts';
 import {
   Calculator,
+  ChevronDown,
+  ChevronRight,
   Edit3,
   Plus,
   RefreshCw,
@@ -331,6 +333,7 @@ export function InvestmentsPage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<EnrichedHolding | null>(null);
   const [deletingHolding, setDeletingHolding] = useState<boolean>(false);
+  const [expandedHoldingId, setExpandedHoldingId] = useState<string | null>(null);
 
   // Rebalancer state
   const [contributionInput, setContributionInput] = useState<string>('1000');
@@ -1813,6 +1816,7 @@ export function InvestmentsPage() {
                     </tr>
                   ) : (
                     filteredHoldings.map((h) => {
+                      const isExpanded = expandedHoldingId === h.id;
                       const dayTone =
                         h.dayChangePct > 0
                           ? 'text-positive'
@@ -1827,99 +1831,179 @@ export function InvestmentsPage() {
                             : 'text-muted';
                       const driftTone =
                         Math.abs(h.weightDrift) >= 2.5 ? 'text-warning' : 'text-muted';
+                      const dayChangePerShare =
+                        h.previousClose > 0 ? h.currentPrice - h.previousClose : 0;
+                      const dayChangeTotal = dayChangePerShare * h.quantity;
+                      const dayChangeTotalCad =
+                        h.currency === 'USD' ? dayChangeTotal * data.fxRate : dayChangeTotal;
 
                       return (
-                        <tr key={h.id}>
-                          <td>
-                            <div className="holding-symbol-cell">
-                              <span className="holding-ticker">{h.symbol}</span>
-                              <span className="holding-meta-line">
-                                {getAssetClassLabel(h.assetClass)} · {h.sector}
-                              </span>
-                            </div>
-                          </td>
-                          <td>
-                            <div className="holding-name-cell">
-                              <span className="holding-name">{h.name}</span>
-                              <span className="holding-sub">
-                                {h.accountName} · {h.currency}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="num">
-                            {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
-                          </td>
-                          <td className="num">
-                            <MoneyText amount={h.avgCost} currency={h.currency} />
-                          </td>
-                          <td className="num">
-                            <div className="holding-stack-num">
-                              <MoneyText amount={h.currentPrice} currency={h.currency} />
-                              <span className={`holding-sub-num tabular-nums ${dayTone}`}>
-                                {formatPct(h.dayChangePct, true, 2)}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="num">
-                            <div className="holding-stack-num">
-                              <MoneyText amount={h.marketValueCad} currency="CAD" />
-                              {h.currency === 'USD' ? (
-                                <span className="holding-sub-num">
-                                  <MoneyText
-                                    amount={h.marketValue}
-                                    currency="USD"
-                                    showCurrencyCode
-                                  />
+                        <Fragment key={h.id}>
+                          <tr
+                            className={`holding-row-clickable${isExpanded ? ' is-expanded' : ''}`}
+                            onClick={() =>
+                              setExpandedHoldingId((prev) => (prev === h.id ? null : h.id))
+                            }
+                            aria-expanded={isExpanded}
+                          >
+                            <td>
+                              <div className="holding-symbol-cell">
+                                <span className="holding-ticker-line">
+                                  {isExpanded ? (
+                                    <ChevronDown size={14} className="holding-chevron" aria-hidden="true" />
+                                  ) : (
+                                    <ChevronRight size={14} className="holding-chevron" aria-hidden="true" />
+                                  )}
+                                  <span className="holding-ticker">{h.symbol}</span>
                                 </span>
-                              ) : null}
-                            </div>
-                          </td>
-                          <td className="num">
-                            <div className="holding-stack-num">
-                              <MoneyText
-                                amount={h.unrealizedGainCad}
-                                currency="CAD"
-                                signed
-                                colorize
-                              />
-                              <span className={`holding-sub-num tabular-nums ${glTone}`}>
-                                {formatPct(h.unrealizedGainPct, true, 2)}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="num">
-                            <div className="holding-stack-num">
-                              <span className="tabular-nums">
-                                {formatPct(h.actualWeight, false, 1)}
-                              </span>
-                              <span className={`holding-sub-num tabular-nums ${driftTone}`}>
-                                Target {formatPct(h.targetWeight, false, 1)}
-                              </span>
-                            </div>
-                          </td>
-                          <td className="num">
-                            <div className="table-row-actions">
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-icon btn-sm"
-                                onClick={() => openEditHoldingModal(h)}
-                                aria-label={`Edit ${h.symbol}`}
-                                title={`Edit ${h.symbol}`}
-                              >
-                                <Edit3 size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-icon btn-sm"
-                                onClick={() => setDeleteTarget(h)}
-                                aria-label={`Delete ${h.symbol}`}
-                                title={`Delete ${h.symbol}`}
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
+                                <span className="holding-meta-line">
+                                  {getAssetClassLabel(h.assetClass)} · {h.sector}
+                                </span>
+                              </div>
+                            </td>
+                            <td>
+                              <div className="holding-name-cell">
+                                <span className="holding-name">{h.name}</span>
+                                <span className="holding-sub">
+                                  {h.accountName} · {h.currency}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="num">
+                              {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
+                            </td>
+                            <td className="num">
+                              <MoneyText amount={h.avgCost} currency={h.currency} />
+                            </td>
+                            <td className="num">
+                              <div className="holding-stack-num">
+                                <MoneyText amount={h.currentPrice} currency={h.currency} />
+                                <span className={`holding-sub-num tabular-nums ${dayTone}`}>
+                                  {formatPct(h.dayChangePct, true, 2)}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="num">
+                              <div className="holding-stack-num">
+                                <MoneyText amount={h.marketValueCad} currency="CAD" />
+                                {h.currency === 'USD' ? (
+                                  <span className="holding-sub-num">
+                                    <MoneyText
+                                      amount={h.marketValue}
+                                      currency="USD"
+                                      showCurrencyCode
+                                    />
+                                  </span>
+                                ) : null}
+                              </div>
+                            </td>
+                            <td className="num">
+                              <div className="holding-stack-num">
+                                <MoneyText
+                                  amount={h.unrealizedGainCad}
+                                  currency="CAD"
+                                  signed
+                                  colorize
+                                />
+                                <span className={`holding-sub-num tabular-nums ${glTone}`}>
+                                  {formatPct(h.unrealizedGainPct, true, 2)}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="num">
+                              <div className="holding-stack-num">
+                                <span className="tabular-nums">
+                                  {formatPct(h.actualWeight, false, 1)}
+                                </span>
+                                <span className={`holding-sub-num tabular-nums ${driftTone}`}>
+                                  Target {formatPct(h.targetWeight, false, 1)}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="num">
+                              <div className="table-row-actions">
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openEditHoldingModal(h);
+                                  }}
+                                  aria-label={`Edit ${h.symbol}`}
+                                  title={`Edit ${h.symbol}`}
+                                >
+                                  <Edit3 size={14} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setDeleteTarget(h);
+                                  }}
+                                  aria-label={`Delete ${h.symbol}`}
+                                  title={`Delete ${h.symbol}`}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                          {isExpanded ? (
+                            <tr className="holding-detail-row">
+                              <td colSpan={9}>
+                                <div className="holding-detail-panel">
+                                  <div className="holding-detail-stat">
+                                    <span className="holding-detail-label">Previous Close</span>
+                                    <span className="holding-detail-value tabular-nums">
+                                      <MoneyText
+                                        amount={h.previousClose}
+                                        currency={h.currency}
+                                        showCurrencyCode={h.currency === 'USD'}
+                                      />
+                                    </span>
+                                  </div>
+                                  <div className="holding-detail-stat">
+                                    <span className="holding-detail-label">Daily Change / Share</span>
+                                    <span className="holding-detail-value tabular-nums">
+                                      <MoneyText
+                                        amount={dayChangePerShare}
+                                        currency={h.currency}
+                                        signed
+                                        colorize
+                                      />
+                                      <span className={`holding-detail-sub ${dayTone}`}>
+                                        ({formatPct(h.dayChangePct, true, 2)})
+                                      </span>
+                                    </span>
+                                  </div>
+                                  <div className="holding-detail-stat">
+                                    <span className="holding-detail-label">Total Daily Change (CAD)</span>
+                                    <span className="holding-detail-value tabular-nums">
+                                      <MoneyText
+                                        amount={dayChangeTotalCad}
+                                        currency="CAD"
+                                        signed
+                                        colorize
+                                      />
+                                      {h.currency === 'USD' ? (
+                                        <span className="holding-detail-sub text-muted">
+                                          (<MoneyText amount={dayChangeTotal} currency="USD" signed showCurrencyCode />)
+                                        </span>
+                                      ) : null}
+                                    </span>
+                                  </div>
+                                  <div className="holding-detail-stat">
+                                    <span className="holding-detail-label">Shares Held</span>
+                                    <span className="holding-detail-value tabular-nums">
+                                      {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
+                                    </span>
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          ) : null}
+                        </Fragment>
                       );
                     })
                   )}

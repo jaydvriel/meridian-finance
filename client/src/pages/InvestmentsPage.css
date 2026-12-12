@@ -620,3 +620,63 @@
 .holding-form-full {
   grid-column: 1 / -1;
 }
+
+.holding-row-clickable {
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.holding-row-clickable:hover,
+.holding-row-clickable.is-expanded {
+  background-color: var(--bg-hover);
+}
+
+.holding-ticker-line {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.holding-chevron {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.holding-detail-row > td {
+  padding: 0;
+  background-color: var(--bg-subtle);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.holding-detail-panel {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--space-4);
+  padding: 12px 18px 12px 34px;
+}
+
+.holding-detail-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.holding-detail-label {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.holding-detail-value {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.holding-detail-sub {
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
