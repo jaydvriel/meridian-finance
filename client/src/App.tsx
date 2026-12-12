@@ -12,7 +12,7 @@ import { PlannerPage } from './pages/PlannerPage';
 import { SettingsPage } from './pages/SettingsPage';
 
 function AppShell() {
-  const { pinLocked, loading } = useApp();
+  const { pinLocked, loading, currentUser, multiUserEnabled, authMode, pinEnabled } = useApp();
 
   if (loading && !pinLocked) {
     return (
@@ -29,7 +29,10 @@ function AppShell() {
     );
   }
 
-  if (pinLocked) {
+  const needsInitialProfileSetup =
+    !currentUser && !multiUserEnabled && authMode === 'local' && !pinEnabled;
+
+  if (pinLocked || needsInitialProfileSetup) {
     return <PinLockGate />;
   }
 

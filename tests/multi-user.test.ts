@@ -214,4 +214,51 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       ).run();
     }).not.toThrow();
   });
+
+  it('supports username-only profiles in local mode and migrates existing live data to the first user', async () => {
+    const app = createApp(db);
+
+    // Seed an account in 'live' before any user exists
+    await request(app)
+      .post('/api/accounts?workspace=live')
+      .send({
+        institution: 'National Bank',
+        name: 'Existing Chequing',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 1234,
+      })
+      .expect(201);
+
+    // Register first user with just a username (no password)
+    const regRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Jay' })
+      .expect(201);
+    expect(regRes.body.user.username).toBe('Jay');
+
+    const cookie = (regRes.headers['set-cookie'] as string[])[0];
+    // Cookie should be persistent (30 days Max-Age)
+    expect(cookie).toContain('Max-Age=2592000');
+
+    // Existing 'live' account is preserved in Jay's personal workspace
+    const accRes = await request(app)
+      .get('/api/accounts')
+      .set('Cookie', cookie)
+      .expect(200);
+    expect(accRes.body.accounts).toHaveLength(1);
+    expect(accRes.body.accounts[0].name).toBe('Existing Chequing');
+
+    // Logout, then log back in with just username
+    await request(app).post('/api/system/auth/logout').set('Cookie', cookie).expect(200);
+    await request(app).get('/api/accounts').expect(401);
+
+    const loginRes = await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'jay' })
+      .expect(200);
+    expect(loginRes.body.user.username).toBe('Jay');
+  });
 });
+

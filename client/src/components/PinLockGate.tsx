@@ -44,11 +44,19 @@ export function PinLockGate() {
   } = useApp();
 
   const isCloud = authMode === 'cloud';
-  const [gateMode, setGateMode] = useState<GateMode>(multiUserEnabled ? 'login' : 'legacy');
+  const [gateMode, setGateMode] = useState<GateMode>(() =>
+    multiUserEnabled ? 'login' : !authBootstrapRequired ? 'register' : 'legacy',
+  );
   const effectiveMode: GateMode =
     multiUserEnabled && gateMode === 'legacy' ? 'login' : gateMode;
 
-  const [username, setUsername] = useState('');
+  const [username, setUsername] = useState(() => {
+    try {
+      return localStorage.getItem('meridian_last_username') ?? '';
+    } catch {
+      return '';
+    }
+  });
   const [displayName, setDisplayName] = useState('');
   const [pin, setPin] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -135,7 +143,7 @@ export function PinLockGate() {
       setError('Enter your username or first name.');
       return;
     }
-    if (!trimmedPassword) {
+    if (isCloud && !trimmedPassword) {
       setError('Enter your password or PIN.');
       return;
     }
@@ -149,6 +157,11 @@ export function PinLockGate() {
         setError('Incorrect username or password. Please try again.');
         setPin('');
       } else {
+        try {
+          localStorage.setItem('meridian_last_username', trimmedUsername);
+        } catch {
+          // ignore
+        }
         notify(`Welcome back, ${trimmedUsername}`, 'success');
       }
     } catch (err) {
@@ -170,13 +183,15 @@ export function PinLockGate() {
       setError('Enter a username (e.g. your first name).');
       return;
     }
-    if (trimmedPassword.length < minUserPasswordLen) {
-      setError(`Password must be at least ${minUserPasswordLen} characters.`);
-      return;
-    }
-    if (pin !== confirmPassword) {
-      setError('Passwords do not match.');
-      return;
+    if (isCloud || trimmedPassword.length > 0) {
+      if (trimmedPassword.length < minUserPasswordLen) {
+        setError(`Password must be at least ${minUserPasswordLen} characters.`);
+        return;
+      }
+      if (pin !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
     }
 
     setSubmitting(true);
@@ -184,6 +199,11 @@ export function PinLockGate() {
 
     try {
       await registerUser(trimmedUsername, trimmedPassword, displayName.trim() || undefined);
+      try {
+        localStorage.setItem('meridian_last_username', trimmedUsername);
+      } catch {
+        // ignore
+      }
       setPin('');
       setConfirmPassword('');
       notify(`Profile "${displayName.trim() || trimmedUsername}" created`, 'success');
@@ -350,14 +370,14 @@ export function PinLockGate() {
 
             <div className="field">
               <label htmlFor="meridian-login-password" className="field-label">
-                Password / PIN
+                {isCloud ? 'Password / PIN' : 'Password / PIN (leave blank if none)'}
               </label>
               <input
                 id="meridian-login-password"
                 type="password"
                 autoComplete="current-password"
                 className="input"
-                placeholder="Enter your password or PIN"
+                placeholder={isCloud ? 'Enter your password or PIN' : 'Optional — leave blank for username-only'}
                 value={pin}
                 onChange={(e) => {
                   setPin(e.target.value);
@@ -425,15 +445,21 @@ export function PinLockGate() {
 
             <div className="field">
               <label htmlFor="meridian-register-password" className="field-label">
-                Password / PIN (min {minUserPasswordLen} characters)
+                {isCloud
+                  ? `Password / PIN (min ${minUserPasswordLen} characters)`
+                  : 'Password / PIN (optional)'}
               </label>
               <input
                 id="meridian-register-password"
                 type="password"
                 autoComplete="new-password"
-                minLength={minUserPasswordLen}
+                minLength={isCloud ? minUserPasswordLen : undefined}
                 className="input"
-                placeholder={`At least ${minUserPasswordLen} characters`}
+                placeholder={
+                  isCloud
+                    ? `At least ${minUserPasswordLen} characters`
+                    : 'Optional — leave blank to sign in with just username'
+                }
                 value={pin}
                 onChange={(e) => {
                   setPin(e.target.value);
@@ -443,30 +469,32 @@ export function PinLockGate() {
               />
             </div>
 
-            <div className="field">
-              <label htmlFor="meridian-register-confirm" className="field-label">
-                Confirm Password / PIN
-              </label>
-              <input
-                id="meridian-register-confirm"
-                type="password"
-                autoComplete="new-password"
-                minLength={minUserPasswordLen}
-                className="input"
-                placeholder="Re-enter password"
-                value={confirmPassword}
-                onChange={(e) => {
-                  setConfirmPassword(e.target.value);
-                  if (error) setError(null);
-                }}
-                disabled={submitting}
-              />
+            {(isCloud || pin.length > 0) && (
+              <div className="field">
+                <label htmlFor="meridian-register-confirm" className="field-label">
+                  Confirm Password / PIN
+                </label>
+                <input
+                  id="meridian-register-confirm"
+                  type="password"
+                  autoComplete="new-password"
+                  minLength={isCloud ? minUserPasswordLen : undefined}
+                  className="input"
+                  placeholder="Re-enter password"
+                  value={confirmPassword}
+                  onChange={(e) => {
+                    setConfirmPassword(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  disabled={submitting}
+                />
+              </div>
+            )}
               {error ? (
                 <span className="field-error" role="alert">
                   {error}
                 </span>
               ) : null}
-            </div>
 
             <button
               type="submit"

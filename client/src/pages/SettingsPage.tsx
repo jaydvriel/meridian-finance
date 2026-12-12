@@ -1014,7 +1014,10 @@ export function SettingsPage() {
                   setProfileError('Enter a username (e.g. first name).');
                   return;
                 }
-                if (newProfilePassword.trim().length < minLen) {
+                if (
+                  (authMode === 'cloud' || newProfilePassword.trim().length > 0) &&
+                  newProfilePassword.trim().length < minLen
+                ) {
                   setProfileError(`Password must be at least ${minLen} characters.`);
                   return;
                 }
@@ -1079,13 +1082,19 @@ export function SettingsPage() {
 
               <div className="field">
                 <label htmlFor="settings-new-password" className="field-label">
-                  Password / PIN (min {authMode === 'cloud' ? 6 : 4} characters)
+                  {authMode === 'cloud'
+                    ? 'Password / PIN (min 6 characters)'
+                    : 'Password / PIN (optional)'}
                 </label>
                 <input
                   id="settings-new-password"
                   type="password"
                   className="input"
-                  placeholder="Enter password or PIN for this profile"
+                  placeholder={
+                    authMode === 'cloud'
+                      ? 'Enter password or PIN for this profile'
+                      : 'Optional — leave blank for username-only login'
+                  }
                   value={newProfilePassword}
                   onChange={(e) => {
                     setNewProfilePassword(e.target.value);

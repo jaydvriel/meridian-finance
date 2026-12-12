@@ -227,7 +227,7 @@ function setSessionCookie(req: Request, res: Response, token: string): void {
     sameSite: 'lax',
     path: '/',
     secure: isHttpsRequest(req),
-    maxAge: 12 * 60 * 60 * 1000,
+    maxAge: 30 * 24 * 60 * 60 * 1000,
   });
 }
 
@@ -1060,7 +1060,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       .object({
         username: z.string().trim().min(1, 'Username is required').max(40, 'Username must be at most 40 characters'),
         displayName: z.string().trim().max(60).optional(),
-        password: z.string().max(128),
+        password: z.string().max(128).optional().default(''),
       })
       .parse(req.body);
 
@@ -1074,13 +1074,16 @@ export function createSystemRouter(db: DatabaseSync): Router {
     }
 
     const authMode = getAuthMode();
+    const trimmedPassword = body.password.trim();
     const minPasswordLen = authMode === 'cloud' ? 6 : 4;
-    if (body.password.trim().length < minPasswordLen) {
-      throw new HttpError(
-        400,
-        authMode === 'cloud' ? 'WEAK_PASSWORD' : 'VALIDATION_ERROR',
-        `Password must be at least ${minPasswordLen} characters`,
-      );
+    if (authMode === 'cloud' || trimmedPassword.length > 0) {
+      if (trimmedPassword.length < minPasswordLen) {
+        throw new HttpError(
+          400,
+          authMode === 'cloud' ? 'WEAK_PASSWORD' : 'VALIDATION_ERROR',
+          `Password must be at least ${minPasswordLen} characters`,
+        );
+      }
     }
 
     const existing = normalizeRow<{ id: string }>(
@@ -1100,14 +1103,47 @@ export function createSystemRouter(db: DatabaseSync): Router {
       body.displayName && body.displayName.trim().length > 0 ? body.displayName.trim() : username;
     const nowIso = new Date().toISOString();
     const id = crypto.randomUUID();
-    const passwordHash = hashPin(body.password);
+    const passwordHash = trimmedPassword.length > 0 ? hashPin(body.password) : '';
+    const targetWs = userLiveWorkspace(id);
 
-    db.prepare(
-      `INSERT INTO users (
-        id, username, display_name, password_hash, is_admin,
-        active_workspace, theme, privacy_blur, fx_override, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, 'live', 'light', 0, NULL, ?, ?)`,
-    ).run(id, username, displayName, passwordHash, isAdmin ? 1 : 0, nowIso, nowIso);
+    runInTransaction(db, () => {
+      db.prepare(
+        `INSERT INTO users (
+          id, username, display_name, password_hash, is_admin,
+          active_workspace, theme, privacy_blur, fx_override, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'live', 'light', 0, NULL, ?, ?)`,
+      ).run(id, username, displayName, passwordHash, isAdmin ? 1 : 0, nowIso, nowIso);
+
+      // Migrate any existing single-user 'live' data to the first user's workspace
+      if (isAdmin) {
+        const scopedTables = [
+          'investment_activities',
+          'holdings',
+          'transactions',
+          'accounts',
+          'connections',
+          'portfolio_snapshots',
+          'salary_profiles',
+          'budget_categories',
+          'categorization_rules',
+          'recurring_items',
+          'savings_goals',
+          'registered_rooms',
+          'planning_scenarios',
+        ];
+        for (const table of scopedTables) {
+          db.prepare(`UPDATE ${table} SET workspace = ? WHERE workspace = 'live'`).run(targetWs);
+        }
+        const snapSetting = db
+          .prepare(`SELECT value FROM app_settings WHERE key = 'snaptrade_user_live'`)
+          .get() as { value: string } | undefined;
+        if (snapSetting) {
+          db.prepare(
+            `INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`,
+          ).run(`snaptrade_user_${targetWs}`, snapSetting.value);
+        }
+      }
+    });
 
     const newUser: AuthenticatedUser = {
       id,
@@ -1141,7 +1177,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const body = z
       .object({
         username: z.string().trim().min(1, 'Username is required'),
-        password: z.string().min(1, 'Password is required'),
+        password: z.string().optional().default(''),
       })
       .parse(req.body);
 
@@ -1155,7 +1191,12 @@ export function createSystemRouter(db: DatabaseSync): Router {
         .get(body.username.trim()) as Record<string, unknown> | undefined,
     );
 
-    if (!row || !verifyPin(body.password, String(row.password_hash))) {
+    const storedHash = row ? String(row.password_hash) : '';
+    const passwordMatches =
+      Boolean(row) &&
+      (storedHash === '' ? true : verifyPin(body.password, storedHash));
+
+    if (!row || !passwordMatches) {
       authRateLimiter.recordFailure(req);
       throw new HttpError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
     }
