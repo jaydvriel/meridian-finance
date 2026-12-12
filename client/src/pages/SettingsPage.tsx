@@ -107,6 +107,17 @@ export function SettingsPage() {
     setMyRecoveryEmail(currentUser?.recoveryEmail ?? '');
   }, [currentUser?.id, currentUser?.recoveryPhone, currentUser?.recoveryEmail]);
 
+  const [myDisplayName, setMyDisplayName] = useState(currentUser?.displayName ?? '');
+  const [myCurrentPassword, setMyCurrentPassword] = useState('');
+  const [myNewPassword, setMyNewPassword] = useState('');
+  const [myConfirmPassword, setMyConfirmPassword] = useState('');
+  const [savingMyProfile, setSavingMyProfile] = useState(false);
+  const [myProfileError, setMyProfileError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setMyDisplayName(currentUser?.displayName ?? '');
+  }, [currentUser?.displayName]);
+
   const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
     authMode === 'cloud' ? 'cloud' : 'tailscale',
@@ -1253,7 +1264,180 @@ export function SettingsPage() {
           </div>
         </section>
 
-        {/* Local / Cloud Security Card */}
+        {currentUser ? (
+          <section className="card">
+            <div className="card-header">
+              <div>
+                <h2 className="card-title">My Profile &amp; Password</h2>
+                <p className="card-subtitle">
+                  Update your display name or change the password/PIN for @{currentUser.username}
+                </p>
+              </div>
+              <StatusBadge tone="positive" dot label={`@${currentUser.username}`} />
+            </div>
+
+            <div className="card-body stack-md">
+              <form
+                className="stack-sm"
+                onSubmit={async (e: FormEvent) => {
+                  e.preventDefault();
+                  const trimmedDisplay = myDisplayName.trim();
+                  const changingPassword =
+                    myNewPassword.trim().length > 0 || myConfirmPassword.trim().length > 0;
+                  const minLen = authMode === 'cloud' ? 6 : 4;
+
+                  if (!trimmedDisplay) {
+                    setMyProfileError('Display name cannot be empty.');
+                    return;
+                  }
+                  if (changingPassword) {
+                    if (!myCurrentPassword.trim()) {
+                      setMyProfileError('Enter your current password or PIN to set a new one.');
+                      return;
+                    }
+                    if (myNewPassword.trim().length < minLen) {
+                      setMyProfileError(`New password must be at least ${minLen} characters.`);
+                      return;
+                    }
+                    if (myNewPassword !== myConfirmPassword) {
+                      setMyProfileError('New passwords do not match.');
+                      return;
+                    }
+                  }
+
+                  setSavingMyProfile(true);
+                  setMyProfileError(null);
+                  try {
+                    await api.system.updateMyProfile({
+                      displayName:
+                        trimmedDisplay !== currentUser.displayName ? trimmedDisplay : undefined,
+                      currentPassword: changingPassword ? myCurrentPassword : undefined,
+                      newPassword: changingPassword ? myNewPassword.trim() : undefined,
+                    });
+                    setMyCurrentPassword('');
+                    setMyNewPassword('');
+                    setMyConfirmPassword('');
+                    await refreshAll();
+                    notify(
+                      changingPassword
+                        ? 'Profile and password updated'
+                        : 'Profile display name updated',
+                      'success',
+                    );
+                  } catch (err) {
+                    setMyProfileError(
+                      err instanceof Error ? err.message : 'Unable to update profile.',
+                    );
+                  } finally {
+                    setSavingMyProfile(false);
+                  }
+                }}
+              >
+                <div className="field">
+                  <label htmlFor="my-profile-displayname" className="field-label">
+                    Display Name
+                  </label>
+                  <input
+                    id="my-profile-displayname"
+                    type="text"
+                    maxLength={60}
+                    className="input"
+                    value={myDisplayName}
+                    onChange={(e) => {
+                      setMyDisplayName(e.target.value);
+                      if (myProfileError) setMyProfileError(null);
+                    }}
+                    disabled={savingMyProfile}
+                  />
+                </div>
+
+                <hr className="section-divider" />
+
+                <div className="row-sm">
+                  <Lock size={15} className="text-secondary" />
+                  <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                    Change Password / PIN
+                  </span>
+                </div>
+
+                <div className="field">
+                  <label htmlFor="my-profile-current-pw" className="field-label">
+                    Current Password / PIN
+                  </label>
+                  <input
+                    id="my-profile-current-pw"
+                    type="password"
+                    autoComplete="current-password"
+                    className="input"
+                    placeholder="Required only if changing password"
+                    value={myCurrentPassword}
+                    onChange={(e) => {
+                      setMyCurrentPassword(e.target.value);
+                      if (myProfileError) setMyProfileError(null);
+                    }}
+                    disabled={savingMyProfile}
+                  />
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="my-profile-new-pw" className="field-label">
+                      New Password / PIN (min {authMode === 'cloud' ? 6 : 4} chars)
+                    </label>
+                    <input
+                      id="my-profile-new-pw"
+                      type="password"
+                      autoComplete="new-password"
+                      className="input"
+                      placeholder="Leave blank to keep current"
+                      value={myNewPassword}
+                      onChange={(e) => {
+                        setMyNewPassword(e.target.value);
+                        if (myProfileError) setMyProfileError(null);
+                      }}
+                      disabled={savingMyProfile}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="my-profile-confirm-pw" className="field-label">
+                      Confirm New Password / PIN
+                    </label>
+                    <input
+                      id="my-profile-confirm-pw"
+                      type="password"
+                      autoComplete="new-password"
+                      className="input"
+                      placeholder="Re-enter new password"
+                      value={myConfirmPassword}
+                      onChange={(e) => {
+                        setMyConfirmPassword(e.target.value);
+                        if (myProfileError) setMyProfileError(null);
+                      }}
+                      disabled={savingMyProfile}
+                    />
+                  </div>
+                </div>
+
+                {myProfileError ? (
+                  <span className="field-error" role="alert">
+                    {myProfileError}
+                  </span>
+                ) : null}
+
+                <div>
+                  <button
+                    type="submit"
+                    className="btn btn-primary btn-sm"
+                    disabled={savingMyProfile}
+                  >
+                    <KeyRound size={14} />
+                    <span>{savingMyProfile ? 'Saving…' : 'Save Profile & Password'}</span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+        ) : (
         <section className="card">
           <div className="card-header">
             <div>
@@ -1465,6 +1649,7 @@ export function SettingsPage() {
             )}
           </div>
         </section>
+        )}
 
         {/* Backups & Portability Card */}
         <section className="card">

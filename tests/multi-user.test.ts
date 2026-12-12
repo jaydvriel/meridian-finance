@@ -155,6 +155,39 @@ describe('Multi-user profiles, username login, and data isolation', () => {
     ).body as SystemStatusResponse;
     expect(jayStatus.activeWorkspace).toBe('live');
 
+    // User can update their displayName and password via PATCH /api/system/users/me
+    await request(app)
+      .patch('/api/system/users/me')
+      .set('Cookie', sarahCookie)
+      .send({
+        displayName: 'Sarah Jenkins',
+        currentPassword: 'wrong-current-password',
+        newPassword: 'sarah-new-password',
+      })
+      .expect(401);
+
+    const updateRes = await request(app)
+      .patch('/api/system/users/me')
+      .set('Cookie', sarahCookie)
+      .send({
+        displayName: 'Sarah Jenkins',
+        currentPassword: 'sarah-pin-5678',
+        newPassword: 'sarah-new-password',
+      })
+      .expect(200);
+    expect((updateRes.body as AuthActionResponse).user.displayName).toBe('Sarah Jenkins');
+
+    // Old password no longer works, new password succeeds
+    await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'sarah', password: 'sarah-pin-5678' })
+      .expect(401);
+
+    await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'sarah', password: 'sarah-new-password' })
+      .expect(200);
+
     // Admin (Jay) can delete a profile, or non-admin cannot delete another user
     await request(app)
       .delete(`/api/system/users/${jayBody.user.id}`)
