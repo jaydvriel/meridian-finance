@@ -214,6 +214,18 @@
   gap: 8px;
 }
 
+@media (max-width: 900px) {
+  .perf-chart-wrap {
+    height: 240px;
+  }
+}
+
+@media (max-width: 640px) {
+  .perf-chart-wrap {
+    height: 200px;
+  }
+}
+
 /* Custom Editorial Chart Tooltip */
 .chart-tooltip {
   background-color: var(--bg-surface);

@@ -632,6 +632,60 @@ export function InvestmentsPage() {
     };
   }, [dragState, data]);
 
+  const computeNiceYAxis = (
+    values: number[],
+    clampZero: boolean,
+  ): { domain: [number, number]; ticks: number[] } => {
+    const finite = values.filter((v) => Number.isFinite(v));
+    if (finite.length === 0) {
+      return { domain: [0, 100], ticks: [0, 25, 50, 75, 100] };
+    }
+    const min = Math.min(...finite);
+    const max = Math.max(...finite);
+    const rawSpan = max - min;
+    const pad = rawSpan > 0 ? rawSpan * 0.15 : Math.max(Math.abs(max) * 0.1, 10);
+    const paddedMin = clampZero && min >= 0 ? Math.max(0, min - pad) : min - pad;
+    const paddedMax = max + pad;
+    const targetSpan = Math.max(paddedMax - paddedMin, 1e-4);
+    const rawStep = targetSpan / 4;
+    const mag = 10 ** Math.floor(Math.log10(rawStep));
+    const norm = rawStep / mag;
+    const niceNorm = norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 2.5 ? 2.5 : norm <= 5 ? 5 : 10;
+    const step = niceNorm * mag;
+    const niceMin = Math.floor(paddedMin / step) * step;
+    const niceMax = Math.ceil(paddedMax / step) * step;
+
+    const ticks: number[] = [];
+    for (let v = niceMin; v <= niceMax + step * 0.001; v += step) {
+      ticks.push(Math.round(v * 1_000_000) / 1_000_000);
+    }
+    return { domain: [niceMin, niceMax], ticks };
+  };
+
+  const valueYAxis = useMemo(() => {
+    if (!data || data.performanceSeries.length === 0) {
+      return computeNiceYAxis([], true);
+    }
+    const vals: number[] = [];
+    for (const pt of data.performanceSeries) {
+      vals.push(pt.portfolioValueCad, pt.contributionsCad);
+    }
+    return computeNiceYAxis(vals, true);
+  }, [data]);
+
+  const returnYAxis = useMemo(() => {
+    if (!data || data.performanceSeries.length === 0) {
+      return computeNiceYAxis([-5, 5], false);
+    }
+    const vals: number[] = [0];
+    for (const pt of data.performanceSeries) {
+      vals.push(pt.portfolioReturnPct);
+      if (showSp500 && pt.sp500ReturnPct !== null) vals.push(pt.sp500ReturnPct);
+      if (showTsx && pt.tsxReturnPct !== null) vals.push(pt.tsxReturnPct);
+    }
+    return computeNiceYAxis(vals, false);
+  }, [data, showSp500, showTsx]);
+
   const handleRefreshQuotes = async () => {
     setRefreshingQuotes(true);
     try {
@@ -1000,99 +1054,6 @@ export function InvestmentsPage() {
         </div>
       ) : data ? (
         <>
-          {/* Portfolio KPI Row */}
-          <section className="kpi-grid" aria-label="Portfolio summary">
-            <KpiCard
-              label="Total Portfolio Value"
-              amount={data.totalPortfolioCad}
-              currency="CAD"
-              subtitle={
-                <span>
-                  Incl. <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
-                </span>
-              }
-            />
-
-            <KpiCard
-              label="Day Change"
-              value={
-                <MoneyText
-                  amount={data.dayChangeCad}
-                  currency="CAD"
-                  signed
-                  colorize
-                />
-              }
-              deltaPct={data.dayChangePct}
-              deltaLabel="vs. prev close"
-              subtitle={
-                <span>
-                  1 USD = <span className="tabular-nums">{data.fxRate.toFixed(4)}</span> CAD
-                </span>
-              }
-            />
-
-            <KpiCard
-              label="Total Unrealized Gain / Loss"
-              value={
-                <MoneyText
-                  amount={data.unrealizedGainCad}
-                  currency="CAD"
-                  signed
-                  colorize
-                />
-              }
-              deltaPct={data.unrealizedGainPct}
-              subtitle={
-                <span>
-                  Cost basis <MoneyText amount={data.totalCostBasisCad} currency="CAD" />
-                </span>
-              }
-            />
-
-            <KpiCard
-              label="Forward Annual Dividends"
-              amount={data.estimatedAnnualDividendCad}
-              currency="CAD"
-              delta={`${formatPct(data.portfolioYieldPct, false, 2)} yield`}
-              deltaTone={data.estimatedAnnualDividendCad > 0 ? 'positive' : 'neutral'}
-              subtitle={
-                <span>
-                  <MoneyText amount={data.estimatedAnnualDividendCad / 12} currency="CAD" /> / mo est.
-                </span>
-              }
-            />
-          </section>
-
-          {/* Empty holdings banner when investment accounts/cash exist in live mode */}
-          {!hasHoldings ? (
-            <div className="card">
-              <EmptyState
-                compact
-                icon={<TrendingUp size={20} />}
-                title="No securities held yet"
-                description="Your investment accounts are set up. Import an NBDB CSV, sync via SnapTrade, or add a holding manually to unlock benchmark tracking and rebalancing."
-                action={
-                  <div className="investments-empty-actions">
-                    <Link to="/accounts?tab=import" className="btn btn-primary btn-sm">
-                      Import NBDB CSV
-                    </Link>
-                    <Link to="/accounts?tab=sync" className="btn btn-secondary btn-sm">
-                      Sync SnapTrade
-                    </Link>
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      onClick={openAddHoldingModal}
-                    >
-                      Add Manual Holding
-                    </button>
-                  </div>
-                }
-              />
-            </div>
-          ) : null}
-
           {/* Performance Chart & Multi-Angle Allocation */}
           <section className="investments-top-grid">
             <div className="card">
@@ -1368,7 +1329,7 @@ export function InvestmentsPage() {
                         {perfMode === 'value' ? (
                           <AreaChart
                             data={data.performanceSeries}
-                            margin={{ top: 8, right: 10, left: 4, bottom: 2 }}
+                            margin={{ top: 10, right: 8, left: 0, bottom: 2 }}
                             onMouseDown={(state) => {
                               if (!state?.activeLabel) return;
                               const label = String(state.activeLabel);
@@ -1415,8 +1376,9 @@ export function InvestmentsPage() {
                               }}
                               tickLine={false}
                               axisLine={false}
-                              width={70}
-                              domain={['auto', 'auto']}
+                              width={54}
+                              domain={valueYAxis.domain}
+                              ticks={valueYAxis.ticks}
                             />
                             {!dragState?.active ? (
                               <Tooltip content={<PerformanceTooltip mode="value" />} />
@@ -1458,7 +1420,7 @@ export function InvestmentsPage() {
                         ) : (
                           <LineChart
                             data={data.performanceSeries}
-                            margin={{ top: 8, right: 10, left: 4, bottom: 2 }}
+                            margin={{ top: 10, right: 8, left: 0, bottom: 2 }}
                             onMouseDown={(state) => {
                               if (!state?.activeLabel) return;
                               const label = String(state.activeLabel);
@@ -1500,8 +1462,9 @@ export function InvestmentsPage() {
                               tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                               tickLine={false}
                               axisLine={false}
-                              width={58}
-                              domain={['auto', 'auto']}
+                              width={50}
+                              domain={returnYAxis.domain}
+                              ticks={returnYAxis.ticks}
                             />
                             {!dragState?.active ? (
                               <Tooltip content={<PerformanceTooltip mode="benchmark" />} />
@@ -1655,6 +1618,99 @@ export function InvestmentsPage() {
               </div>
             </div>
           </section>
+
+          {/* Portfolio KPI Row */}
+          <section className="kpi-grid" aria-label="Portfolio summary">
+            <KpiCard
+              label="Total Portfolio Value"
+              amount={data.totalPortfolioCad}
+              currency="CAD"
+              subtitle={
+                <span>
+                  Incl. <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Day Change"
+              value={
+                <MoneyText
+                  amount={data.dayChangeCad}
+                  currency="CAD"
+                  signed
+                  colorize
+                />
+              }
+              deltaPct={data.dayChangePct}
+              deltaLabel="vs. prev close"
+              subtitle={
+                <span>
+                  1 USD = <span className="tabular-nums">{data.fxRate.toFixed(4)}</span> CAD
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Total Unrealized Gain / Loss"
+              value={
+                <MoneyText
+                  amount={data.unrealizedGainCad}
+                  currency="CAD"
+                  signed
+                  colorize
+                />
+              }
+              deltaPct={data.unrealizedGainPct}
+              subtitle={
+                <span>
+                  Cost basis <MoneyText amount={data.totalCostBasisCad} currency="CAD" />
+                </span>
+              }
+            />
+
+            <KpiCard
+              label="Forward Annual Dividends"
+              amount={data.estimatedAnnualDividendCad}
+              currency="CAD"
+              delta={`${formatPct(data.portfolioYieldPct, false, 2)} yield`}
+              deltaTone={data.estimatedAnnualDividendCad > 0 ? 'positive' : 'neutral'}
+              subtitle={
+                <span>
+                  <MoneyText amount={data.estimatedAnnualDividendCad / 12} currency="CAD" /> / mo est.
+                </span>
+              }
+            />
+          </section>
+
+          {/* Empty holdings banner when investment accounts/cash exist in live mode */}
+          {!hasHoldings ? (
+            <div className="card">
+              <EmptyState
+                compact
+                icon={<TrendingUp size={20} />}
+                title="No securities held yet"
+                description="Your investment accounts are set up. Import an NBDB CSV, sync via SnapTrade, or add a holding manually to unlock benchmark tracking and rebalancing."
+                action={
+                  <div className="investments-empty-actions">
+                    <Link to="/accounts?tab=import" className="btn btn-primary btn-sm">
+                      Import NBDB CSV
+                    </Link>
+                    <Link to="/accounts?tab=sync" className="btn btn-secondary btn-sm">
+                      Sync SnapTrade
+                    </Link>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={openAddHoldingModal}
+                    >
+                      Add Manual Holding
+                    </button>
+                  </div>
+                }
+              />
+            </div>
+          ) : null}
 
           {/* Holdings & Uninvested Cash Table */}
           <section className="card">
