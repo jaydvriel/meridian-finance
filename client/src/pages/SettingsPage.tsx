@@ -93,9 +93,19 @@ export function SettingsPage() {
   const [newProfileUsername, setNewProfileUsername] = useState('');
   const [newProfileDisplayName, setNewProfileDisplayName] = useState('');
   const [newProfilePassword, setNewProfilePassword] = useState('');
+  const [newProfilePhone, setNewProfilePhone] = useState('');
+  const [newProfileEmail, setNewProfileEmail] = useState('');
   const [creatingProfile, setCreatingProfile] = useState(false);
   const [profileError, setProfileError] = useState<string | null>(null);
   const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null);
+  const [myRecoveryPhone, setMyRecoveryPhone] = useState('');
+  const [myRecoveryEmail, setMyRecoveryEmail] = useState('');
+  const [savingRecovery, setSavingRecovery] = useState(false);
+
+  useEffect(() => {
+    setMyRecoveryPhone(currentUser?.recoveryPhone ?? '');
+    setMyRecoveryEmail(currentUser?.recoveryEmail ?? '');
+  }, [currentUser?.id, currentUser?.recoveryPhone, currentUser?.recoveryEmail]);
 
   const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
@@ -1028,10 +1038,14 @@ export function SettingsPage() {
                     username: uname,
                     displayName: newProfileDisplayName.trim() || undefined,
                     password: newProfilePassword.trim(),
+                    recoveryPhone: newProfilePhone.trim() || undefined,
+                    recoveryEmail: newProfileEmail.trim() || undefined,
                   });
                   setNewProfileUsername('');
                   setNewProfileDisplayName('');
                   setNewProfilePassword('');
+                  setNewProfilePhone('');
+                  setNewProfileEmail('');
                   await refreshAll();
                   notify(`Created profile "${res.user.displayName}" and signed in`, 'success');
                 } catch (err) {
@@ -1102,11 +1116,42 @@ export function SettingsPage() {
                   }}
                   disabled={creatingProfile}
                 />
-                {profileError ? (
-                  <span className="field-error" role="alert">
-                    {profileError}
-                  </span>
-                ) : null}
+              <div className="form-grid-2">
+                <div className="field">
+                  <label htmlFor="settings-new-phone" className="field-label">
+                    Recovery Phone (optional)
+                  </label>
+                  <input
+                    id="settings-new-phone"
+                    type="tel"
+                    className="input"
+                    placeholder="e.g. (514) 555-1234"
+                    value={newProfilePhone}
+                    onChange={(e) => setNewProfilePhone(e.target.value)}
+                    disabled={creatingProfile}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="settings-new-email" className="field-label">
+                    Recovery Email (optional)
+                  </label>
+                  <input
+                    id="settings-new-email"
+                    type="email"
+                    className="input"
+                    placeholder="e.g. jay@email.com"
+                    value={newProfileEmail}
+                    onChange={(e) => setNewProfileEmail(e.target.value)}
+                    disabled={creatingProfile}
+                  />
+                </div>
+              </div>
+
+              {profileError ? (
+                <span className="field-error" role="alert">
+                  {profileError}
+                </span>
+              ) : null}
               </div>
 
               <div className="row-between row-wrap">
@@ -1133,6 +1178,79 @@ export function SettingsPage() {
                 )}
               </div>
             </form>
+
+            {currentUser && (
+              <form
+                className="stack-sm"
+                style={{
+                  marginTop: '12px',
+                  paddingTop: '12px',
+                  borderTop: '1px solid var(--border-hairline)',
+                }}
+                onSubmit={async (e: FormEvent) => {
+                  e.preventDefault();
+                  setSavingRecovery(true);
+                  try {
+                    await api.system.updateMyProfile({
+                      recoveryPhone: myRecoveryPhone.trim() || null,
+                      recoveryEmail: myRecoveryEmail.trim() || null,
+                    });
+                    await refreshAll();
+                    notify('Username recovery info saved', 'success');
+                  } catch (err) {
+                    notify(
+                      err instanceof Error ? err.message : 'Unable to save recovery info',
+                      'error',
+                    );
+                  } finally {
+                    setSavingRecovery(false);
+                  }
+                }}
+              >
+                <div style={{ fontWeight: 600, fontSize: '0.875rem' }}>
+                  My Username Recovery Info (@{currentUser.username})
+                </div>
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="settings-my-recovery-phone" className="field-label">
+                      Phone Number
+                    </label>
+                    <input
+                      id="settings-my-recovery-phone"
+                      type="tel"
+                      className="input"
+                      placeholder="e.g. (514) 555-1234"
+                      value={myRecoveryPhone}
+                      onChange={(e) => setMyRecoveryPhone(e.target.value)}
+                      disabled={savingRecovery}
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="settings-my-recovery-email" className="field-label">
+                      Email Address
+                    </label>
+                    <input
+                      id="settings-my-recovery-email"
+                      type="email"
+                      className="input"
+                      placeholder="e.g. jay@email.com"
+                      value={myRecoveryEmail}
+                      onChange={(e) => setMyRecoveryEmail(e.target.value)}
+                      disabled={savingRecovery}
+                    />
+                  </div>
+                </div>
+                <div>
+                  <button
+                    type="submit"
+                    className="btn btn-secondary btn-sm"
+                    disabled={savingRecovery}
+                  >
+                    {savingRecovery ? 'Saving…' : 'Save Recovery Info'}
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
         </section>
 

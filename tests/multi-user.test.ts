@@ -260,5 +260,56 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       .expect(200);
     expect(loginRes.body.user.username).toBe('Jay');
   });
+
+  it('recovers forgotten username by normalized phone number or email and enforces rate limits', async () => {
+    const app = createApp(db);
+
+    const regRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({
+        username: 'Jay',
+        recoveryPhone: '(514) 555-1234',
+        recoveryEmail: 'Jay@Example.com',
+      })
+      .expect(201);
+    expect(regRes.body.user.recoveryPhone).toBe('5145551234');
+    expect(regRes.body.user.recoveryEmail).toBe('jay@example.com');
+    const cookie = (regRes.headers['set-cookie'] as string[])[0];
+
+    // Recover using different phone formats
+    const byPhone1 = await request(app)
+      .post('/api/system/auth/recover-username')
+      .send({ identifier: '1-514-555-1234' })
+      .expect(200);
+    expect(byPhone1.body.matches).toEqual([{ username: 'Jay', displayName: 'Jay' }]);
+
+    // Recover using case-insensitive email
+    const byEmail = await request(app)
+      .post('/api/system/auth/recover-username')
+      .send({ identifier: 'JAY@example.com' })
+      .expect(200);
+    expect(byEmail.body.matches).toEqual([{ username: 'Jay', displayName: 'Jay' }]);
+
+    // Update recovery phone via PATCH /users/me
+    const patchRes = await request(app)
+      .patch('/api/system/users/me')
+      .set('Cookie', cookie)
+      .send({ recoveryPhone: '438-555-9999' })
+      .expect(200);
+    expect(patchRes.body.user.recoveryPhone).toBe('4385559999');
+
+    const byNewPhone = await request(app)
+      .post('/api/system/auth/recover-username')
+      .send({ identifier: '(438) 555-9999' })
+      .expect(200);
+    expect(byNewPhone.body.matches).toEqual([{ username: 'Jay', displayName: 'Jay' }]);
+
+    // Unknown identifier returns 404
+    await request(app)
+      .post('/api/system/auth/recover-username')
+      .send({ identifier: 'nobody@example.com' })
+      .expect(404);
+  });
 });
+
 

@@ -43,6 +43,8 @@ import type {
   PlannerDefaultsResponse,
   PlanningScenarioResponse,
   RebalanceCalculateRequest,
+  RecoverUsernameRequest,
+  RecoverUsernameResponse,
   RebalanceCalculateResponse,
   RefreshQuotesResponse,
   RegisterUserRequest,
@@ -214,6 +216,11 @@ export const api = {
       }),
     loginUser: (req: LoginUserRequest) =>
       request<AuthActionResponse>('/api/system/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    recoverUsername: (req: RecoverUsernameRequest) =>
+      request<RecoverUsernameResponse>('/api/system/auth/recover-username', {
         method: 'POST',
         body: JSON.stringify(req),
       }),

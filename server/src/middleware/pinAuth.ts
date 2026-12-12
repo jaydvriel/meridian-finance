@@ -10,6 +10,8 @@ export interface AuthenticatedUser {
   id: string;
   username: string;
   displayName: string;
+  recoveryPhone?: string | null;
+  recoveryEmail?: string | null;
   isAdmin: boolean;
   activeWorkspace: 'demo' | 'live';
   theme: 'light' | 'dark';
@@ -26,6 +28,7 @@ const PIN_EXEMPT_PATHS = new Set<string>([
   '/api/system/auth/login',
   '/api/system/auth/register',
   '/api/system/auth/logout',
+  '/api/system/auth/recover-username',
   '/api/health',
 ]);
 
@@ -151,7 +154,8 @@ export function getAuthenticatedUser(req: Request, db: DatabaseSync): Authentica
   const row = normalizeRow<Record<string, unknown>>(
     db
       .prepare(
-        `SELECT id, username, display_name, is_admin, active_workspace, theme, privacy_blur, fx_override, created_at
+        `SELECT id, username, display_name, recovery_phone, recovery_email, is_admin,
+                active_workspace, theme, privacy_blur, fx_override, created_at
          FROM users WHERE id = ?`,
       )
       .get(verified.userId) as Record<string, unknown> | undefined,
@@ -166,6 +170,8 @@ export function getAuthenticatedUser(req: Request, db: DatabaseSync): Authentica
     id: String(row.id),
     username: String(row.username),
     displayName: String(row.display_name),
+    recoveryPhone: row.recovery_phone ? String(row.recovery_phone) : null,
+    recoveryEmail: row.recovery_email ? String(row.recovery_email) : null,
     isAdmin: Boolean(row.is_admin),
     activeWorkspace: row.active_workspace === 'demo' ? 'demo' : 'live',
     theme: row.theme === 'dark' ? 'dark' : 'light',

@@ -98,11 +98,27 @@ export function toPublicWorkspace(workspace: string): Workspace {
   return workspace === 'demo' || workspace.endsWith(':demo') ? 'demo' : 'live';
 }
 
+function normalizeRecoveryPhone(raw?: string | null): string | null {
+  if (!raw) return null;
+  const digits = raw.replace(/\D/g, '');
+  if (!digits) return null;
+  const normalized = digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : digits;
+  return normalized.length >= 7 ? normalized : null;
+}
+
+function normalizeRecoveryEmail(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  return trimmed.includes('@') && trimmed.length >= 3 ? trimmed : null;
+}
+
 function toUserProfile(user: AuthenticatedUser): UserProfile {
   return {
     id: user.id,
     username: user.username,
     displayName: user.displayName,
+    recoveryPhone: user.recoveryPhone ?? null,
+    recoveryEmail: user.recoveryEmail ?? null,
     isAdmin: user.isAdmin,
     createdAt: user.createdAt,
   };
@@ -112,7 +128,7 @@ function listUserProfiles(db: DatabaseSync): UserProfile[] {
   return normalizeRows<Record<string, unknown>>(
     db
       .prepare(
-        `SELECT id, username, display_name, is_admin, created_at
+        `SELECT id, username, display_name, recovery_phone, recovery_email, is_admin, created_at
          FROM users
          ORDER BY created_at ASC, LOWER(username) ASC`,
       )
@@ -121,6 +137,8 @@ function listUserProfiles(db: DatabaseSync): UserProfile[] {
     id: String(r.id),
     username: String(r.username),
     displayName: String(r.display_name),
+    recoveryPhone: r.recovery_phone ? String(r.recovery_phone) : null,
+    recoveryEmail: r.recovery_email ? String(r.recovery_email) : null,
     isAdmin: Boolean(r.is_admin),
     createdAt: String(r.created_at),
   }));
@@ -1061,6 +1079,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
         username: z.string().trim().min(1, 'Username is required').max(40, 'Username must be at most 40 characters'),
         displayName: z.string().trim().max(60).optional(),
         password: z.string().max(128).optional().default(''),
+        recoveryPhone: z.string().trim().max(40).optional(),
+        recoveryEmail: z.string().trim().max(120).optional(),
       })
       .parse(req.body);
 
@@ -1101,6 +1121,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const isAdmin = !existingCountRow || Number(existingCountRow.cnt) === 0;
     const displayName =
       body.displayName && body.displayName.trim().length > 0 ? body.displayName.trim() : username;
+    const recoveryPhone = normalizeRecoveryPhone(body.recoveryPhone);
+    const recoveryEmail = normalizeRecoveryEmail(body.recoveryEmail);
     const nowIso = new Date().toISOString();
     const id = crypto.randomUUID();
     const passwordHash = trimmedPassword.length > 0 ? hashPin(body.password) : '';
@@ -1109,10 +1131,20 @@ export function createSystemRouter(db: DatabaseSync): Router {
     runInTransaction(db, () => {
       db.prepare(
         `INSERT INTO users (
-          id, username, display_name, password_hash, is_admin,
+          id, username, display_name, password_hash, recovery_phone, recovery_email, is_admin,
           active_workspace, theme, privacy_blur, fx_override, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'live', 'light', 0, NULL, ?, ?)`,
-      ).run(id, username, displayName, passwordHash, isAdmin ? 1 : 0, nowIso, nowIso);
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'live', 'light', 0, NULL, ?, ?)`,
+      ).run(
+        id,
+        username,
+        displayName,
+        passwordHash,
+        recoveryPhone,
+        recoveryEmail,
+        isAdmin ? 1 : 0,
+        nowIso,
+        nowIso,
+      );
 
       // Migrate any existing single-user 'live' data to the first user's workspace
       if (isAdmin) {
@@ -1149,6 +1181,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
       id,
       username,
       displayName,
+      recoveryPhone,
+      recoveryEmail,
       isAdmin,
       activeWorkspace: 'live',
       theme: 'light',
@@ -1169,6 +1203,61 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.status(201).json(payload);
   });
 
+  router.post('/auth/recover-username', (req, res) => {
+    if (!authRateLimiter.check(req, res)) {
+      return;
+    }
+
+    const body = z
+      .object({
+        identifier: z.string().trim().min(1, 'Enter your phone number or email address').max(120),
+      })
+      .parse(req.body);
+
+    const normalizedEmail = normalizeRecoveryEmail(body.identifier);
+    const normalizedPhone = normalizeRecoveryPhone(body.identifier);
+
+    if (!normalizedEmail && !normalizedPhone) {
+      throw new HttpError(
+        400,
+        'VALIDATION_ERROR',
+        'Enter a valid phone number or email address.',
+      );
+    }
+
+    const rows = normalizeRows<{ username: string; display_name: string }>(
+      (normalizedEmail
+        ? db
+            .prepare(
+              `SELECT username, display_name FROM users WHERE LOWER(recovery_email) = ? ORDER BY created_at ASC`,
+            )
+            .all(normalizedEmail)
+        : db
+            .prepare(
+              `SELECT username, display_name FROM users WHERE recovery_phone = ? ORDER BY created_at ASC`,
+            )
+            .all(normalizedPhone)) as Record<string, unknown>[],
+    );
+
+    if (rows.length === 0) {
+      authRateLimiter.recordFailure(req);
+      throw new HttpError(
+        404,
+        'NOT_FOUND',
+        'No profile matched that phone number or email address.',
+      );
+    }
+
+    authRateLimiter.reset(req);
+    res.json({
+      ok: true,
+      matches: rows.map((r) => ({
+        username: String(r.username),
+        displayName: String(r.display_name),
+      })),
+    });
+  });
+
   router.post('/auth/login', (req, res) => {
     if (!authRateLimiter.check(req, res)) {
       return;
@@ -1184,7 +1273,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const row = normalizeRow<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT id, username, display_name, password_hash, is_admin,
+          `SELECT id, username, display_name, recovery_phone, recovery_email, password_hash, is_admin,
                   active_workspace, theme, privacy_blur, fx_override, created_at
            FROM users WHERE LOWER(username) = LOWER(?)`,
         )
@@ -1205,6 +1294,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
       id: String(row.id),
       username: String(row.username),
       displayName: String(row.display_name),
+      recoveryPhone: row.recovery_phone ? String(row.recovery_phone) : null,
+      recoveryEmail: row.recovery_email ? String(row.recovery_email) : null,
       isAdmin: Boolean(row.is_admin),
       activeWorkspace: row.active_workspace === 'demo' ? 'demo' : 'live',
       theme: row.theme === 'dark' ? 'dark' : 'light',
@@ -1242,16 +1333,24 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const body = z
       .object({
         displayName: z.string().trim().min(1).max(60).optional(),
+        recoveryPhone: z.string().trim().max(40).nullable().optional(),
+        recoveryEmail: z.string().trim().max(120).nullable().optional(),
         currentPassword: z.string().optional(),
         newPassword: z.string().max(128).optional(),
       })
       .parse(req.body);
 
     const nowIso = new Date().toISOString();
-    let nextDisplayName = user.displayName;
-    if (body.displayName !== undefined) {
-      nextDisplayName = body.displayName.trim();
-    }
+    const nextDisplayName =
+      body.displayName !== undefined ? body.displayName.trim() : user.displayName;
+    const nextRecoveryPhone =
+      body.recoveryPhone !== undefined
+        ? normalizeRecoveryPhone(body.recoveryPhone)
+        : (user.recoveryPhone ?? null);
+    const nextRecoveryEmail =
+      body.recoveryEmail !== undefined
+        ? normalizeRecoveryEmail(body.recoveryEmail)
+        : (user.recoveryEmail ?? null);
 
     if (body.newPassword !== undefined) {
       const authMode = getAuthMode();
@@ -1269,28 +1368,32 @@ export function createSystemRouter(db: DatabaseSync): Router {
           | Record<string, unknown>
           | undefined,
       );
-      if (!row || !body.currentPassword || !verifyPin(body.currentPassword, row.password_hash)) {
+      if (
+        !row ||
+        (row.password_hash !== '' && (!body.currentPassword || !verifyPin(body.currentPassword, row.password_hash)))
+      ) {
         throw new HttpError(401, 'INVALID_CREDENTIALS', 'Current password is required and must match');
       }
 
       const newHash = hashPin(body.newPassword);
-      db.prepare(`UPDATE users SET display_name = ?, password_hash = ?, updated_at = ? WHERE id = ?`).run(
-        nextDisplayName,
-        newHash,
-        nowIso,
-        user.id,
-      );
-    } else if (body.displayName !== undefined) {
-      db.prepare(`UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?`).run(
-        nextDisplayName,
-        nowIso,
-        user.id,
-      );
+      db.prepare(
+        `UPDATE users SET display_name = ?, recovery_phone = ?, recovery_email = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, newHash, nowIso, user.id);
+    } else if (
+      body.displayName !== undefined ||
+      body.recoveryPhone !== undefined ||
+      body.recoveryEmail !== undefined
+    ) {
+      db.prepare(
+        `UPDATE users SET display_name = ?, recovery_phone = ?, recovery_email = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, nowIso, user.id);
     }
 
     const updatedUser: AuthenticatedUser = {
       ...user,
       displayName: nextDisplayName,
+      recoveryPhone: nextRecoveryPhone,
+      recoveryEmail: nextRecoveryEmail,
     };
     const payload: AuthActionResponse = {
       ok: true,

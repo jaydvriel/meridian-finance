@@ -26,7 +26,7 @@ function formatRateLimitError(err: ApiError): string {
   return err.message || 'Too many failed attempts. Please wait a few minutes before trying again.';
 }
 
-type GateMode = 'login' | 'register' | 'legacy';
+type GateMode = 'login' | 'register' | 'recover' | 'legacy';
 
 export function PinLockGate() {
   const {
@@ -58,6 +58,12 @@ export function PinLockGate() {
     }
   });
   const [displayName, setDisplayName] = useState('');
+  const [recoveryPhone, setRecoveryPhone] = useState('');
+  const [recoveryEmail, setRecoveryEmail] = useState('');
+  const [recoverIdentifier, setRecoverIdentifier] = useState('');
+  const [recoveredMatches, setRecoveredMatches] = useState<
+    Array<{ username: string; displayName: string }>
+  >([]);
   const [pin, setPin] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -198,7 +204,13 @@ export function PinLockGate() {
     setError(null);
 
     try {
-      await registerUser(trimmedUsername, trimmedPassword, displayName.trim() || undefined);
+      await registerUser(
+        trimmedUsername,
+        trimmedPassword,
+        displayName.trim() || undefined,
+        recoveryPhone.trim() || undefined,
+        recoveryEmail.trim() || undefined,
+      );
       try {
         localStorage.setItem('meridian_last_username', trimmedUsername);
       } catch {
@@ -206,6 +218,8 @@ export function PinLockGate() {
       }
       setPin('');
       setConfirmPassword('');
+      setRecoveryPhone('');
+      setRecoveryEmail('');
       notify(`Profile "${displayName.trim() || trimmedUsername}" created`, 'success');
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
@@ -218,11 +232,42 @@ export function PinLockGate() {
     }
   };
 
+  const handleRecoverUsernameSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = recoverIdentifier.trim();
+    if (!trimmed) {
+      setError('Enter your phone number or email address.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+    setRecoveredMatches([]);
+
+    try {
+      const res = await api.system.recoverUsername({ identifier: trimmed });
+      setRecoveredMatches(res.matches);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setError(formatRateLimitError(err));
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'No profile matched that phone number or email address.',
+        );
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const switchMode = (next: GateMode) => {
     setGateMode(next);
     setError(null);
     setPin('');
     setConfirmPassword('');
+    setRecoveredMatches([]);
   };
 
   return (
@@ -400,6 +445,16 @@ export function PinLockGate() {
             >
               {submitting ? 'Signing in…' : 'Sign In'}
             </button>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ width: '100%' }}
+              onClick={() => switchMode('recover')}
+              disabled={submitting}
+            >
+              Forgot username? Look up by phone or email
+            </button>
           </form>
         ) : effectiveMode === 'register' ? (
           <form onSubmit={handleRegisterSubmit} className="stack-md">
@@ -490,11 +545,49 @@ export function PinLockGate() {
                 />
               </div>
             )}
-              {error ? (
-                <span className="field-error" role="alert">
-                  {error}
-                </span>
-              ) : null}
+            <div className="field">
+              <label htmlFor="meridian-register-phone" className="field-label">
+                Recovery Phone (optional, for username lookup)
+              </label>
+              <input
+                id="meridian-register-phone"
+                type="tel"
+                autoComplete="tel"
+                className="input"
+                placeholder="e.g. (514) 555-1234"
+                value={recoveryPhone}
+                onChange={(e) => {
+                  setRecoveryPhone(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meridian-register-email" className="field-label">
+                Recovery Email (optional, for username lookup)
+              </label>
+              <input
+                id="meridian-register-email"
+                type="email"
+                autoComplete="email"
+                className="input"
+                placeholder="e.g. jay@email.com"
+                value={recoveryEmail}
+                onChange={(e) => {
+                  setRecoveryEmail(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+            </div>
+
+            {error ? (
+              <span className="field-error" role="alert">
+                {error}
+              </span>
+            ) : null}
 
             <button
               type="submit"
@@ -516,6 +609,92 @@ export function PinLockGate() {
                 Back to single-user unlock
               </button>
             )}
+          </form>
+        ) : effectiveMode === 'recover' ? (
+          <form onSubmit={handleRecoverUsernameSubmit} className="stack-md">
+            <div className="field">
+              <label htmlFor="meridian-recover-identifier" className="field-label">
+                Phone Number or Email Address
+              </label>
+              <input
+                id="meridian-recover-identifier"
+                type="text"
+                autoFocus
+                className="input"
+                placeholder="e.g. (514) 555-1234 or jay@email.com"
+                value={recoverIdentifier}
+                onChange={(e) => {
+                  setRecoverIdentifier(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+              {error ? (
+                <span className="field-error" role="alert">
+                  {error}
+                </span>
+              ) : null}
+            </div>
+
+            {recoveredMatches.length > 0 && (
+              <div
+                className="stack-sm"
+                style={{
+                  padding: '12px',
+                  borderRadius: 'var(--radius-md)',
+                  background: 'var(--bg-subtle)',
+                  border: '1px solid var(--border-hairline)',
+                }}
+              >
+                <span className="field-label">Matching Profile{recoveredMatches.length > 1 ? 's' : ''}</span>
+                {recoveredMatches.map((m) => (
+                  <div key={m.username} className="row-between">
+                    <div>
+                      <div style={{ fontWeight: 600 }}>{m.username}</div>
+                      {m.displayName !== m.username && (
+                        <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                          {m.displayName}
+                        </div>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => {
+                        setUsername(m.username);
+                        try {
+                          localStorage.setItem('meridian_last_username', m.username);
+                        } catch {
+                          // ignore
+                        }
+                        switchMode('login');
+                      }}
+                    >
+                      Use This Username
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-lg"
+              style={{ width: '100%' }}
+              disabled={submitting}
+            >
+              {submitting ? 'Looking up…' : 'Find My Username'}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ width: '100%' }}
+              onClick={() => switchMode('login')}
+              disabled={submitting}
+            >
+              Back to Sign In
+            </button>
           </form>
         ) : authBootstrapRequired ? (
           <form onSubmit={handleBootstrapSubmit} className="stack-md">

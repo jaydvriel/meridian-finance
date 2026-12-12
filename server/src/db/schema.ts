@@ -13,6 +13,8 @@ export function initSchema(db: DatabaseSync): void {
       username TEXT NOT NULL UNIQUE,
       display_name TEXT NOT NULL,
       password_hash TEXT NOT NULL,
+      recovery_phone TEXT,
+      recovery_email TEXT,
       is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
       active_workspace TEXT NOT NULL DEFAULT 'live' CHECK (active_workspace IN ('demo', 'live')),
       theme TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
@@ -291,8 +293,22 @@ export function initSchema(db: DatabaseSync): void {
   `);
 
   migrateWorkspaceCheckConstraints(db);
+  migrateUsersRecoveryColumns(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
+}
+
+function migrateUsersRecoveryColumns(db: DatabaseSync): void {
+  const cols = db.prepare(`PRAGMA table_info(users)`).all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('recovery_phone')) {
+    db.exec(`ALTER TABLE users ADD COLUMN recovery_phone TEXT;`);
+  }
+  if (!names.has('recovery_email')) {
+    db.exec(`ALTER TABLE users ADD COLUMN recovery_email TEXT;`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_users_recovery_phone ON users(recovery_phone);`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_users_recovery_email_lower ON users(LOWER(recovery_email));`);
 }
 
 const USER_HISTORICAL_PORTFOLIO_SNAPSHOTS: ReadonlyArray<readonly [string, number]> = [

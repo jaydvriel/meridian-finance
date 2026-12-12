@@ -54,7 +54,13 @@ export interface AppContextValue {
   refreshAll: () => Promise<void>;
   unlockPin: (pin: string) => Promise<boolean>;
   loginUser: (username: string, password: string) => Promise<boolean>;
-  registerUser: (username: string, password: string, displayName?: string) => Promise<void>;
+  registerUser: (
+    username: string,
+    password: string,
+    displayName?: string,
+    recoveryPhone?: string,
+    recoveryEmail?: string,
+  ) => Promise<void>;
   logout: () => Promise<void>;
   notify: (input: NotifyInput, tone?: ToastTone) => string;
   dismissToast: (id: string) => void;
@@ -336,8 +342,20 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const registerUser = useCallback(
-    async (username: string, password: string, displayName?: string): Promise<void> => {
-      const res = await api.system.registerUser({ username, password, displayName });
+    async (
+      username: string,
+      password: string,
+      displayName?: string,
+      recoveryPhone?: string,
+      recoveryEmail?: string,
+    ): Promise<void> => {
+      const res = await api.system.registerUser({
+        username,
+        password,
+        displayName,
+        recoveryPhone,
+        recoveryEmail,
+      });
       applyStatus(res.status);
       setPinLocked(false);
       setRefreshKey((k) => k + 1);

@@ -41,6 +41,8 @@ export interface UserProfile {
   id: string;
   username: string;
   displayName: string;
+  recoveryPhone?: string | null;
+  recoveryEmail?: string | null;
   isAdmin: boolean;
   createdAt?: string;
 }
@@ -95,6 +97,8 @@ export interface RegisterUserRequest {
   username: string;
   displayName?: string;
   password: string;
+  recoveryPhone?: string;
+  recoveryEmail?: string;
 }
 
 export interface LoginUserRequest {
@@ -102,8 +106,22 @@ export interface LoginUserRequest {
   password: string;
 }
 
+export interface RecoverUsernameRequest {
+  identifier: string;
+}
+
+export interface RecoverUsernameResponse {
+  ok: boolean;
+  matches: Array<{
+    username: string;
+    displayName: string;
+  }>;
+}
+
 export interface UpdateUserProfileRequest {
   displayName?: string;
+  recoveryPhone?: string | null;
+  recoveryEmail?: string | null;
   currentPassword?: string;
   newPassword?: string;
 }
