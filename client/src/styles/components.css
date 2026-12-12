@@ -309,12 +309,15 @@
 .input-group-addon {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 0 10px;
   background-color: var(--bg-subtle);
   border: 1px solid var(--border-strong);
   color: var(--text-secondary);
   font-size: 0.8125rem;
-  font-family: var(--font-mono);
+  font-family: var(--font-numeric);
 }
 
 .input-group-addon:first-child {
@@ -328,7 +331,14 @@
 }
 
 .input-group .input {
+  flex: 1 1 0;
+  min-width: 0;
   border-radius: 0;
+}
+
+.input-group .select:last-child {
+  flex-shrink: 0;
+  border-left: 0;
 }
 
 .input-group .input:first-child {

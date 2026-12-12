@@ -19,3 +19,4 @@ export {
   type InfoTooltipItem,
 } from './InfoTooltip';
 export { DateRangePopover, type DateRangePopoverProps } from './DateRangePopover';
+export { SearchableSelect, type SearchableSelectProps } from './SearchableSelect';

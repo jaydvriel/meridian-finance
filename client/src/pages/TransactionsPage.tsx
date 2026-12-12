@@ -33,6 +33,7 @@ import {
   KpiCard,
   Modal,
   MoneyText,
+  SearchableSelect,
   SegmentedControl,
   StatusBadge,
   TRANSFER_TOOLTIP_ITEMS,
@@ -1749,14 +1750,14 @@ export function TransactionsPage() {
                       <label htmlFor="rule-category" className="field-label">
                         Category
                       </label>
-                      <input
+                      <SearchableSelect
                         id="rule-category"
-                        type="text"
-                        list="tx-rule-categories"
-                        className="input input-sm"
                         value={ruleForm.category}
-                        onChange={(e) => {
-                          const val = e.target.value;
+                        options={knownCategories}
+                        placeholder="Select category…"
+                        searchPlaceholder="Search categories…"
+                        ariaLabel="Rule category"
+                        onChange={(val) => {
                           const mapped = categoryBucketMap.get(val.toLowerCase());
                           setRuleForm({
                             ...ruleForm,
@@ -1765,13 +1766,7 @@ export function TransactionsPage() {
                             isTransfer: mapped ? mapped === 'transfer' : ruleForm.isTransfer,
                           });
                         }}
-                        required
                       />
-                      <datalist id="tx-rule-categories">
-                        {knownCategories.map((cat) => (
-                          <option key={cat} value={cat} />
-                        ))}
-                      </datalist>
                     </div>
                   </div>
 
