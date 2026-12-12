@@ -32,11 +32,11 @@ interface NavEntry {
 
 const NAV_ITEMS: NavEntry[] = [
   { to: '/', label: 'Overview', shortLabel: 'Overview', end: true, icon: LayoutDashboard },
-  { to: '/accounts', label: 'Accounts & Sync', shortLabel: 'Accounts', icon: Building2 },
   { to: '/budget', label: 'Budget & Salary', shortLabel: 'Budget', icon: PieChart },
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
   { to: '/investments', label: 'Investments', shortLabel: 'Invest', icon: TrendingUp },
   { to: '/planner', label: 'Planning Lab', shortLabel: 'Planner', icon: Compass },
+  { to: '/accounts', label: 'Accounts & Sync', shortLabel: 'Accounts', icon: Building2 },
   { to: '/settings', label: 'Settings & Backup', icon: Settings },
 ];
 
