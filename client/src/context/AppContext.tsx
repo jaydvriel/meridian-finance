@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { startAuthentication } from '@simplewebauthn/browser';
 import type { SystemStatusResponse, UserProfile } from '@shared/types/api';
 import type { ThemeMode, Workspace } from '@shared/types/finance';
 import { ApiError, api, onPinLocked } from '../api/client';
@@ -57,6 +58,7 @@ export interface AppContextValue {
   refreshAll: () => Promise<void>;
   unlockPin: (pin: string) => Promise<boolean>;
   loginUser: (username: string, password: string) => Promise<boolean>;
+  loginWithPasskey: (username?: string) => Promise<void>;
   registerUser: (
     username: string,
     password: string,
@@ -379,6 +381,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [applyStatus],
   );
 
+  const loginWithPasskey = useCallback(
+    async (username?: string): Promise<void> => {
+      const { options, challengeToken } = await api.system.passkeyLoginOptions(
+        username?.trim() || undefined,
+      );
+      const assertion = await startAuthentication({
+        optionsJSON: options as unknown as Parameters<typeof startAuthentication>[0]['optionsJSON'],
+      });
+      const res = await api.system.passkeyLoginVerify({
+        challengeToken,
+        response: assertion,
+      });
+      applyStatus(res.status);
+      setPinLocked(false);
+      setRefreshKey((k) => k + 1);
+    },
+    [applyStatus],
+  );
+
   const registerUser = useCallback(
     async (
       username: string,
@@ -448,6 +469,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshAll,
       unlockPin,
       loginUser,
+      loginWithPasskey,
       registerUser,
       logout,
       notify,
@@ -480,6 +502,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshAll,
       unlockPin,
       loginUser,
+      loginWithPasskey,
       registerUser,
       logout,
       notify,

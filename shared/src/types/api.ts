@@ -139,6 +139,29 @@ export interface UsersListResponse {
   users: UserProfile[];
 }
 
+export interface PasskeySummary {
+  id: string;
+  label: string;
+  deviceType: string | null;
+  backedUp: boolean;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export interface PasskeyListResponse {
+  passkeys: PasskeySummary[];
+}
+
+export interface PasskeyOptionsResponse {
+  options: Record<string, unknown>;
+  challengeToken: string;
+}
+
+export interface PasskeyRegisterVerifyResponse {
+  ok: boolean;
+  passkey: PasskeySummary;
+}
+
 export interface LogoutResponse {
   ok: boolean;
   status: SystemStatusResponse;

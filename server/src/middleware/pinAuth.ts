@@ -29,6 +29,8 @@ const PIN_EXEMPT_PATHS = new Set<string>([
   '/api/system/auth/register',
   '/api/system/auth/logout',
   '/api/system/auth/recover-username',
+  '/api/system/auth/passkey/login/options',
+  '/api/system/auth/passkey/login/verify',
   '/api/health',
 ]);
 

@@ -35,6 +35,9 @@ import type {
   InvestmentsOverviewResponse,
   LoginUserRequest,
   LogoutResponse,
+  PasskeyListResponse,
+  PasskeyOptionsResponse,
+  PasskeyRegisterVerifyResponse,
   PatchPreferencesRequest,
   PinActionResponse,
   PlaidExchangeRequest,
@@ -221,6 +224,34 @@ export const api = {
       }),
     recoverUsername: (req: RecoverUsernameRequest) =>
       request<RecoverUsernameResponse>('/api/system/auth/recover-username', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    listPasskeys: () => request<PasskeyListResponse>('/api/system/auth/passkeys'),
+    passkeyRegisterOptions: () =>
+      request<PasskeyOptionsResponse>('/api/system/auth/passkey/register/options', {
+        method: 'POST',
+      }),
+    passkeyRegisterVerify: (req: {
+      challengeToken: string;
+      response: unknown;
+      label?: string;
+    }) =>
+      request<PasskeyRegisterVerifyResponse>('/api/system/auth/passkey/register/verify', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    deletePasskey: (id: string) =>
+      request<{ ok: boolean }>(`/api/system/auth/passkeys/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    passkeyLoginOptions: (username?: string) =>
+      request<PasskeyOptionsResponse>('/api/system/auth/passkey/login/options', {
+        method: 'POST',
+        body: JSON.stringify({ username }),
+      }),
+    passkeyLoginVerify: (req: { challengeToken: string; response: unknown }) =>
+      request<AuthActionResponse>('/api/system/auth/passkey/login/verify', {
         method: 'POST',
         body: JSON.stringify(req),
       }),

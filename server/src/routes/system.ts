@@ -4,6 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
+import {
+  generateAuthenticationOptions,
+  generateRegistrationOptions,
+  verifyAuthenticationResponse,
+  verifyRegistrationResponse,
+  type AuthenticatorTransport,
+  type RegistrationResponseJSON,
+  type AuthenticationResponseJSON,
+} from '@simplewebauthn/server';
 import { z } from 'zod';
 import {
   getDatabasePath,
@@ -55,6 +64,10 @@ import type {
   DriveBackupRunResponse,
   DriveBackupStatusResponse,
   LogoutResponse,
+  PasskeyListResponse,
+  PasskeyOptionsResponse,
+  PasskeyRegisterVerifyResponse,
+  PasskeySummary,
   PinActionResponse,
   SystemStatusResponse,
   UserProfile,
@@ -1328,6 +1341,396 @@ export function createSystemRouter(db: DatabaseSync): Router {
       fxOverride:
         row.fx_override === null || row.fx_override === undefined ? null : Number(row.fx_override),
       createdAt: String(row.created_at),
+    };
+
+    authRateLimiter.reset(req);
+    const token = createSessionToken({ scope: 'user-session', userId: user.id });
+    setSessionCookie(req, res, token);
+
+    const payload: AuthActionResponse = {
+      ok: true,
+      user: toUserProfile(user),
+      status: buildSystemStatus(db, req, true, user),
+    };
+    res.json(payload);
+  });
+
+  // ── WebAuthn / Biometric Passkey Authentication ─────────────────────────────
+
+  interface PasskeyChallengeEntry {
+    challenge: string;
+    userId?: string;
+    rpID: string;
+    origin: string;
+    expiresAt: number;
+  }
+
+  const passkeyChallenges = new Map<string, PasskeyChallengeEntry>();
+
+  function pruneExpiredChallenges(): void {
+    const now = Date.now();
+    for (const [token, entry] of passkeyChallenges.entries()) {
+      if (entry.expiresAt <= now) {
+        passkeyChallenges.delete(token);
+      }
+    }
+  }
+
+  function resolveWebAuthnContext(req: Request): { rpID: string; origin: string } {
+    const originHeader = req.get('origin')?.trim();
+    if (originHeader) {
+      try {
+        const parsed = new URL(originHeader);
+        return { rpID: parsed.hostname, origin: parsed.origin };
+      } catch {
+        // Fallback below
+      }
+    }
+    const proto = isHttpsRequest(req) ? 'https' : req.protocol || 'http';
+    const host = req.get('x-forwarded-host')?.split(',')[0]?.trim() || req.get('host') || 'localhost';
+    const fallbackOrigin = `${proto}://${host}`;
+    try {
+      const parsed = new URL(fallbackOrigin);
+      return { rpID: parsed.hostname, origin: parsed.origin };
+    } catch {
+      return { rpID: 'localhost', origin: 'http://localhost' };
+    }
+  }
+
+  function derivePasskeyLabel(req: Request, requestedLabel?: string): string {
+    const trimmed = requestedLabel?.trim();
+    if (trimmed) return trimmed.slice(0, 60);
+    const ua = req.get('user-agent') || '';
+    if (/iPhone/i.test(ua)) return 'iPhone (Face ID / Touch ID)';
+    if (/iPad/i.test(ua)) return 'iPad (Face ID / Touch ID)';
+    if (/Android/i.test(ua)) {
+      return /SamsungBrowser/i.test(ua) ? 'Android Samsung Internet' : 'Android Chrome';
+    }
+    if (/Macintosh|Mac OS X/i.test(ua)) return 'Mac (Touch ID)';
+    if (/Windows/i.test(ua)) return 'Windows Hello';
+    return 'Biometric Device';
+  }
+
+  function mapPasskeyRow(row: Record<string, unknown>): PasskeySummary {
+    return {
+      id: String(row.id),
+      label: String(row.label || 'Biometric Device'),
+      deviceType: row.device_type ? String(row.device_type) : null,
+      backedUp: Boolean(row.backed_up),
+      createdAt: String(row.created_at),
+      lastUsedAt: row.last_used_at ? String(row.last_used_at) : null,
+    };
+  }
+
+  router.get('/auth/passkeys', (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to view biometric passkeys');
+    }
+
+    const rows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT id, label, device_type, backed_up, created_at, last_used_at
+           FROM passkeys
+           WHERE user_id = ?
+           ORDER BY datetime(created_at) DESC`,
+        )
+        .all(user.id) as Record<string, unknown>[],
+    );
+
+    const payload: PasskeyListResponse = {
+      passkeys: rows.map(mapPasskeyRow),
+    };
+    res.json(payload);
+  });
+
+  router.post('/auth/passkey/register/options', async (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to register a biometric passkey');
+    }
+
+    pruneExpiredChallenges();
+    const { rpID, origin } = resolveWebAuthnContext(req);
+    const existingRows = normalizeRows<{ credential_id: string; transports: string | null }>(
+      db
+        .prepare(`SELECT credential_id, transports FROM passkeys WHERE user_id = ?`)
+        .all(user.id) as Record<string, unknown>[],
+    );
+
+    const options = await generateRegistrationOptions({
+      rpName: 'Meridian Finance',
+      rpID,
+      userID: new TextEncoder().encode(user.id),
+      userName: user.username,
+      userDisplayName: user.displayName || user.username,
+      attestationType: 'none',
+      excludeCredentials: existingRows.map((row) => ({
+        id: row.credential_id,
+        transports: row.transports
+          ? (JSON.parse(row.transports) as AuthenticatorTransport[])
+          : undefined,
+      })),
+      authenticatorSelection: {
+        authenticatorAttachment: 'platform',
+        residentKey: 'preferred',
+        userVerification: 'preferred',
+      },
+    });
+
+    const challengeToken = crypto.randomBytes(24).toString('base64url');
+    passkeyChallenges.set(challengeToken, {
+      challenge: options.challenge,
+      userId: user.id,
+      rpID,
+      origin,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    const payload: PasskeyOptionsResponse = {
+      options: options as unknown as Record<string, unknown>,
+      challengeToken,
+    };
+    res.json(payload);
+  });
+
+  router.post('/auth/passkey/register/verify', async (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to verify a biometric passkey');
+    }
+
+    const body = z
+      .object({
+        challengeToken: z.string().min(1),
+        response: z.record(z.string(), z.unknown()),
+        label: z.string().max(60).optional(),
+      })
+      .parse(req.body);
+
+    const pending = passkeyChallenges.get(body.challengeToken);
+    passkeyChallenges.delete(body.challengeToken);
+    if (!pending || pending.expiresAt <= Date.now() || pending.userId !== user.id) {
+      throw new HttpError(400, 'CHALLENGE_EXPIRED', 'Biometric registration session expired. Please try again.');
+    }
+
+    const verification = await verifyRegistrationResponse({
+      response: body.response as unknown as RegistrationResponseJSON,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: pending.origin,
+      expectedRPID: pending.rpID,
+      requireUserVerification: false,
+    });
+
+    if (!verification.verified || !verification.registrationInfo) {
+      throw new HttpError(400, 'VERIFICATION_FAILED', 'Biometric registration could not be verified');
+    }
+
+    const { credential, credentialDeviceType, credentialBackedUp } = verification.registrationInfo;
+    const passkeyId = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const label = derivePasskeyLabel(req, body.label);
+    const publicKeyBase64Url = Buffer.from(credential.publicKey).toString('base64url');
+    const transportsJson = credential.transports ? JSON.stringify(credential.transports) : null;
+
+    db.prepare(
+      `INSERT INTO passkeys (
+         id, user_id, credential_id, public_key, counter, transports,
+         device_type, backed_up, label, created_at, last_used_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      passkeyId,
+      user.id,
+      credential.id,
+      publicKeyBase64Url,
+      credential.counter,
+      transportsJson,
+      credentialDeviceType ?? null,
+      credentialBackedUp ? 1 : 0,
+      label,
+      nowIso,
+      nowIso,
+    );
+
+    const payload: PasskeyRegisterVerifyResponse = {
+      ok: true,
+      passkey: {
+        id: passkeyId,
+        label,
+        deviceType: credentialDeviceType ?? null,
+        backedUp: Boolean(credentialBackedUp),
+        createdAt: nowIso,
+        lastUsedAt: nowIso,
+      },
+    };
+    res.json(payload);
+  });
+
+  router.delete('/auth/passkeys/:id', (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to remove a biometric passkey');
+    }
+
+    const info = db
+      .prepare(`DELETE FROM passkeys WHERE id = ? AND user_id = ?`)
+      .run(req.params.id, user.id);
+
+    if (info.changes === 0) {
+      throw new HttpError(404, 'NOT_FOUND', 'Biometric passkey not found');
+    }
+
+    res.json({ ok: true });
+  });
+
+  router.post('/auth/passkey/login/options', async (req, res) => {
+    pruneExpiredChallenges();
+    const body = z
+      .object({
+        username: z.string().trim().max(60).optional(),
+      })
+      .parse(req.body ?? {});
+
+    const { rpID, origin } = resolveWebAuthnContext(req);
+    let allowCredentials:
+      | Array<{ id: string; transports?: AuthenticatorTransport[] }>
+      | undefined;
+
+    if (body.username) {
+      const targetUser = normalizeRow<{ id: string }>(
+        db
+          .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`)
+          .get(body.username) as Record<string, unknown> | undefined,
+      );
+      if (targetUser) {
+        const userKeys = normalizeRows<{ credential_id: string; transports: string | null }>(
+          db
+            .prepare(`SELECT credential_id, transports FROM passkeys WHERE user_id = ?`)
+            .all(targetUser.id) as Record<string, unknown>[],
+        );
+        if (userKeys.length === 0) {
+          throw new HttpError(
+            404,
+            'NO_PASSKEY',
+            'No Face ID or fingerprint passkey is registered for this profile yet. Sign in and enable it in Settings.',
+          );
+        }
+        allowCredentials = userKeys.map((row) => ({
+          id: row.credential_id,
+          transports: row.transports
+            ? (JSON.parse(row.transports) as AuthenticatorTransport[])
+            : undefined,
+        }));
+      }
+    }
+
+    const options = await generateAuthenticationOptions({
+      rpID,
+      userVerification: 'preferred',
+      allowCredentials,
+    });
+
+    const challengeToken = crypto.randomBytes(24).toString('base64url');
+    passkeyChallenges.set(challengeToken, {
+      challenge: options.challenge,
+      rpID,
+      origin,
+      expiresAt: Date.now() + 5 * 60 * 1000,
+    });
+
+    const payload: PasskeyOptionsResponse = {
+      options: options as unknown as Record<string, unknown>,
+      challengeToken,
+    };
+    res.json(payload);
+  });
+
+  router.post('/auth/passkey/login/verify', async (req, res) => {
+    if (!authRateLimiter.check(req, res)) {
+      return;
+    }
+
+    const body = z
+      .object({
+        challengeToken: z.string().min(1),
+        response: z.record(z.string(), z.unknown()),
+      })
+      .parse(req.body);
+
+    const pending = passkeyChallenges.get(body.challengeToken);
+    passkeyChallenges.delete(body.challengeToken);
+    if (!pending || pending.expiresAt <= Date.now()) {
+      throw new HttpError(400, 'CHALLENGE_EXPIRED', 'Biometric sign-in session expired. Please try again.');
+    }
+
+    const authResp = body.response as unknown as AuthenticationResponseJSON;
+    const passkeyRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM passkeys WHERE credential_id = ?`)
+        .get(authResp.id) as Record<string, unknown> | undefined,
+    );
+
+    if (!passkeyRow) {
+      authRateLimiter.recordFailure(req);
+      throw new HttpError(401, 'PASSKEY_NOT_FOUND', 'Recognized passkey is not linked to any Meridian profile');
+    }
+
+    const userRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM users WHERE id = ?`)
+        .get(String(passkeyRow.user_id)) as Record<string, unknown> | undefined,
+    );
+
+    if (!userRow) {
+      authRateLimiter.recordFailure(req);
+      throw new HttpError(401, 'USER_NOT_FOUND', 'Profile no longer exists');
+    }
+
+    const verification = await verifyAuthenticationResponse({
+      response: authResp,
+      expectedChallenge: pending.challenge,
+      expectedOrigin: pending.origin,
+      expectedRPID: pending.rpID,
+      credential: {
+        id: String(passkeyRow.credential_id),
+        publicKey: new Uint8Array(Buffer.from(String(passkeyRow.public_key), 'base64url')),
+        counter: Number(passkeyRow.counter ?? 0),
+        transports: passkeyRow.transports
+          ? (JSON.parse(String(passkeyRow.transports)) as AuthenticatorTransport[])
+          : undefined,
+      },
+      requireUserVerification: false,
+    });
+
+    if (!verification.verified) {
+      authRateLimiter.recordFailure(req);
+      throw new HttpError(401, 'VERIFICATION_FAILED', 'Biometric verification failed');
+    }
+
+    db.prepare(
+      `UPDATE passkeys SET counter = ?, last_used_at = ? WHERE id = ?`,
+    ).run(
+      verification.authenticationInfo.newCounter,
+      new Date().toISOString(),
+      String(passkeyRow.id),
+    );
+
+    const user: AuthenticatedUser = {
+      id: String(userRow.id),
+      username: String(userRow.username),
+      displayName: String(userRow.display_name),
+      recoveryPhone: userRow.recovery_phone ? String(userRow.recovery_phone) : null,
+      recoveryEmail: userRow.recovery_email ? String(userRow.recovery_email) : null,
+      isAdmin: Boolean(userRow.is_admin),
+      activeWorkspace: userRow.active_workspace === 'demo' ? 'demo' : 'live',
+      theme: userRow.theme === 'dark' ? 'dark' : 'light',
+      privacyBlur: Boolean(userRow.privacy_blur),
+      fxOverride:
+        userRow.fx_override === null || userRow.fx_override === undefined
+          ? null
+          : Number(userRow.fx_override),
+      createdAt: String(userRow.created_at),
     };
 
     authRateLimiter.reset(req);

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Monitor, Moon, Sun } from 'lucide-react';
+import { Fingerprint, Monitor, Moon, Sun } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { SegmentedControl } from './ui';
@@ -37,6 +37,7 @@ export function PinLockGate() {
     profiles,
     unlockPin,
     loginUser,
+    loginWithPasskey,
     registerUser,
     refreshAll,
     theme,
@@ -68,7 +69,42 @@ export function PinLockGate() {
   const [pin, setPin] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [biometricSubmitting, setBiometricSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const supportsBiometrics =
+    typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
+
+  const handleBiometricSignIn = async () => {
+    setBiometricSubmitting(true);
+    setError(null);
+    try {
+      const targetUser = username.trim() || undefined;
+      await loginWithPasskey(targetUser);
+      if (targetUser) {
+        try {
+          localStorage.setItem('meridian_last_username', targetUser);
+        } catch {
+          // ignore
+        }
+      }
+      notify('Signed in with biometrics', 'success');
+    } catch (err) {
+      if (err instanceof Error && err.name === 'NotAllowedError') {
+        setError('Biometric verification was cancelled.');
+      } else if (err instanceof ApiError && err.status === 429) {
+        setError(formatRateLimitError(err));
+      } else {
+        setError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to sign in with Face ID or fingerprint.',
+        );
+      }
+    } finally {
+      setBiometricSubmitting(false);
+    }
+  };
 
   const minUserPasswordLen = isCloud ? 6 : 4;
 
@@ -429,10 +465,27 @@ export function PinLockGate() {
               type="submit"
               className="btn btn-primary btn-lg"
               style={{ width: '100%' }}
-              disabled={submitting}
+              disabled={submitting || biometricSubmitting}
             >
               {submitting ? 'Signing in…' : 'Sign In'}
             </button>
+
+            {supportsBiometrics && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-lg"
+                style={{ width: '100%', gap: 8 }}
+                onClick={() => void handleBiometricSignIn()}
+                disabled={submitting || biometricSubmitting}
+              >
+                <Fingerprint size={18} />
+                <span>
+                  {biometricSubmitting
+                    ? 'Waiting for Face ID / Fingerprint…'
+                    : 'Sign in with Face ID / Fingerprint'}
+                </span>
+              </button>
+            )}
 
             <button
               type="button"

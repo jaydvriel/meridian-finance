@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   EyeOff,
+  Fingerprint,
   HardDrive,
   KeyRound,
   Lock,
@@ -23,10 +24,12 @@ import {
   UserPlus,
   Users,
 } from 'lucide-react';
+import { startRegistration } from '@simplewebauthn/browser';
 import type {
   BackupImportResponse,
   DemoResetResponse,
   DriveBackupStatusResponse,
+  PasskeySummary,
 } from '@shared/types/api';
 import type { BackupPayload, ThemeMode, Workspace } from '@shared/types/finance';
 import { api } from '../api/client';
@@ -122,6 +125,76 @@ export function SettingsPage() {
     setMyUsername(currentUser?.username ?? '');
     setMyDisplayName(currentUser?.displayName ?? '');
   }, [currentUser?.username, currentUser?.displayName]);
+
+  // Biometric Passkeys State
+  const [passkeys, setPasskeys] = useState<PasskeySummary[]>([]);
+  const [loadingPasskeys, setLoadingPasskeys] = useState(false);
+  const [registeringPasskey, setRegisteringPasskey] = useState(false);
+  const [passkeyError, setPasskeyError] = useState<string | null>(null);
+  const supportsBiometrics =
+    typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
+
+  useEffect(() => {
+    if (!currentUser) {
+      setPasskeys([]);
+      return;
+    }
+    let cancelled = false;
+    setLoadingPasskeys(true);
+    api.system
+      .listPasskeys()
+      .then((res) => {
+        if (!cancelled) setPasskeys(res.passkeys);
+      })
+      .catch(() => {
+        // ignore
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingPasskeys(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser]);
+
+  const handleRegisterPasskey = async () => {
+    setRegisteringPasskey(true);
+    setPasskeyError(null);
+    try {
+      const { options, challengeToken } = await api.system.passkeyRegisterOptions();
+      const attestation = await startRegistration({
+        optionsJSON: options as unknown as Parameters<typeof startRegistration>[0]['optionsJSON'],
+      });
+      const res = await api.system.passkeyRegisterVerify({
+        challengeToken,
+        response: attestation,
+      });
+      setPasskeys((prev) => [res.passkey, ...prev]);
+      notify('Face ID / Fingerprint enabled for this device', 'success');
+    } catch (err) {
+      if (err instanceof Error && err.name === 'NotAllowedError') {
+        setPasskeyError('Biometric enrollment was cancelled.');
+      } else {
+        setPasskeyError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to enable biometrics. Ensure you are using HTTPS or localhost.',
+        );
+      }
+    } finally {
+      setRegisteringPasskey(false);
+    }
+  };
+
+  const handleDeletePasskey = async (id: string) => {
+    try {
+      await api.system.deletePasskey(id);
+      setPasskeys((prev) => prev.filter((p) => p.id !== id));
+      notify('Biometric device removed', 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to remove device', 'error');
+    }
+  };
 
   const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
@@ -1530,6 +1603,75 @@ export function SettingsPage() {
                   </button>
                 </div>
               </form>
+
+              <hr className="section-divider" />
+
+              <div className="stack-sm">
+                <div className="row-between row-wrap">
+                  <div>
+                    <span className="micro-label">Face ID / Fingerprint Unlock</span>
+                    <p className="field-hint" style={{ marginTop: 2 }}>
+                      Sign in with your phone or computer&rsquo;s built-in biometrics (requires HTTPS or localhost).
+                    </p>
+                  </div>
+                  {supportsBiometrics ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void handleRegisterPasskey()}
+                      disabled={registeringPasskey}
+                    >
+                      <Fingerprint size={14} />
+                      <span>
+                        {registeringPasskey ? 'Waiting for Biometrics…' : 'Add This Device'}
+                      </span>
+                    </button>
+                  ) : (
+                    <StatusBadge tone="neutral" label="Not Supported Here" />
+                  )}
+                </div>
+
+                {passkeyError ? (
+                  <span className="field-error" role="alert">
+                    {passkeyError}
+                  </span>
+                ) : null}
+
+                {loadingPasskeys ? (
+                  <span className="field-hint">Loading registered devices…</span>
+                ) : passkeys.length > 0 ? (
+                  <div className="stack-xs">
+                    {passkeys.map((pk) => (
+                      <div key={pk.id} className="settings-profile-row">
+                        <div className="row-sm">
+                          <Fingerprint size={15} className="text-positive" />
+                          <div>
+                            <div style={{ fontWeight: 500, fontSize: '0.875rem' }}>
+                              {pk.label}
+                            </div>
+                            <div className="field-hint">
+                              Added {pk.createdAt.slice(0, 10)}
+                              {pk.lastUsedAt ? ` · Last used ${pk.lastUsedAt.slice(0, 10)}` : ''}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => void handleDeletePasskey(pk.id)}
+                          aria-label={`Remove ${pk.label}`}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <span className="field-hint">
+                    No biometric devices registered yet. Tap &ldquo;Add This Device&rdquo; to enable Face ID or fingerprint sign-in.
+                  </span>
+                )}
+              </div>
             </div>
           </section>
         ) : (
