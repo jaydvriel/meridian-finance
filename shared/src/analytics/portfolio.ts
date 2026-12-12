@@ -219,6 +219,48 @@ function addToBucket(
   }
 }
 
+function getDetailedAssetSlice(h: EnrichedHolding): { key: string; label: string } {
+  if (h.assetClass === 'cash_equiv') {
+    return { key: 'cash_etf', label: 'Money Market / Cash ETFs' };
+  }
+  if (h.assetClass === 'fixed_income') {
+    return { key: 'fixed_income', label: 'Fixed Income / Bonds' };
+  }
+  if (h.assetClass === 'reit') {
+    return { key: 'reit', label: 'REITs & Real Estate' };
+  }
+  if (h.assetClass === 'crypto') {
+    return { key: 'crypto', label: 'Cryptocurrency' };
+  }
+  if (h.assetClass === 'other') {
+    return { key: 'other', label: 'Other' };
+  }
+
+  const hay = `${h.sector} ${h.name}`.toUpperCase();
+  const isEtf =
+    /\b(ETF|INDEX|ISHARES|VANGUARD|BMO|HORIZONS|GLOBAL X|PURPOSE|BALANCED|ALL-EQUITY|DIVIDEND)\b/.test(
+      hay,
+    );
+
+  if (isEtf) {
+    if (h.geography === 'US') {
+      return { key: 'equity_us_etf', label: 'US Equity ETFs' };
+    }
+    if (h.geography === 'Global' || h.geography === 'International') {
+      return { key: 'equity_global_etf', label: 'Global / Intl ETFs' };
+    }
+    return { key: 'equity_ca_etf', label: 'Canadian Equity ETFs' };
+  }
+
+  if (h.geography === 'US') {
+    return { key: 'equity_us_stock', label: 'US Stocks' };
+  }
+  if (h.geography === 'Global' || h.geography === 'International') {
+    return { key: 'equity_intl_stock', label: 'Global / Intl Stocks' };
+  }
+  return { key: 'equity_ca_stock', label: 'Canadian Stocks' };
+}
+
 export function computeAllocations(
   holdings: EnrichedHolding[],
   accounts: Account[],
@@ -240,8 +282,8 @@ export function computeAllocations(
     const acctLabel = ACCOUNT_SUBTYPE_LABELS[h.accountSubtype] ?? h.accountSubtype;
     addToBucket(byAccountTypeMap, h.accountSubtype, acctLabel, valCad);
 
-    const assetLabel = ASSET_CLASS_LABELS[h.assetClass] ?? h.assetClass;
-    addToBucket(byAssetClassMap, h.assetClass, assetLabel, valCad);
+    const detailedAsset = getDetailedAssetSlice(h);
+    addToBucket(byAssetClassMap, detailedAsset.key, detailedAsset.label, valCad);
 
     addToBucket(byCurrencyMap, h.currency, h.currency, valCad);
 
@@ -261,9 +303,9 @@ export function computeAllocations(
 
     const acctLabel = ACCOUNT_SUBTYPE_LABELS[acct.subtype] ?? acct.subtype;
     addToBucket(byAccountTypeMap, acct.subtype, acctLabel, cashCad);
-    addToBucket(byAssetClassMap, 'cash_equiv', ASSET_CLASS_LABELS.cash_equiv, cashCad);
+    addToBucket(byAssetClassMap, 'cash_equiv', 'Uninvested Cash', cashCad);
     addToBucket(byCurrencyMap, acct.currency, acct.currency, cashCad);
-    addToBucket(bySectorMap, 'Cash', 'Cash', cashCad);
+    addToBucket(bySectorMap, 'Cash', 'Uninvested Cash', cashCad);
   }
 
   return {

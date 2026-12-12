@@ -7,6 +7,7 @@ import {
   getEffectiveFxRate,
   refreshMarketQuotesAndBenchmarks,
 } from '../services/marketDataService.js';
+import { classifySecurity } from '../services/securityClassifier.js';
 import {
   loadWorkspaceAccountsAndSummary,
   mapHoldingRow,
@@ -121,6 +122,26 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
       (a) => a.accountClass === 'investment' && !a.isHidden,
     );
     const visibleHoldings = enrichedHoldings.filter((h) => !accountsById[h.accountId]?.isHidden);
+
+    // Backfill detailed Asset Class, Sector, and Geography for any Unclassified/Other holdings
+    const updateClassifiedStmt = db.prepare(
+      `UPDATE holdings SET asset_class = ?, sector = ?, geography = ? WHERE id = ? AND workspace = ?`,
+    );
+    for (const h of visibleHoldings) {
+      if (!h.sector || h.sector === 'Unclassified' || h.sector === 'Other') {
+        const classified = classifySecurity(h.symbol, h.name, h.currency);
+        h.assetClass = classified.assetClass;
+        h.sector = classified.sector;
+        h.geography = classified.geography;
+        updateClassifiedStmt.run(
+          classified.assetClass,
+          classified.sector,
+          classified.geography,
+          h.id,
+          workspace,
+        );
+      }
+    }
 
     const totalMarketValueCad = round2(
       visibleHoldings.reduce((sum, h) => sum + h.marketValueCad, 0),

@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
 import { decryptSecret, encryptSecret } from '../security/vault.js';
 import { ConnectorError, getStoredApiCredentials } from './plaidService.js';
+import { classifySecurity } from './securityClassifier.js';
 import type {
   ConnectionSyncResponse,
   SnapTradePortalUrlRequest,
@@ -1241,24 +1242,51 @@ export async function syncSnapTradeAccount(
         );
         syncedSymbols.add(norm.symbol);
 
+        const classified = classifySecurity(norm.symbol, norm.name, posCurrency, norm.typeCode);
+
         // Preserve existing user `target_weight`, `asset_class`, `sector`, `geography`, `annual_dividend_per_share`
-        const existingHolding = normalizeRow<{ id: string }>(
+        // unless `sector` is still 'Unclassified' / 'Other' / empty.
+        const existingHolding = normalizeRow<{ id: string; sector: string }>(
           db
-            .prepare(`SELECT id FROM holdings WHERE workspace = ? AND account_id = ? AND symbol = ?`)
+            .prepare(
+              `SELECT id, sector FROM holdings WHERE workspace = ? AND account_id = ? AND symbol = ?`,
+            )
             .get(workspace, internalAccId, norm.symbol) as Record<string, unknown> | undefined,
         );
 
         if (existingHolding) {
-          db.prepare(`
-            UPDATE holdings
-            SET name = ?, quantity = ?, avg_cost = ?, currency = ?, source = 'snaptrade', updated_at = ?
-            WHERE id = ?
-          `).run(norm.name, units, avgCost, posCurrency, now, existingHolding.id);
+          const needsClassification =
+            !existingHolding.sector ||
+            existingHolding.sector === 'Unclassified' ||
+            existingHolding.sector === 'Other';
+          if (needsClassification) {
+            db.prepare(`
+              UPDATE holdings
+              SET name = ?, quantity = ?, avg_cost = ?, currency = ?, asset_class = ?, sector = ?, geography = ?, source = 'snaptrade', updated_at = ?
+              WHERE id = ?
+            `).run(
+              norm.name,
+              units,
+              avgCost,
+              posCurrency,
+              classified.assetClass,
+              classified.sector,
+              classified.geography,
+              now,
+              existingHolding.id,
+            );
+          } else {
+            db.prepare(`
+              UPDATE holdings
+              SET name = ?, quantity = ?, avg_cost = ?, currency = ?, source = 'snaptrade', updated_at = ?
+              WHERE id = ?
+            `).run(norm.name, units, avgCost, posCurrency, now, existingHolding.id);
+          }
         } else {
           db.prepare(`
             INSERT INTO holdings
               (id, workspace, account_id, symbol, name, quantity, avg_cost, currency, asset_class, sector, geography, target_weight, annual_dividend_per_share, source, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'Unclassified', ?, 0, 0, 'snaptrade', ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 'snaptrade', ?, ?)
           `).run(
             `hold-snap-${crypto.randomUUID()}`,
             workspace,
@@ -1268,8 +1296,9 @@ export async function syncSnapTradeAccount(
             units,
             avgCost,
             posCurrency,
-            inferAssetClass(norm.symbol, norm.typeCode),
-            inferGeography(norm.symbol, posCurrency),
+            classified.assetClass,
+            classified.sector,
+            classified.geography,
             now,
             now,
           );
