@@ -40,7 +40,6 @@ const NAV_ITEMS: NavEntry[] = [
 
 const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
-  { to: '/accounts', label: 'Accounts', icon: Building2 },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Invest', icon: TrendingUp },
   { to: '/planner', label: 'Planner', icon: Compass },
