@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Calculator,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -14,6 +15,7 @@ import {
   type BudgetPacingStatus,
   type PacingBudgetCategoryStatus,
 } from '@shared/analytics/budget';
+import { calculatePayrollDeductions } from '@shared/analytics/payrollTax';
 import type {
   BudgetOverviewResponse,
   CreateBudgetCategoryRequest,
@@ -662,6 +664,42 @@ export function BudgetPage() {
         { id: 'ded-health', label: 'Group Health & Dental', kind: 'benefit', amount: '42.50' },
       ],
     });
+  };
+
+  const handleAutoCalculateDeductions = () => {
+    if (!salaryDraft) return;
+    const gross = Math.max(0, Number(salaryDraft.grossPerPay) || 0);
+    if (gross <= 0) {
+      notify('Enter your Gross Per Paycheque first to auto-calculate taxes.', 'error');
+      return;
+    }
+
+    const result = calculatePayrollDeductions({
+      province: salaryDraft.province,
+      payFrequency: salaryDraft.payFrequency,
+      grossPerPay: gross,
+    });
+
+    const preservedRows = salaryDraft.deductions.filter(
+      (d) => d.kind === 'benefit' || d.kind === 'other',
+    );
+
+    const calculatedRows = result.deductions.map((d) => ({
+      id: d.id,
+      label: d.label,
+      kind: d.kind,
+      amount: d.amount.toFixed(2),
+    }));
+
+    setSalaryDraft({
+      ...salaryDraft,
+      autoCalcNet: true,
+      deductions: [...calculatedRows, ...preservedRows],
+    });
+    notify(
+      `Calculated 2026 ${result.province} taxes & statutory deductions (est. net $${result.netPerPay.toFixed(2)} before benefits).`,
+      'success',
+    );
   };
 
   const handleSaveSalary = async (e: React.FormEvent) => {
@@ -2205,8 +2243,21 @@ export function BudgetPage() {
             {/* Deductions Editor */}
             <div className="stack-sm">
               <div className="row-between row-wrap">
-                <span className="field-label">Paycheque Deductions (Tax, QPP/CPP, EI, QPIP, Benefits)</span>
+                <div>
+                  <span className="field-label">Paycheque Deductions (Tax, QPP/CPP, EI, QPIP, Benefits)</span>
+                  <div className="text-muted text-xs">
+                    Click Auto-Calculate Taxes to estimate 2026 CRA &amp; Revenu Québec deductions while keeping Benefits rows.
+                  </div>
+                </div>
                 <div className="row-sm">
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleAutoCalculateDeductions}
+                  >
+                    <Calculator size={14} />
+                    <span>Auto-Calculate Taxes</span>
+                  </button>
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"

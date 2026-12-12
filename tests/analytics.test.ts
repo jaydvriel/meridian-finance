@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  calculatePayrollDeductions,
   computeAllocations,
   computeDividendSummary,
   computeMonthlyBudgetSummary,
@@ -792,3 +793,59 @@ describe('Budget & Salary Analytics', () => {
     expect(byNorm['nbdb tfsa transfer']).toBeUndefined();
   });
 });
+
+describe('calculatePayrollDeductions', () => {
+  it('computes 2026 Quebec biweekly taxes, QPP, reduced QC EI, and QPIP for $2,240 gross', () => {
+    const res = calculatePayrollDeductions({
+      province: 'QC',
+      payFrequency: 'biweekly',
+      grossPerPay: 2240,
+    });
+
+    expect(res.annualGross).toBe(58240);
+    expect(res.pensionLabel).toBe('QPP (RRQ)');
+    // QPP: (58240 - 3500) * 6.30% / 26 = 132.64
+    expect(res.pensionPlan).toBeCloseTo(132.64, 2);
+    // QC EI: 58240 * 1.30% / 26 = 29.12
+    expect(res.ei).toBeCloseTo(29.12, 2);
+    // QPIP: 58240 * 0.43% / 26 = 9.63
+    expect(res.qpip).toBeCloseTo(9.63, 2);
+    expect(res.federalTax).toBeGreaterThan(150);
+    expect(res.provincialTax).toBeGreaterThan(150);
+    expect(res.netPerPay).toBeCloseTo(2240 - res.totalStatutoryAndTax, 2);
+    expect(res.deductions).toHaveLength(5);
+  });
+
+  it('computes Ontario biweekly CPP and ROC EI with zero QPIP', () => {
+    const res = calculatePayrollDeductions({
+      province: 'ON',
+      payFrequency: 'biweekly',
+      grossPerPay: 3000,
+    });
+
+    expect(res.annualGross).toBe(78000);
+    expect(res.pensionLabel).toBe('CPP');
+    expect(res.qpip).toBe(0);
+    // ROC EI capped at $68,900 * 1.63% / 26 = 43.20
+    expect(res.ei).toBeCloseTo(43.2, 2);
+    expect(res.deductions).toHaveLength(4);
+    expect(res.netPerPay).toBeLessThan(3000);
+    expect(res.netPerPay).toBeGreaterThan(1800);
+  });
+
+  it('respects 2026 annual QPP/EI/QPIP maximums for high-income earners', () => {
+    const res = calculatePayrollDeductions({
+      province: 'QC',
+      payFrequency: 'biweekly',
+      grossPerPay: 10000,
+    });
+
+    // Annual max QPP = $4,895.30 -> / 26 = $188.28
+    expect(res.pensionPlan).toBeCloseTo(188.28, 2);
+    // Annual max QC EI = $895.70 -> / 26 = $34.45
+    expect(res.ei).toBeCloseTo(34.45, 2);
+    // Annual max QPIP = $442.90 -> / 26 = $17.03
+    expect(res.qpip).toBeCloseTo(17.03, 2);
+  });
+});
+
