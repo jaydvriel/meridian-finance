@@ -27,6 +27,7 @@ import type {
 import { ApiError, api } from '../api/client';
 import {
   BUCKET_TOOLTIP_ITEMS,
+  DateRangePopover,
   EmptyState,
   InfoTooltip,
   KpiCard,
@@ -846,28 +847,15 @@ export function TransactionsPage() {
           </div>
 
           <div className="field">
-            <label htmlFor="tx-from-date" className="field-label">
-              From Date
-            </label>
-            <input
-              id="tx-from-date"
-              type="date"
-              className="input input-sm tabular-nums"
-              value={fromDate}
-              onChange={(e) => setFromDate(e.target.value)}
-            />
-          </div>
-
-          <div className="field">
-            <label htmlFor="tx-to-date" className="field-label">
-              To Date
-            </label>
-            <input
-              id="tx-to-date"
-              type="date"
-              className="input input-sm tabular-nums"
-              value={toDate}
-              onChange={(e) => setToDate(e.target.value)}
+            <span className="field-label">Date Range</span>
+            <DateRangePopover
+              fromDate={fromDate}
+              toDate={toDate}
+              onChangeRange={(nextFrom, nextTo) => {
+                setFromDate(nextFrom);
+                setToDate(nextTo);
+              }}
+              ariaLabel="Filter by month or custom date range"
             />
           </div>
         </div>

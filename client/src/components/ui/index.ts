@@ -18,3 +18,4 @@ export {
   type InfoTooltipProps,
   type InfoTooltipItem,
 } from './InfoTooltip';
+export { DateRangePopover, type DateRangePopoverProps } from './DateRangePopover';
