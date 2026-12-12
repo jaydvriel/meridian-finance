@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   Area,
   AreaChart,
   CartesianGrid,
+  ReferenceArea,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -306,6 +307,91 @@ export function OverviewPage() {
       .filter((r) => fhsaEligible || r.accountType !== 'fhsa')
       .sort((a, b) => (order[a.accountType] ?? 9) - (order[b.accountType] ?? 9));
   }, [data, fhsaEligible]);
+
+  const nwChartWrapRef = useRef<HTMLDivElement | null>(null);
+  const nwLastMouseRef = useRef<{ x: number; y: number }>({ x: 40, y: 40 });
+  const [nwDragState, setNwDragState] = useState<{
+    active: boolean;
+    startDate: string;
+    endDate: string;
+    mouseX: number;
+    mouseY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!nwDragState?.active) return;
+    const handleWindowMouseUp = () => {
+      setNwDragState(null);
+    };
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, [nwDragState?.active]);
+
+  const nwDragSummary = useMemo(() => {
+    if (!nwDragState?.active || !data || data.netWorthHistory.length === 0) {
+      return null;
+    }
+    const [fromIso, toIso] =
+      nwDragState.startDate <= nwDragState.endDate
+        ? [nwDragState.startDate, nwDragState.endDate]
+        : [nwDragState.endDate, nwDragState.startDate];
+
+    const fromPt = data.netWorthHistory.find((p) => p.date === fromIso);
+    const toPt = data.netWorthHistory.find((p) => p.date === toIso);
+    if (!fromPt || !toPt) return null;
+
+    const [fy, fm, fd] = fromIso.split('-').map(Number);
+    const [ty, tm, td] = toIso.split('-').map(Number);
+    const fromUtc = Date.UTC(fy, fm - 1, fd || 1);
+    const toUtc = Date.UTC(ty, tm - 1, td || 1);
+    const totalDays = Math.max(0, Math.round((toUtc - fromUtc) / 86400000));
+
+    let timeGapLabel = 'Same day';
+    if (totalDays === 1) {
+      timeGapLabel = '1 day';
+    } else if (totalDays < 14) {
+      timeGapLabel = `${totalDays} days`;
+    } else if (totalDays < 60) {
+      const weeks = Math.floor(totalDays / 7);
+      const remDays = totalDays % 7;
+      timeGapLabel =
+        remDays > 0
+          ? `${weeks} week${weeks === 1 ? '' : 's'}, ${remDays} day${remDays === 1 ? '' : 's'}`
+          : `${weeks} week${weeks === 1 ? '' : 's'}`;
+    } else if (totalDays < 365) {
+      const months = Math.floor(totalDays / 30.4375);
+      const remDays = Math.round(totalDays - months * 30.4375);
+      timeGapLabel =
+        remDays > 0
+          ? `${months} month${months === 1 ? '' : 's'}, ${remDays} day${remDays === 1 ? '' : 's'}`
+          : `${months} month${months === 1 ? '' : 's'}`;
+    } else {
+      const years = Math.floor(totalDays / 365.25);
+      const remMonths = Math.round((totalDays - years * 365.25) / 30.4375);
+      timeGapLabel =
+        remMonths > 0
+          ? `${years} year${years === 1 ? '' : 's'}, ${remMonths} month${remMonths === 1 ? '' : 's'}`
+          : `${years} year${years === 1 ? '' : 's'}`;
+    }
+
+    const startVal = fromPt.netWorthCad;
+    const endVal = toPt.netWorthCad;
+    const diffVal = endVal - startVal;
+    const denom = Math.abs(startVal);
+    const diffPct = denom > 0 ? (diffVal / denom) * 100 : 0;
+
+    return {
+      fromIso,
+      toIso,
+      timeGapLabel,
+      startVal,
+      endVal,
+      diffVal,
+      diffPct,
+    };
+  }, [nwDragState, data]);
 
   const accountNameById = useMemo(() => {
     const map = new Map<string, string>();
@@ -655,11 +741,103 @@ export function OverviewPage() {
                     description="As snapshots accumulate or statements import across months, your 12-month net worth trajectory will appear here."
                   />
                 ) : (
-                  <div className="overview-chart-wrap">
+                  <div
+                    ref={nwChartWrapRef}
+                    className="overview-chart-wrap"
+                    onMouseMove={(e) => {
+                      if (!nwChartWrapRef.current) return;
+                      const rect = nwChartWrapRef.current.getBoundingClientRect();
+                      const x = e.clientX - rect.left;
+                      const y = e.clientY - rect.top;
+                      nwLastMouseRef.current = { x, y };
+                      if (!nwDragState?.active) return;
+                      setNwDragState((prev) =>
+                        prev ? { ...prev, mouseX: x, mouseY: y } : null,
+                      );
+                    }}
+                    onMouseLeave={() => setNwDragState(null)}
+                  >
+                    {nwDragSummary && nwDragState ? (
+                      <div
+                        className="overview-drag-popup"
+                        style={{
+                          left: Math.max(
+                            8,
+                            Math.min(
+                              (nwChartWrapRef.current?.clientWidth ?? 600) - 245,
+                              nwDragState.mouseX + 14,
+                            ),
+                          ),
+                          top: Math.max(
+                            8,
+                            Math.min(
+                              (nwChartWrapRef.current?.clientHeight ?? 300) - 115,
+                              nwDragState.mouseY - 24,
+                            ),
+                          ),
+                        }}
+                      >
+                        <div className="overview-drag-popup-dates tabular-nums">
+                          {formatDate(nwDragSummary.fromIso, 'short')} →{' '}
+                          {formatDate(nwDragSummary.toIso, 'short')}
+                        </div>
+                        <div className="overview-drag-popup-gap">{nwDragSummary.timeGapLabel}</div>
+                        <div className="overview-drag-popup-delta tabular-nums">
+                          <span
+                            className={
+                              nwDragSummary.diffVal > 0
+                                ? 'text-positive'
+                                : nwDragSummary.diffVal < 0
+                                  ? 'text-negative'
+                                  : ''
+                            }
+                          >
+                            {nwDragSummary.diffVal >= 0 ? '+' : ''}
+                            {formatCurrency(nwDragSummary.diffVal, 'CAD')}
+                          </span>
+                          <span
+                            className={
+                              nwDragSummary.diffPct > 0
+                                ? 'text-positive'
+                                : nwDragSummary.diffPct < 0
+                                  ? 'text-negative'
+                                  : 'text-muted'
+                            }
+                          >
+                            {formatPct(nwDragSummary.diffPct, true, 2)}
+                          </span>
+                        </div>
+                        <div className="overview-drag-popup-endpoints tabular-nums">
+                          <span>{formatCurrency(nwDragSummary.startVal, 'CAD')}</span>
+                          <span>→</span>
+                          <span>{formatCurrency(nwDragSummary.endVal, 'CAD')}</span>
+                        </div>
+                      </div>
+                    ) : null}
+
                     <ResponsiveContainer width="100%" height={300}>
                       <AreaChart
                         data={data.netWorthHistory}
                         margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                        onMouseDown={(state) => {
+                          if (!state?.activeLabel) return;
+                          const label = String(state.activeLabel);
+                          setNwDragState({
+                            active: true,
+                            startDate: label,
+                            endDate: label,
+                            mouseX: nwLastMouseRef.current.x,
+                            mouseY: nwLastMouseRef.current.y,
+                          });
+                        }}
+                        onMouseMove={(state) => {
+                          if (!nwDragState?.active || !state?.activeLabel) return;
+                          const nextEnd = String(state.activeLabel);
+                          setNwDragState((prev) =>
+                            prev ? { ...prev, endDate: nextEnd } : null,
+                          );
+                        }}
+                        onMouseUp={() => setNwDragState(null)}
                       >
                         <defs>
                           <linearGradient
@@ -707,15 +885,28 @@ export function OverviewPage() {
                           width={64}
                         />
 
-                        <Tooltip
-                          content={(props) => (
-                            <NetWorthTooltip
-                              active={props.active}
-                              label={props.label}
-                              payload={props.payload as ReadonlyArray<ChartTooltipEntry>}
-                            />
-                          )}
-                        />
+                        {!nwDragState?.active ? (
+                          <Tooltip
+                            content={(props) => (
+                              <NetWorthTooltip
+                                active={props.active}
+                                label={props.label}
+                                payload={props.payload as ReadonlyArray<ChartTooltipEntry>}
+                              />
+                            )}
+                          />
+                        ) : null}
+
+                        {nwDragSummary ? (
+                          <ReferenceArea
+                            x1={nwDragSummary.fromIso}
+                            x2={nwDragSummary.toIso}
+                            fill="var(--accent-primary)"
+                            fillOpacity={0.14}
+                            stroke="var(--accent-primary)"
+                            strokeOpacity={0.35}
+                          />
+                        ) : null}
 
                         <Area
                           type="monotone"
