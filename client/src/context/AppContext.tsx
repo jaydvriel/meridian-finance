@@ -210,7 +210,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     document.documentElement.setAttribute('data-theme', resolvedTheme);
     const metaTheme = document.getElementById('meridian-theme-color');
     if (metaTheme) {
-      metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#161B19' : '#FAF8F5');
+      metaTheme.setAttribute('content', resolvedTheme === 'dark' ? '#121214' : '#FAF8F5');
     }
     try {
       localStorage.setItem(THEME_STORAGE_KEY, theme);

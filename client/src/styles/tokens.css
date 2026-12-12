@@ -86,26 +86,26 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #161B19;
-  --bg-surface: #1E2523;
-  --bg-subtle: #262F2C;
-  --bg-elevated: #232B28;
-  --bg-hover: #2B3431;
+  --bg-canvas: #121214;
+  --bg-surface: #1A1A1D;
+  --bg-subtle: #222226;
+  --bg-elevated: #202024;
+  --bg-hover: #29292E;
 
-  --border-hairline: #2B3431;
-  --border-strong: #3B4743;
+  --border-hairline: #2A2A2F;
+  --border-strong: #3A3A42;
 
-  --text-primary: #F3F0E8;
-  --text-secondary: #C6CEC9;
-  --text-muted: #B0B9B4;
+  --text-primary: #F2F2F0;
+  --text-secondary: #B8B8BF;
+  --text-muted: #9898A2;
 
   --accent-primary: #39A882;
   --accent-primary-hover: #46BC94;
-  --accent-primary-soft: rgba(57, 168, 130, 0.14);
-  --accent-contrast: #0D1411;
+  --accent-primary-soft: rgba(57, 168, 130, 0.12);
+  --accent-contrast: #0E1012;
 
   --positive: #39A882;
-  --positive-soft: rgba(57, 168, 130, 0.14);
+  --positive-soft: rgba(57, 168, 130, 0.12);
   --negative: #DE6E5D;
   --negative-soft: rgba(222, 110, 93, 0.14);
   --warning: #D9A14A;
