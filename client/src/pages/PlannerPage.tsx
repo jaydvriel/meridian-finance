@@ -31,6 +31,7 @@ import type { PlanningScenario } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import {
   EmptyState,
+  InfoTooltip,
   Modal,
   MoneyText,
   SegmentedControl,
@@ -1325,7 +1326,14 @@ export function PlannerPage() {
               <section className="card">
                 <div className="card-header planner-chart-header">
                   <div>
-                    <h2 className="card-title">Side-by-Side Wealth Trajectory</h2>
+                    <h2 className="card-title title-with-info">
+                      <span>Side-by-Side Wealth Trajectory</span>
+                      <InfoTooltip
+                        ariaLabel="About Side-by-Side Wealth Trajectory chart"
+                        title="Wealth Trajectory"
+                        description="Projects your Working Model net worth alongside saved scenarios, cumulative contributions, and your FIRE target."
+                      />
+                    </h2>
                     <p className="card-subtitle">
                       {valuationMode === 'real'
                         ? `Inflation-adjusted purchasing power in 2026 CAD (${inputs.inflationPct.toFixed(1)}% CPI)`

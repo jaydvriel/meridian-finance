@@ -34,7 +34,9 @@ import type {
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import {
+  BUCKET_TOOLTIP_ITEMS,
   EmptyState,
+  InfoTooltip,
   KpiCard,
   Modal,
   MoneyText,
@@ -1434,8 +1436,13 @@ export function BudgetPage() {
           <section className="card" aria-labelledby="split-heading">
             <div className="card-header">
               <div>
-                <h2 id="split-heading" className="card-title">
-                  50 / 30 / 20 Allocation Split
+                <h2 id="split-heading" className="card-title title-with-info">
+                  <span>50 / 30 / 20 Allocation Split</span>
+                  <InfoTooltip
+                    ariaLabel="Explain 50/30/20 allocation buckets"
+                    title="50 / 30 / 20 Buckets"
+                    items={BUCKET_TOOLTIP_ITEMS}
+                  />
                 </h2>
                 <p className="card-subtitle">
                   Actual {formatDate(month, 'long')} cash flow allocation against the 50% Needs, 30% Wants, 20% Savings benchmark.

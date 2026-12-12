@@ -25,7 +25,9 @@ import type { AccountClass, AccountSubtype, ConnectionStatus, Currency } from '@
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
+  BUCKET_TOOLTIP_ITEMS,
   EmptyState,
+  InfoTooltip,
   KpiCard,
   Modal,
   MoneyText,
@@ -616,7 +618,14 @@ export function OverviewPage() {
             <div className="card">
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">Net Worth Trend</h2>
+                  <h2 className="card-title title-with-info">
+                    <span>Net Worth Trend</span>
+                    <InfoTooltip
+                      ariaLabel="About Net Worth Trend chart"
+                      title="Net Worth Trend"
+                      description="Tracks your monthly Net Worth (Total Assets minus Liabilities), Total Assets, and Investment Portfolio in CAD."
+                    />
+                  </h2>
                   <p className="card-subtitle">
                     12-month trajectory across assets, investments, and net worth (CAD)
                   </p>
@@ -764,7 +773,15 @@ export function OverviewPage() {
             <div className="card">
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">Cash Flow &amp; 50/30/20</h2>
+                  <h2 className="card-title title-with-info">
+                    <span>Cash Flow &amp; 50/30/20</span>
+                    <InfoTooltip
+                      ariaLabel="Explain 50/30/20 buckets"
+                      title="Cash Flow Buckets"
+                      items={BUCKET_TOOLTIP_ITEMS.slice(0, 3)}
+                      align="center"
+                    />
+                  </h2>
                   <p className="card-subtitle">
                     {formatDate(data.cashFlowThisMonth.month, 'month')} · Transfers excluded
                   </p>

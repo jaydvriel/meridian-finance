@@ -11,3 +11,10 @@ export { MoneyText, type MoneyTextProps } from './MoneyText';
 export { EmptyState, type EmptyStateProps } from './EmptyState';
 export { StatusBadge, type StatusBadgeProps, type StatusTone } from './StatusBadge';
 export { ScrollCalendarPopover, type ScrollCalendarPopoverProps } from './ScrollCalendarPopover';
+export {
+  InfoTooltip,
+  BUCKET_TOOLTIP_ITEMS,
+  TRANSFER_TOOLTIP_ITEMS,
+  type InfoTooltipProps,
+  type InfoTooltipItem,
+} from './InfoTooltip';

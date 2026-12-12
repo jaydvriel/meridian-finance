@@ -45,6 +45,7 @@ import type {
 import { ApiError, api } from '../api/client';
 import {
   EmptyState,
+  InfoTooltip,
   KpiCard,
   Modal,
   MoneyText,
@@ -1003,7 +1004,14 @@ export function InvestmentsPage() {
             <div className="card">
               <div className="card-header chart-card-header">
                 <div>
-                  <h2 className="card-title">Performance &amp; Benchmarks</h2>
+                  <h2 className="card-title title-with-info">
+                    <span>Performance &amp; Benchmarks</span>
+                    <InfoTooltip
+                      ariaLabel="About Performance & Benchmarks chart"
+                      title="Performance & Benchmarks"
+                      description="Compare your portfolio market value against net cash contributions, or switch to Return % to benchmark against S&P 500, TSX, and 60/40."
+                    />
+                  </h2>
                   <p className="card-subtitle">
                     {perfMode === 'value'
                       ? 'Total portfolio market value compared with net capital deposited'
@@ -1297,7 +1305,15 @@ export function InvestmentsPage() {
             <div className="card">
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">Multi-Angle Allocation</h2>
+                  <h2 className="card-title title-with-info">
+                    <span>Multi-Angle Allocation</span>
+                    <InfoTooltip
+                      ariaLabel="About Multi-Angle Allocation chart"
+                      title="Multi-Angle Allocation"
+                      description="Breaks down your holdings and uninvested cash by Asset Class, Account Type, Currency exposure, or Sector."
+                      align="center"
+                    />
+                  </h2>
                   <p className="card-subtitle">Holdings &amp; investment cash in CAD</p>
                 </div>
               </div>
@@ -1941,7 +1957,14 @@ export function InvestmentsPage() {
             <section className="card">
               <div className="card-header">
                 <div>
-                  <h2 className="card-title">Dividend Income Tracker</h2>
+                  <h2 className="card-title title-with-info">
+                    <span>Dividend Income Tracker</span>
+                    <InfoTooltip
+                      ariaLabel="About Dividend Income Tracker chart"
+                      title="Dividend Income Tracker"
+                      description="Tracks monthly dividend distributions converted to CAD across your registered and non-registered accounts."
+                    />
+                  </h2>
                   <p className="card-subtitle">
                     Monthly CAD-equivalent distributions across TFSA, RRSP, FHSA, and Non-Registered accounts
                   </p>

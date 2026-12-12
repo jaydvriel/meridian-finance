@@ -26,12 +26,15 @@ import type {
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import {
+  BUCKET_TOOLTIP_ITEMS,
   EmptyState,
+  InfoTooltip,
   KpiCard,
   Modal,
   MoneyText,
   SegmentedControl,
   StatusBadge,
+  TRANSFER_TOOLTIP_ITEMS,
   type StatusTone,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
@@ -1072,8 +1075,28 @@ export function TransactionsPage() {
                   <th>Merchant &amp; Description</th>
                   <th>Account</th>
                   <th>Category</th>
-                  <th>Bucket</th>
-                  <th>Transfer</th>
+                  <th>
+                    <span className="title-with-info">
+                      <span>Bucket</span>
+                      <InfoTooltip
+                        ariaLabel="Explain transaction buckets"
+                        title="Transaction Buckets"
+                        items={BUCKET_TOOLTIP_ITEMS}
+                        align="center"
+                      />
+                    </span>
+                  </th>
+                  <th>
+                    <span className="title-with-info">
+                      <span>Transfer</span>
+                      <InfoTooltip
+                        ariaLabel="Explain transfer types"
+                        title="Transfer Types"
+                        items={TRANSFER_TOOLTIP_ITEMS}
+                        align="right"
+                      />
+                    </span>
+                  </th>
                   <th className="num">Amount</th>
                   <th className="text-right">Actions</th>
                 </tr>
