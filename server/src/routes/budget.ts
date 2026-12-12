@@ -129,25 +129,33 @@ export function resolveBudgetMonthAndAsOf(
 ): { month: string; asOfDate: string } {
   const monthRegex = /^\d{4}-\d{2}$/;
   const yearRegex = /^\d{4}$/;
+  const ytdRegex = /^\d{4}-YTD$/i;
   if (requestedMonth !== undefined && requestedMonth !== '') {
     const isMonth = monthRegex.test(requestedMonth);
     const isYear = yearRegex.test(requestedMonth);
-    if (!isMonth && !isYear) {
-      throw new HttpError(400, 'INVALID_MONTH', 'month query parameter must be YYYY-MM or YYYY');
+    const isYtd = ytdRegex.test(requestedMonth);
+    if (!isMonth && !isYear && !isYtd) {
+      throw new HttpError(
+        400,
+        'INVALID_MONTH',
+        'month query parameter must be YYYY-MM, YYYY, or YYYY-YTD',
+      );
     }
+    const normalizedPeriod = isYtd ? `${requestedMonth.slice(0, 4)}-YTD` : requestedMonth;
+    const queryPrefix = isYear || isYtd ? normalizedPeriod.slice(0, 4) : normalizedPeriod;
     const maxTxInPeriod = normalizeRow<{ max_date: string | null }>(
       db
         .prepare(
-          isYear
+          isYear || isYtd
             ? `SELECT MAX(date) AS max_date FROM transactions WHERE workspace = ? AND substr(date, 1, 4) = ?`
             : `SELECT MAX(date) AS max_date FROM transactions WHERE workspace = ? AND substr(date, 1, 7) = ?`,
         )
-        .get(workspace, requestedMonth) as Record<string, unknown> | undefined,
+        .get(workspace, queryPrefix) as Record<string, unknown> | undefined,
     );
     const today = new Date().toISOString().slice(0, 10);
     const asOfDate =
       workspace === 'demo' && maxTxInPeriod?.max_date ? maxTxInPeriod.max_date : today;
-    return { month: requestedMonth, asOfDate };
+    return { month: normalizedPeriod, asOfDate };
   }
 
   if (workspace === 'demo') {
@@ -281,9 +289,16 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         .all(workspace) as Record<string, unknown>[],
     ).map(mapSavingsGoalRow);
 
-    const periodPrefix = /^\d{4}$/.test(month) ? `${month}-` : month;
+    const isYtdPeriod = /^\d{4}-YTD$/i.test(month);
+    const isYearPeriod = /^\d{4}$/.test(month);
+    const periodPrefix = isYearPeriod || isYtdPeriod ? `${month.slice(0, 4)}-` : month;
     const auditSummary = transactions
-      .filter((tx) => tx.date.startsWith(periodPrefix) && !tx.isTransfer && tx.bucket !== 'transfer' && tx.amountCad < 0)
+      .filter((tx) => {
+        if (tx.isTransfer || tx.bucket === 'transfer' || tx.amountCad >= 0) return false;
+        if (!tx.date.startsWith(periodPrefix)) return false;
+        if (isYtdPeriod && tx.date > asOfDate) return false;
+        return true;
+      })
       .reduce(
         (acc, tx) => {
           const absCad = Math.abs(tx.amountCad);

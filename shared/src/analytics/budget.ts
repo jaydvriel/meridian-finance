@@ -183,18 +183,28 @@ export function computeMonthlyBudgetSummary(
   monthYYYYMM: string,
   asOfDate?: string,
 ): MonthlyBudgetSummary {
+  const isYtd = /^\d{4}-YTD$/i.test(monthYYYYMM);
   const isYearly = /^\d{4}$/.test(monthYYYYMM);
-  const limitMultiplier = isYearly ? 12 : 1;
+  const periodYear = monthYYYYMM.slice(0, 4);
+  const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const yearElapsedRatio = isYtd || isYearly ? computeYearElapsedRatio(periodYear, refDate) : 1;
+  const limitMultiplier = isYearly ? 12 : isYtd ? round4(yearElapsedRatio * 12) : 1;
   const monthElapsedRatio = isYearly
-    ? computeYearElapsedRatio(monthYYYYMM, asOfDate)
-    : computeMonthElapsedRatio(monthYYYYMM, asOfDate);
+    ? yearElapsedRatio
+    : isYtd
+      ? 1
+      : computeMonthElapsedRatio(monthYYYYMM, refDate);
 
-  const nonTransferTxs = transactions.filter(
-    (tx) =>
-      tx.date.startsWith(monthYYYYMM) &&
-      !tx.isTransfer &&
-      tx.bucket !== 'transfer',
-  );
+  const nonTransferTxs = transactions.filter((tx) => {
+    if (tx.isTransfer || tx.bucket === 'transfer') return false;
+    if (isYtd) {
+      return tx.date.startsWith(`${periodYear}-`) && tx.date <= refDate;
+    }
+    if (isYearly) {
+      return tx.date.startsWith(`${periodYear}-`);
+    }
+    return tx.date.startsWith(monthYYYYMM);
+  });
 
   let actualIncomeCad = 0;
   let needsNetOutflow = 0;
@@ -330,13 +340,13 @@ export function computeMonthlyBudgetSummary(
   ];
 
   const topOverspent = enrichedCategories
-    .filter((c) => c.monthlyLimit > 0 && c.spentCad > c.monthlyLimit)
-    .sort((a, b) => b.spentCad - b.monthlyLimit - (a.spentCad - a.monthlyLimit))
+    .filter((c) => c.monthlyLimit > 0 && c.remainingCad < 0)
+    .sort((a, b) => a.remainingCad - b.remainingCad)
     .slice(0, 5)
     .map((c) => ({
       category: c.name,
       spentCad: c.spentCad,
-      limitCad: c.monthlyLimit,
+      limitCad: round2(c.spentCad + c.remainingCad),
     }));
 
   return {

@@ -281,3 +281,56 @@
   color: var(--text-muted);
   font-weight: 500;
 }
+
+.month-year-anchor {
+  width: auto;
+  min-width: 170px;
+}
+
+.month-year-anchor .date-range-trigger.has-value {
+  padding-right: 12px;
+}
+
+.date-range-ytd-btn {
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.date-range-ytd-btn.is-active {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+
+.date-range-ytd-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 10px;
+  width: 100%;
+  font-weight: 600;
+}
+
+.date-range-ytd-sub {
+  font-size: 0.72rem;
+  font-weight: 500;
+  opacity: 0.78;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .date-range-ytd-btn:hover:not(.is-active) {
+    color: var(--text-primary);
+    background-color: var(--bg-hover);
+    border-color: var(--border-strong);
+  }
+}
