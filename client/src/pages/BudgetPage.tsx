@@ -759,10 +759,16 @@ export function BudgetPage() {
   }, [categoryFilter, overview]);
 
   const filteredCategoryTotals = useMemo(() => {
-    const budgeted = visibleCategories.reduce((sum, c) => sum + c.monthlyLimit, 0);
-    const spent = visibleCategories.reduce((sum, c) => sum + c.spentCad, 0);
-    return { budgeted: round2(budgeted), spent: round2(spent), remaining: round2(budgeted - spent) };
-  }, [visibleCategories]);
+    const multiplier = getPeriodLimitMultiplier(month, defaultAsOfDate);
+    const budgeted = round2(
+      visibleCategories.reduce(
+        (sum, c) => sum + round2(Math.max(0, c.monthlyLimit) * multiplier),
+        0,
+      ),
+    );
+    const spent = round2(visibleCategories.reduce((sum, c) => sum + c.spentCad, 0));
+    return { budgeted, spent, remaining: round2(budgeted - spent) };
+  }, [defaultAsOfDate, month, visibleCategories]);
 
   // Recurring totals
   const recurringIncomeMonthlyCad = useMemo(() => {
