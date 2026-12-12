@@ -977,7 +977,7 @@ export function InvestmentsPage() {
         <div className="page-header-copy">
           <h1 className="page-title">Investments</h1>
           <p className="page-subtitle">
-            NBDB holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
+            Portfolio holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
           </p>
         </div>
 
