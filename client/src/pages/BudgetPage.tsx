@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import {
   Calculator,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Pencil,
@@ -31,6 +32,7 @@ import type {
   SalaryDeduction,
   SalaryProfile,
   SavingsGoal,
+  Transaction,
   TransactionBucket,
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
@@ -435,6 +437,15 @@ export function BudgetPage() {
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
   const [deleting, setDeleting] = useState<boolean>(false);
 
+  // Expandable category expenses dropdown
+  const [expandedCategoryId, setExpandedCategoryId] = useState<string | null>(null);
+  const [categoryTxMap, setCategoryTxMap] = useState<
+    Record<
+      string,
+      { loading: boolean; error: string | null; items: Transaction[]; totalCount: number }
+    >
+  >({});
+
   const loadBudgetData = useCallback(
     async (targetMonth: string, showSpinner = false) => {
       if (showSpinner) setLoading(true);
@@ -459,6 +470,85 @@ export function BudgetPage() {
   useEffect(() => {
     void loadBudgetData(month, overview === null);
   }, [loadBudgetData, month, refreshKey, workspace]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reset cached category drilldowns when workspace or data refreshes
+  useEffect(() => {
+    setCategoryTxMap({});
+  }, [refreshKey, workspace]);
+
+  const fetchCategoryExpenses = useCallback(
+    async (cat: { id: string; name: string }, targetPeriod: string) => {
+      const cacheKey = `${targetPeriod}:${cat.id}`;
+      const isYearly = /^\d{4}$/.test(targetPeriod);
+      let from: string;
+      let to: string;
+      if (isYearly) {
+        from = `${targetPeriod}-01-01`;
+        to = `${targetPeriod}-12-31`;
+      } else {
+        const [yStr, mStr] = targetPeriod.split('-');
+        const lastDay = new Date(Date.UTC(Number(yStr), Number(mStr), 0)).getUTCDate();
+        from = `${targetPeriod}-01`;
+        to = `${targetPeriod}-${String(lastDay).padStart(2, '0')}`;
+      }
+
+      setCategoryTxMap((prev) => ({
+        ...prev,
+        [cacheKey]: { loading: true, error: null, items: [], totalCount: 0 },
+      }));
+
+      try {
+        const res = await api.transactions.list({
+          category: cat.name,
+          from,
+          to,
+          includeTransfers: false,
+          limit: 50,
+        });
+        setCategoryTxMap((prev) => ({
+          ...prev,
+          [cacheKey]: {
+            loading: false,
+            error: null,
+            items: res.transactions,
+            totalCount: res.totalCount,
+          },
+        }));
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to load category expenses';
+        setCategoryTxMap((prev) => ({
+          ...prev,
+          [cacheKey]: { loading: false, error: msg, items: [], totalCount: 0 },
+        }));
+      }
+    },
+    [],
+  );
+
+  const toggleCategoryExpand = useCallback(
+    (cat: { id: string; name: string }) => {
+      setExpandedCategoryId((prev) => {
+        if (prev === cat.id) return null;
+        const cacheKey = `${month}:${cat.id}`;
+        if (!categoryTxMap[cacheKey]) {
+          void fetchCategoryExpenses(cat, month);
+        }
+        return cat.id;
+      });
+    },
+    [categoryTxMap, fetchCategoryExpenses, month],
+  );
+
+  // Re-fetch currently expanded category when the selected month changes
+  useEffect(() => {
+    if (!expandedCategoryId || !overview) return;
+    const cat = overview.categories.find((c) => c.id === expandedCategoryId);
+    if (!cat) return;
+    const cacheKey = `${month}:${cat.id}`;
+    if (!categoryTxMap[cacheKey]) {
+      void fetchCategoryExpenses(cat, month);
+    }
+  }, [month, expandedCategoryId, overview, categoryTxMap, fetchCategoryExpenses]);
 
   const accountsById = useMemo(() => {
     const map: Record<string, DashboardAccountSummary> = {};
@@ -1839,11 +1929,25 @@ export function BudgetPage() {
                           : 'is-positive';
                     const fillWidth = Math.min(100, Math.max(0, cat.utilizationPct));
                     const isInlineEditing = inlineLimitId === cat.id;
+                    const isExpanded = expandedCategoryId === cat.id;
+                    const catTxEntry = categoryTxMap[`${month}:${cat.id}`];
 
                     return (
-                      <div key={cat.id} className="budget-cat-row">
+                      <div
+                        key={cat.id}
+                        className={`budget-cat-row ${isExpanded ? 'is-expanded' : ''}`}
+                      >
                         <div className="budget-cat-top">
-                          <div className="budget-cat-identity">
+                          <button
+                            type="button"
+                            className="budget-cat-identity budget-cat-toggle"
+                            onClick={() => toggleCategoryExpand(cat)}
+                            aria-expanded={isExpanded}
+                            aria-controls={`budget-cat-expenses-${cat.id}`}
+                          >
+                            <span className="budget-cat-chevron" aria-hidden="true">
+                              {isExpanded ? <ChevronDown size={15} /> : <ChevronRight size={15} />}
+                            </span>
                             <span
                               className="budget-cat-dot"
                               style={{ backgroundColor: cat.color || 'var(--accent-primary)' }}
@@ -1854,7 +1958,7 @@ export function BudgetPage() {
                               tone={getBucketTone(cat.bucket)}
                               label={getBucketLabel(cat.bucket)}
                             />
-                          </div>
+                          </button>
 
                           <div className="budget-cat-numbers">
                             <span style={{ fontSize: '0.875rem' }}>
@@ -1985,6 +2089,72 @@ export function BudgetPage() {
                             )}
                           </span>
                         </div>
+
+                        {isExpanded ? (
+                          <div
+                            id={`budget-cat-expenses-${cat.id}`}
+                            className="budget-cat-expenses"
+                          >
+                            <div className="budget-cat-expenses-header">
+                              <span className="micro-label">
+                                {isYearly ? `${month} expenses` : 'Monthly expenses'}
+                                {catTxEntry && !catTxEntry.loading && !catTxEntry.error
+                                  ? ` (${catTxEntry.totalCount})`
+                                  : ''}
+                              </span>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ height: 26, fontSize: '0.75rem', padding: '0 8px' }}
+                                onClick={() =>
+                                  navigate(`/transactions?category=${encodeURIComponent(cat.name)}`)
+                                }
+                              >
+                                View in Transactions →
+                              </button>
+                            </div>
+
+                            {!catTxEntry || catTxEntry.loading ? (
+                              <div className="budget-cat-expenses-state">Loading expenses…</div>
+                            ) : catTxEntry.error ? (
+                              <div className="budget-cat-expenses-state text-negative">
+                                {catTxEntry.error}
+                              </div>
+                            ) : catTxEntry.items.length === 0 ? (
+                              <div className="budget-cat-expenses-state">
+                                No expenses in {cat.name} for this period.
+                              </div>
+                            ) : (
+                              <div className="budget-cat-expenses-list">
+                                {catTxEntry.items.map((tx) => {
+                                  const acct = accountsById[tx.accountId];
+                                  return (
+                                    <div key={tx.id} className="budget-cat-expense-row">
+                                      <div className="budget-cat-expense-main">
+                                        <span className="budget-cat-expense-merchant">
+                                          {tx.merchant || tx.description}
+                                        </span>
+                                        <span className="budget-cat-expense-meta">
+                                          {formatDate(tx.date, 'medium')}
+                                          {acct ? ` · ${acct.name}` : ''}
+                                          {tx.pending ? ' · Pending' : ''}
+                                        </span>
+                                      </div>
+                                      <div className="budget-cat-expense-amount tabular-nums">
+                                        <MoneyText
+                                          amount={tx.amountCad}
+                                          currency="CAD"
+                                          signed
+                                          colorize
+                                        />
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        ) : null}
                       </div>
                     );
                   })}
