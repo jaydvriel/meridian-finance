@@ -388,19 +388,18 @@
     overflow: hidden;
     background: linear-gradient(
       165deg,
-      rgba(255, 255, 255, 0.42) 0%,
-      rgba(255, 255, 255, 0.18) 52%,
-      rgba(246, 244, 238, 0.32) 100%
+      rgba(255, 255, 255, 0.28) 0%,
+      rgba(255, 255, 255, 0.10) 55%,
+      rgba(250, 248, 245, 0.20) 100%
     );
-    -webkit-backdrop-filter: blur(28px) saturate(210%) brightness(1.05);
-    backdrop-filter: blur(28px) saturate(210%) brightness(1.05);
-    border: 1px solid rgba(255, 255, 255, 0.85);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, 0.72);
     box-shadow:
-      0 14px 36px rgba(20, 28, 24, 0.12),
-      0 3px 10px rgba(20, 28, 24, 0.06),
-      inset 0 1.5px 0 rgba(255, 255, 255, 0.95),
-      inset 0 -1px 0 rgba(255, 255, 255, 0.45),
-      inset 0 0 16px rgba(255, 255, 255, 0.32);
+      0 12px 32px rgba(20, 20, 24, 0.10),
+      0 2px 8px rgba(20, 20, 24, 0.05),
+      inset 0 1px 0 rgba(255, 255, 255, 0.85),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.35);
   }
 
   .mobile-bottom-nav::before {
@@ -410,8 +409,8 @@
     border-radius: inherit;
     background: linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.48) 0%,
-      rgba(255, 255, 255, 0.06) 48%,
+      rgba(255, 255, 255, 0.30) 0%,
+      rgba(255, 255, 255, 0.04) 48%,
       rgba(255, 255, 255, 0) 100%
     );
     pointer-events: none;
@@ -421,16 +420,16 @@
   [data-theme="dark"] .mobile-bottom-nav {
     background: linear-gradient(
       180deg,
-      rgba(38, 48, 44, 0.72) 0%,
-      rgba(22, 27, 25, 0.58) 100%
+      rgba(34, 34, 38, 0.48) 0%,
+      rgba(18, 18, 20, 0.38) 100%
     );
-    -webkit-backdrop-filter: blur(24px) saturate(185%);
-    backdrop-filter: blur(24px) saturate(185%);
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    -webkit-backdrop-filter: blur(20px) saturate(180%);
+    backdrop-filter: blur(20px) saturate(180%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow:
-      0 12px 34px rgba(0, 0, 0, 0.48),
-      0 2px 10px rgba(0, 0, 0, 0.25),
-      inset 0 1px 0 rgba(255, 255, 255, 0.18);
+      0 12px 34px rgba(0, 0, 0, 0.44),
+      0 2px 10px rgba(0, 0, 0, 0.22),
+      inset 0 1px 0 rgba(255, 255, 255, 0.14);
   }
 
   [data-theme="dark"] .mobile-bottom-nav::before {
