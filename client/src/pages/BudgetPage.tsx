@@ -1549,24 +1549,30 @@ export function BudgetPage() {
                       </span>
                     </div>
 
-                    <div className="row-sm row-wrap">
+                    <div className="budget-cuts-chips">
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="budget-cut-chip budget-cut-chip--remove"
                         onClick={() => navigate(buildAuditNavUrl('remove'))}
                       >
-                        <StatusBadge tone="negative" label="Remove" />
-                        <MoneyText amount={removeCad} />
-                        <span className="text-muted">({removeCount})</span>
+                        <span className="budget-cut-dot" aria-hidden="true" />
+                        <span className="budget-cut-label">Remove</span>
+                        <span className="budget-cut-amount tabular-nums">
+                          <MoneyText amount={removeCad} />
+                        </span>
+                        <span className="budget-cut-count tabular-nums">{removeCount}</span>
                       </button>
                       <button
                         type="button"
-                        className="btn btn-secondary btn-sm"
+                        className="budget-cut-chip budget-cut-chip--review"
                         onClick={() => navigate(buildAuditNavUrl('review'))}
                       >
-                        <StatusBadge tone="warning" label="Review" />
-                        <MoneyText amount={reviewCad} />
-                        <span className="text-muted">({reviewCount})</span>
+                        <span className="budget-cut-dot" aria-hidden="true" />
+                        <span className="budget-cut-label">Review</span>
+                        <span className="budget-cut-amount tabular-nums">
+                          <MoneyText amount={reviewCad} />
+                        </span>
+                        <span className="budget-cut-count tabular-nums">{reviewCount}</span>
                       </button>
                     </div>
                   </div>

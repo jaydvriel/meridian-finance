@@ -833,3 +833,93 @@
   color: var(--text-primary);
 }
 
+/* Next-Month Cuts Audit Chips */
+.budget-cuts-chips {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.budget-cut-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 10px 0 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.budget-cut-chip--remove .budget-cut-dot {
+  background-color: var(--negative);
+}
+
+.budget-cut-chip--review .budget-cut-dot {
+  background-color: var(--warning);
+}
+
+.budget-cut-chip--remove .budget-cut-label {
+  color: var(--negative);
+}
+
+.budget-cut-chip--review .budget-cut-label {
+  color: var(--warning);
+}
+
+.budget-cut-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.budget-cut-label {
+  font-weight: 600;
+}
+
+.budget-cut-amount {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.budget-cut-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.725rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.budget-cut-chip:active {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .budget-cut-chip--remove:hover {
+    background-color: var(--negative-soft);
+    border-color: rgba(180, 67, 50, 0.28);
+  }
+
+  .budget-cut-chip--review:hover {
+    background-color: var(--warning-soft);
+    border-color: rgba(150, 96, 22, 0.28);
+  }
+}
+
