@@ -408,6 +408,7 @@ export function buildTransactionRecommendations(
       detail: `Entries like "${sampleName}" are sitting in ${targetCategory}. Assigning categories keeps your 50/30/20 split and category budgets accurate.`,
       actionLabel: `Filter ${targetCategory}`,
       onAction: () => callbacks.onFilterUncategorized(targetCategory),
+      relatedTransactions: uncatTxs,
     });
   }
 
@@ -431,13 +432,14 @@ export function buildTransactionRecommendations(
       detail: `${formatCurrency(sumSuspect, 'CAD')} in rows like "${suspectTransfers[0].merchant || suspectTransfers[0].description}" look like account transfers. Running Rules & pairing prevents double-counting.`,
       actionLabel: 'Apply Rules Now',
       onAction: callbacks.onApplyRules,
+      relatedTransactions: suspectTransfers,
     });
   }
 
   // 3. Repeated merchant without an auto-categorization rule
   const merchantGroups = new Map<
     string,
-    { label: string; count: number; totalCad: number; category: string }
+    { label: string; count: number; totalCad: number; category: string; txs: Transaction[] }
   >();
   for (const t of transactions) {
     if (t.isTransfer || t.amountCad >= 0) continue;
@@ -449,12 +451,14 @@ export function buildTransactionRecommendations(
     if (existing) {
       existing.count += 1;
       existing.totalCad += Math.abs(t.amountCad);
+      existing.txs.push(t);
     } else {
       merchantGroups.set(key, {
         label,
         count: 1,
         totalCad: Math.abs(t.amountCad),
         category: t.category,
+        txs: [t],
       });
     }
   }
@@ -472,11 +476,15 @@ export function buildTransactionRecommendations(
       detail: `${topUnruled.count} transactions totaling ${formatCurrency(topUnruled.totalCad, 'CAD')} have no matching rule yet. Creating one auto-tags future imports.`,
       actionLabel: 'Create Rule',
       onAction: () => callbacks.onCreateRuleForMerchant(topUnruled.label, topUnruled.category),
+      relatedTransactions: topUnruled.txs,
     });
   }
 
   // 4. Top discretionary spending merchant in current view
-  const wantsByMerchant = new Map<string, { label: string; totalCad: number; count: number }>();
+  const wantsByMerchant = new Map<
+    string,
+    { label: string; totalCad: number; count: number; txs: Transaction[] }
+  >();
   for (const t of transactions) {
     if (t.isTransfer || t.amountCad >= 0 || t.bucket !== 'wants') continue;
     const label = (t.merchant || t.description || '').trim();
@@ -486,8 +494,9 @@ export function buildTransactionRecommendations(
     if (prev) {
       prev.totalCad += Math.abs(t.amountCad);
       prev.count += 1;
+      prev.txs.push(t);
     } else {
-      wantsByMerchant.set(key, { label, totalCad: Math.abs(t.amountCad), count: 1 });
+      wantsByMerchant.set(key, { label, totalCad: Math.abs(t.amountCad), count: 1, txs: [t] });
     }
   }
   const topWantMerchant = Array.from(wantsByMerchant.values()).sort(
@@ -502,6 +511,7 @@ export function buildTransactionRecommendations(
       badgeLabel: 'Top Discretionary',
       title: `${topWantMerchant.label} is your #1 Wants spend (${formatCurrency(topWantMerchant.totalCad, 'CAD')})`,
       detail: `Across ${topWantMerchant.count} ${topWantMerchant.count === 1 ? 'charge' : 'charges'}, this accounts for ${formatPct(shareOfOutflows, false, 1)} of filtered outflows. Cutting by 25% saves ${formatCurrency(topWantMerchant.totalCad * 0.25, 'CAD')}.`,
+      relatedTransactions: topWantMerchant.txs,
     });
   }
 

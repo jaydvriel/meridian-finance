@@ -1061,7 +1061,86 @@ export function TransactionsPage() {
               setRulesOpen(true);
             },
           },
-        )}
+        ).map((rec) => {
+          const txs = rec.relatedTransactions;
+          if (!txs || txs.length === 0) return rec;
+          return {
+            ...rec,
+            expandLabel: `${txs.length} ${txs.length === 1 ? 'transaction' : 'transactions'}`,
+            renderExpanded: () => (
+              <div className="recommendation-tx-list">
+                {txs.map((tx) => {
+                  const rowBusy = updatingRowIds.has(tx.id);
+                  const accountName = accountsById[tx.accountId]?.name ?? 'Account';
+                  return (
+                    <div key={tx.id} className="recommendation-tx-row">
+                      <div className="recommendation-tx-meta">
+                        <span className="recommendation-tx-date tabular-nums">
+                          {formatDate(tx.date, 'short')}
+                        </span>
+                        <span
+                          className="recommendation-tx-name"
+                          title={`${tx.merchant || tx.description}${tx.description && tx.merchant && tx.description !== tx.merchant ? ` — ${tx.description}` : ''}`}
+                        >
+                          {tx.merchant || tx.description}
+                        </span>
+                        <StatusBadge tone="neutral" label={accountName} />
+                      </div>
+
+                      <div className="recommendation-tx-controls">
+                        <select
+                          className="select select-sm recommendation-tx-cat-select"
+                          value={tx.category}
+                          disabled={rowBusy}
+                          aria-label={`Category for ${tx.merchant || tx.description}`}
+                          onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
+                        >
+                          {!knownCategories.includes(tx.category) ? (
+                            <option value={tx.category}>{tx.category}</option>
+                          ) : null}
+                          {knownCategories.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+
+                        <button
+                          type="button"
+                          className={`btn btn-sm ${tx.isTransfer ? 'btn-primary' : 'btn-secondary'}`}
+                          disabled={rowBusy}
+                          onClick={() => void handleToggleTransfer(tx)}
+                          title={
+                            tx.isTransfer
+                              ? 'Currently marked as Transfer — click to unmark'
+                              : 'Mark as internal transfer'
+                          }
+                        >
+                          <ArrowLeftRight size={13} />
+                          <span>{tx.isTransfer ? 'Transfer' : 'Mark Transfer'}</span>
+                        </button>
+
+                        <span className="recommendation-tx-amount tabular-nums">
+                          <MoneyText amount={tx.amountCad} signed colorize />
+                        </span>
+
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-icon btn-sm"
+                          onClick={() => openEditTxModal(tx)}
+                          aria-label={`Edit ${tx.merchant || tx.description}`}
+                          title="Edit transaction"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ),
+          };
+        })}
       />
 
       {/* Filter Toolbar */}
