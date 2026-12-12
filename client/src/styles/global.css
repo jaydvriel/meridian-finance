@@ -111,10 +111,18 @@ input[type='date'] {
   transition: filter 0.15s ease;
 }
 
-.privacy-blur-active .money-value {
-  filter: blur(7px);
+.privacy-blur-active .kpi-card-value .money-value,
+.privacy-blur-active .privacy-headline .money-value {
+  filter: blur(8px);
   user-select: none;
   transition: filter 0.15s ease;
+}
+
+.privacy-blur-active .kpi-card:hover .kpi-card-value .money-value,
+.privacy-blur-active .kpi-card:focus-within .kpi-card-value .money-value,
+.privacy-blur-active .privacy-tile:hover .privacy-headline .money-value {
+  filter: blur(0);
+  user-select: auto;
 }
 
 /* Page Headers */

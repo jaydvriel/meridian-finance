@@ -888,7 +888,8 @@ export function SettingsPage() {
                 <div className="settings-toggle-copy">
                   <span className="settings-toggle-label">Privacy Blur Default</span>
                   <span className="settings-toggle-hint">
-                    Blurs all dollar amounts across dashboards, tables, and charts.
+                    Blurs headline numbers on dashboard tiles. Hover over any tile to reveal its
+                    value.
                   </span>
                 </div>
                 <button
