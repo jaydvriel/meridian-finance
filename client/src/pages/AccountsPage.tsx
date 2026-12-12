@@ -735,36 +735,12 @@ export function AccountsPage() {
     }
   };
 
-  const handleCreatePlaidLinkToken = async (
-    mode: 'connect' | 'update',
-    explicitConnectionId?: string,
-  ) => {
-    const connId = explicitConnectionId || selectedUpdateConnId;
-    if (mode === 'update' && !connId) {
-      notify('Select an existing Plaid connection to reconnect in Update Mode.', 'warning');
-      return;
-    }
-    setCreatingPlaidToken(mode);
-    try {
-      const token = await api.connections.createPlaidLinkToken(
-        mode === 'update' ? { mode: 'update', connectionId: connId } : { mode: 'connect' },
-      );
-      setPlaidTokenSession({ token, connectionId: mode === 'update' ? connId : undefined });
-      notify(
-        mode === 'update'
-          ? 'Plaid Update Mode link token created (0 items consumed)'
-          : 'Plaid Link token created',
-        'success',
-      );
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Unable to create Plaid link token', 'error');
-    } finally {
-      setCreatingPlaidToken(null);
-    }
-  };
-
-  const handleLaunchPlaidLink = async () => {
-    if (!plaidTokenSession) return;
+  const handleLaunchPlaidLink = async (sessionOverride?: {
+    token: PlaidLinkTokenResponse;
+    connectionId?: string;
+  }) => {
+    const activeSession = sessionOverride ?? plaidTokenSession;
+    if (!activeSession) return;
     setLaunchingPlaidLink(true);
     try {
       await loadPlaidLinkScript();
@@ -774,11 +750,11 @@ export function AccountsPage() {
       }
 
       const handler = plaidGlobal.create({
-        token: plaidTokenSession.token.linkToken,
+        token: activeSession.token.linkToken,
         onSuccess: async (publicToken, metadata) => {
           try {
-            if (plaidTokenSession.token.mode === 'update' && plaidTokenSession.connectionId) {
-              const res = await api.connections.syncPlaid(plaidTokenSession.connectionId);
+            if (activeSession.token.mode === 'update' && activeSession.connectionId) {
+              const res = await api.connections.syncPlaid(activeSession.connectionId);
               notify(
                 `2FA refreshed & synced ${res.accountsSynced} accounts, ${res.transactionsSynced} transactions`,
                 'success',
@@ -810,12 +786,37 @@ export function AccountsPage() {
     } catch (err) {
       notify(
         err instanceof Error
-          ? `${err.message}. You can paste a Sandbox/Link public_token below instead.`
+          ? `${err.message}. Click Launch Plaid Link UI below or paste a public_token.`
           : 'Unable to open Plaid Link UI',
         'warning',
       );
     } finally {
       setLaunchingPlaidLink(false);
+    }
+  };
+
+  const handleCreatePlaidLinkToken = async (
+    mode: 'connect' | 'update',
+    explicitConnectionId?: string,
+  ) => {
+    const connId = explicitConnectionId || selectedUpdateConnId;
+    if (mode === 'update' && !connId) {
+      notify('Select an existing Plaid connection to reconnect in Update Mode.', 'warning');
+      return;
+    }
+    setCreatingPlaidToken(mode);
+    void loadPlaidLinkScript().catch(() => {});
+    try {
+      const token = await api.connections.createPlaidLinkToken(
+        mode === 'update' ? { mode: 'update', connectionId: connId } : { mode: 'connect' },
+      );
+      const nextSession = { token, connectionId: mode === 'update' ? connId : undefined };
+      setPlaidTokenSession(nextSession);
+      await handleLaunchPlaidLink(nextSession);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create Plaid link token', 'error');
+    } finally {
+      setCreatingPlaidToken(null);
     }
   };
 
@@ -1742,7 +1743,7 @@ export function AccountsPage() {
                   <div className="sync-step-item">
                     <span className="sync-step-num">3</span>
                     <span>
-                      Pair National Bank once via <strong>Connect National Bank</strong>, then use{' '}
+                      Pair your bank once via <strong>Connect Bank</strong>, then use{' '}
                       <strong>Reconnect (Update Mode)</strong> whenever 2FA expires.
                     </span>
                   </div>
@@ -1834,13 +1835,13 @@ export function AccountsPage() {
                       type="button"
                       className="btn btn-primary btn-sm"
                       onClick={() => void handleCreatePlaidLinkToken('connect')}
-                      disabled={creatingPlaidToken !== null}
+                      disabled={creatingPlaidToken !== null || launchingPlaidLink}
                     >
                       <Link2 size={14} />
                       <span>
-                        {creatingPlaidToken === 'connect'
-                          ? 'Generating…'
-                          : 'Connect National Bank'}
+                        {creatingPlaidToken === 'connect' || launchingPlaidLink
+                          ? 'Opening…'
+                          : 'Connect Bank'}
                       </span>
                     </button>
 
