@@ -7,6 +7,7 @@ import { api, ApiError } from '../api/client';
 import { EmptyState, KpiCard, MoneyText, StatusBadge } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatPct } from '../utils/format';
+import './BankingPage.css';
 
 function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
@@ -116,7 +117,7 @@ export function BankingPage() {
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid-4" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 'var(--space-4)' }}>
+      <div className="banking-kpi-grid">
         <KpiCard
           label="Total Cash (CAD)"
           value={<MoneyText amount={stats.totalCashCad} currency="CAD" />}
@@ -173,43 +174,31 @@ export function BankingPage() {
                   }
                 />
               ) : (
-                <div className="stack-sm">
+                <div className="banking-list">
                   {cashAccounts.map((acc) => (
-                    <div
-                      key={acc.id}
-                      className="row-between row-wrap"
-                      style={{
-                        padding: '12px 14px',
-                        borderRadius: 'var(--radius-md)',
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-hairline)',
-                        gap: 'var(--space-3)',
-                      }}
-                    >
+                    <div key={acc.id} className="banking-row">
                       <div className="row-sm">
                         <Landmark size={18} className="text-muted" />
                         <div>
-                          <div style={{ fontWeight: 600 }}>
+                          <div className="banking-row-title">
                             {acc.name}{' '}
                             {acc.mask ? (
-                              <span className="text-muted" style={{ fontWeight: 400 }}>
-                                ••{acc.mask}
-                              </span>
+                              <span className="banking-row-mask">••{acc.mask}</span>
                             ) : null}
                           </div>
-                          <div className="text-muted" style={{ fontSize: '0.8rem' }}>
+                          <div className="banking-row-meta">
                             {acc.institution} · {subtypeLabel(acc.subtype)}
                             {acc.apr !== null ? ` · Yield ${formatPct(acc.apr, false, 2)}` : ''}
                           </div>
                         </div>
                       </div>
-                      <div className="row-sm" style={{ gap: 'var(--space-4)' }}>
-                        <div style={{ textAlign: 'right' }}>
-                          <div style={{ fontWeight: 600, fontSize: '1rem' }}>
+                      <div className="banking-row-right">
+                        <div className="banking-row-amount-wrap">
+                          <div className="banking-row-amount">
                             <MoneyText amount={acc.balance} currency={acc.currency} />
                           </div>
                           {acc.currency !== 'CAD' ? (
-                            <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                            <div className="banking-row-subamount">
                               <MoneyText amount={acc.totalValueCad} currency="CAD" />
                             </div>
                           ) : null}
@@ -244,47 +233,42 @@ export function BankingPage() {
                   description="Credit cards synced via Plaid or added manually will appear here."
                 />
               ) : (
-                <div className="stack-sm">
+                <div className="banking-list">
                   {creditAccounts.map((acc) => {
                     const owed = Math.abs(acc.balance);
                     const limit = acc.creditLimit ?? 0;
                     const utilPct = limit > 0 ? Math.min(100, (owed / limit) * 100) : null;
+                    const fillClass =
+                      utilPct !== null && utilPct >= 70
+                        ? 'banking-util-fill is-negative'
+                        : utilPct !== null && utilPct >= 30
+                          ? 'banking-util-fill is-warning'
+                          : 'banking-util-fill';
                     return (
-                      <div
-                        key={acc.id}
-                        className="stack-sm"
-                        style={{
-                          padding: '12px 14px',
-                          borderRadius: 'var(--radius-md)',
-                          background: 'var(--bg-subtle)',
-                          border: '1px solid var(--border-hairline)',
-                        }}
-                      >
-                        <div className="row-between row-wrap" style={{ gap: 'var(--space-3)' }}>
+                      <div key={acc.id} className="banking-row banking-row--stacked">
+                        <div className="banking-row-main">
                           <div className="row-sm">
                             <CreditCard size={18} className="text-muted" />
                             <div>
-                              <div style={{ fontWeight: 600 }}>
+                              <div className="banking-row-title">
                                 {acc.name}{' '}
                                 {acc.mask ? (
-                                  <span className="text-muted" style={{ fontWeight: 400 }}>
-                                    ••{acc.mask}
-                                  </span>
+                                  <span className="banking-row-mask">••{acc.mask}</span>
                                 ) : null}
                               </div>
-                              <div className="text-muted" style={{ fontSize: '0.8rem' }}>
+                              <div className="banking-row-meta">
                                 {acc.institution} · {subtypeLabel(acc.subtype)}
                                 {acc.apr !== null ? ` · APR ${formatPct(acc.apr, false, 2)}` : ''}
                               </div>
                             </div>
                           </div>
-                          <div className="row-sm" style={{ gap: 'var(--space-4)' }}>
-                            <div style={{ textAlign: 'right' }}>
-                              <div style={{ fontWeight: 600, fontSize: '1rem' }}>
+                          <div className="banking-row-right">
+                            <div className="banking-row-amount-wrap">
+                              <div className="banking-row-amount">
                                 <MoneyText amount={owed} currency={acc.currency} />
                               </div>
                               {limit > 0 ? (
-                                <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                <div className="banking-row-subamount">
                                   Limit <MoneyText amount={limit} currency={acc.currency} />
                                 </div>
                               ) : null}
@@ -300,28 +284,10 @@ export function BankingPage() {
 
                         {utilPct !== null ? (
                           <div className="stack-xs">
-                            <div
-                              style={{
-                                height: 6,
-                                borderRadius: 999,
-                                background: 'var(--border-hairline)',
-                                overflow: 'hidden',
-                              }}
-                            >
-                              <div
-                                style={{
-                                  width: `${utilPct}%`,
-                                  height: '100%',
-                                  background:
-                                    utilPct >= 70
-                                      ? 'var(--negative)'
-                                      : utilPct >= 30
-                                        ? 'var(--warning)'
-                                        : 'var(--accent-primary)',
-                                }}
-                              />
+                            <div className="banking-util-bar">
+                              <div className={fillClass} style={{ width: `${utilPct}%` }} />
                             </div>
-                            <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                            <div className="banking-row-meta">
                               {formatPct(utilPct, false, 1)} used
                             </div>
                           </div>
@@ -353,32 +319,24 @@ export function BankingPage() {
                   description="Transactions appear here after syncing your bank or importing a statement."
                 />
               ) : (
-                <div className="stack-sm">
+                <div className="banking-list">
                   {transactions.slice(0, 10).map((tx) => {
                     const acc = accountsById.get(tx.accountId);
                     return (
-                      <div
-                        key={tx.id}
-                        className="row-between"
-                        style={{
-                          padding: '8px 0',
-                          borderBottom: '1px solid var(--border-hairline)',
-                          gap: 'var(--space-3)',
-                        }}
-                      >
-                        <div style={{ minWidth: 0 }}>
-                          <div style={{ fontWeight: 500, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <div key={tx.id} className="banking-row">
+                        <div className="banking-activity-left">
+                          <div className="banking-activity-name">
                             {tx.merchant || tx.description}
                           </div>
-                          <div className="text-muted" style={{ fontSize: '0.78rem' }}>
+                          <div className="banking-row-meta">
                             {formatDate(tx.date, 'short')}
                             {acc ? ` · ${acc.name}` : ''}
                             {tx.category ? ` · ${tx.category}` : ''}
                           </div>
                         </div>
-                        <div className="row-sm" style={{ flexShrink: 0 }}>
+                        <div className="banking-row-right">
                           {tx.pending ? <StatusBadge tone="warning">Pending</StatusBadge> : null}
-                          <span style={{ fontWeight: 600 }}>
+                          <span className="banking-row-amount">
                             <MoneyText amount={tx.amountCad} currency="CAD" signed colorize />
                           </span>
                         </div>

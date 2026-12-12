@@ -160,7 +160,7 @@
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.7rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -171,7 +171,7 @@
 
 .settings-inline-code {
   font-family: var(--font-mono);
-  font-size: 0.76rem;
+  font-size: var(--text-sm);
   padding: 1px 6px;
   border-radius: var(--radius-sm);
   background-color: var(--bg-surface);

@@ -43,6 +43,7 @@ const NAV_ITEMS: NavEntry[] = [
 
 const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
+  { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Invest', icon: TrendingUp },
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },

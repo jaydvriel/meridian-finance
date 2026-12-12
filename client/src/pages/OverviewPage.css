@@ -140,13 +140,13 @@
 }
 
 .overview-drag-popup-dates {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
 
 .overview-drag-popup-gap {
-  font-size: 0.725rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   margin-top: 2px;
   margin-bottom: 8px;
@@ -165,7 +165,7 @@
 
 .overview-drag-popup-endpoints {
   margin-top: 6px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   display: flex;
   align-items: center;

@@ -68,7 +68,7 @@
   border: 1px solid var(--border-hairline);
   background-color: var(--bg-subtle);
   color: var(--text-secondary);
-  font-size: 0.725rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   cursor: pointer;
   transition:
@@ -93,10 +93,10 @@
 
 .scroll-calendar-weekday {
   text-align: center;
-  font-size: 0.6875rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
+  text-transform: none;
   color: var(--text-muted);
 }
 
@@ -117,7 +117,7 @@
   border: 1px dashed var(--border-hairline);
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
   transition:

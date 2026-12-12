@@ -49,10 +49,10 @@
 }
 
 .salary-metric-label {
-  font-size: 0.725rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
+  text-transform: none;
   color: var(--text-muted);
 }
 
@@ -64,7 +64,7 @@
 }
 
 .salary-metric-sub {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
 
@@ -109,7 +109,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 10px 16px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
 }
 
@@ -169,10 +169,10 @@
 }
 
 .split-track-label {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.04em;
-  text-transform: uppercase;
+  text-transform: none;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -359,7 +359,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   flex-wrap: wrap;
 }
@@ -458,7 +458,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   flex-wrap: wrap;
 }
@@ -553,10 +553,10 @@
 }
 
 .budget-pace-eyebrow {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.05em;
-  text-transform: uppercase;
+  text-transform: none;
   color: var(--text-muted);
 }
 
@@ -621,7 +621,7 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-secondary);
   background-color: var(--bg-subtle);
@@ -707,7 +707,7 @@
   justify-content: space-between;
   align-items: center;
   margin-top: 8px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -726,7 +726,7 @@
 }
 
 .budget-pace-metric-label {
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -817,7 +817,7 @@
 }
 
 .budget-cat-expense-meta {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 

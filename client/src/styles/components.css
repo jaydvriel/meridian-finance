@@ -265,12 +265,12 @@
 }
 
 .field-hint {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
 .field-error {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--negative);
 }
 
@@ -987,7 +987,7 @@
   }
 
   .kpi-card-label {
-    font-size: 0.75rem;
+    font-size: var(--text-sm);
     line-height: 1.25;
   }
 
@@ -996,7 +996,7 @@
   }
 
   .kpi-card-meta {
-    font-size: 0.75rem;
+    font-size: var(--text-sm);
     gap: 4px;
   }
 
@@ -1067,7 +1067,7 @@
   }
 
   .mobile-list-subtitle {
-    font-size: 0.78125rem;
+    font-size: var(--text-sm);
     color: var(--text-muted);
     margin-top: 2px;
     line-height: 1.35;
@@ -1091,7 +1091,7 @@
     align-items: center;
     gap: 6px;
     flex-wrap: wrap;
-    font-size: 0.75rem;
+    font-size: var(--text-sm);
     color: var(--text-secondary);
   }
 

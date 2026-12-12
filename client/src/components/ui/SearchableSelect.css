@@ -160,6 +160,6 @@
 .searchable-select-empty {
   padding: 12px 10px;
   text-align: center;
-  font-size: 0.78125rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }

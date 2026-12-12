@@ -39,7 +39,7 @@
   box-shadow: var(--shadow-lg);
   color: var(--text-primary);
   font-family: var(--font-sans);
-  font-size: 0.78125rem;
+  font-size: var(--text-sm);
   font-weight: 400;
   line-height: 1.45;
   letter-spacing: 0;

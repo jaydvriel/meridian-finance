@@ -83,10 +83,10 @@
 }
 
 .sidebar-section-label {
-  font-size: 0.6875rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   letter-spacing: 0.08em;
-  text-transform: uppercase;
+  text-transform: none;
   color: var(--text-muted);
   padding: 8px 12px 6px;
 }
@@ -448,7 +448,7 @@
     padding: 5px 4px;
     border-radius: 20px;
     color: var(--text-secondary);
-    font-size: 0.725rem;
+    font-size: var(--text-sm);
     font-weight: 500;
     line-height: 1.1;
     text-align: center;
@@ -534,7 +534,7 @@
   }
 
   .mobile-topbar-user {
-    font-size: 0.75rem;
+    font-size: var(--text-sm);
     font-weight: 500;
     color: var(--text-muted);
     background-color: var(--bg-subtle);

@@ -45,7 +45,7 @@
 }
 
 .recommendations-subtitle {
-  font-size: 0.78125rem;
+  font-size: var(--text-sm);
   color: var(--text-secondary);
   margin-top: 1px;
 }
@@ -181,7 +181,7 @@
 }
 
 .recommendation-tx-date {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -206,7 +206,7 @@
   width: auto;
   min-width: 140px;
   height: 30px;
-  font-size: 0.78125rem;
+  font-size: var(--text-sm);
 }
 
 .recommendation-tx-amount {

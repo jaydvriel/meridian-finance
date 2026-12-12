@@ -2083,7 +2083,7 @@ export function BudgetPage() {
                                 onClick={() => startInlineLimitEdit(cat)}
                                 title={
                                   isYearly
-                                    ? `Annual limit (${cat.monthlyLimit}/mo × 12) — click to edit monthly limit`
+                                    ? `Annual limit (${cat.monthlyLimit}/mo × 12). Click to edit monthly limit.`
                                     : 'Click to quick-edit monthly limit'
                                 }
                               >

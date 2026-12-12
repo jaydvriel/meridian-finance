@@ -97,7 +97,7 @@
   border: 0;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   padding: 4px 10px;
   border-radius: var(--radius-pill);
@@ -115,7 +115,7 @@
   border: 0;
   background: transparent;
   color: var(--text-muted);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   font-weight: 500;
   cursor: pointer;
   padding: 4px 6px;
@@ -200,7 +200,7 @@
 }
 
 .date-range-hint {
-  font-size: 0.725rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   text-align: center;
 }
@@ -212,10 +212,10 @@
 }
 
 .date-range-weekday {
-  font-size: 0.6875rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-muted);
-  text-transform: uppercase;
+  text-transform: none;
 }
 
 .date-range-days {
@@ -277,7 +277,7 @@
   display: flex;
   flex-direction: column;
   gap: 3px;
-  font-size: 0.7rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   font-weight: 500;
 }

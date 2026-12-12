@@ -67,7 +67,7 @@
 
 .accounts-row-mask {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -101,7 +101,7 @@
 }
 
 .accounts-row-native {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -175,7 +175,7 @@
   border: 1px solid var(--border-strong);
   color: var(--text-primary);
   font-family: var(--font-mono);
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   display: inline-flex;
   align-items: center;
@@ -209,7 +209,7 @@
 
 .sync-token-code {
   font-family: var(--font-mono);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   background-color: var(--bg-surface);
   border-radius: var(--radius-sm);
   padding: 8px 10px;

@@ -141,7 +141,7 @@ input[type='date'] {
   font-family: var(--font-numeric);
   font-variant-numeric: tabular-nums;
   font-feature-settings: "tnum" 1;
-  transition: filter 0.15s ease;
+  transition: filter var(--transition-fast);
 }
 
 .privacy-blur-active .kpi-card-value .money-value,
@@ -150,7 +150,7 @@ input[type='date'] {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
-  transition: filter 0.15s ease;
+  transition: filter var(--transition-fast);
 }
 
 .privacy-blur-active .kpi-card:hover .kpi-card-value .money-value,

@@ -1,0 +1,130 @@
+/* Banking Page Styles — Flat Hairline Dividers & Token Scale */
+
+.banking-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: var(--space-4);
+}
+
+.banking-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.banking-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  padding: 14px 0;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.banking-row:first-child {
+  padding-top: 2px;
+}
+
+.banking-row:last-child {
+  border-bottom: 0;
+  padding-bottom: 2px;
+}
+
+.banking-row--stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.banking-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+
+.banking-row-title {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.banking-row-mask {
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.banking-row-meta {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.banking-row-right {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-shrink: 0;
+}
+
+.banking-row-amount-wrap {
+  text-align: right;
+}
+
+.banking-row-amount {
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.banking-row-subamount {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+}
+
+.banking-util-bar {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--border-hairline);
+  overflow: hidden;
+}
+
+.banking-util-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background-color: var(--accent-primary);
+  transition: width var(--transition-base);
+}
+
+.banking-util-fill.is-warning {
+  background-color: var(--warning);
+}
+
+.banking-util-fill.is-negative {
+  background-color: var(--negative);
+}
+
+.banking-activity-name {
+  font-size: var(--text-body);
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.banking-activity-left {
+  min-width: 0;
+  flex: 1;
+}
+
+@media (max-width: 640px) {
+  .banking-row-right {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .banking-row-amount-wrap {
+    text-align: left;
+  }
+}

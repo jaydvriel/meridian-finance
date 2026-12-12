@@ -73,7 +73,7 @@ function getAuditTagLabel(tag: TransactionAuditTag | null | undefined): string {
     case 'okay':
       return 'Okay';
     default:
-      return 'Audit —';
+      return 'Audit';
   }
 }
 
@@ -1204,7 +1204,7 @@ export function TransactionsPage() {
                         </span>
                         <span
                           className="recommendation-tx-name"
-                          title={`${tx.merchant || tx.description}${tx.description && tx.merchant && tx.description !== tx.merchant ? ` — ${tx.description}` : ''}`}
+                          title={`${tx.merchant || tx.description}${tx.description && tx.merchant && tx.description !== tx.merchant ? `: ${tx.description}` : ''}`}
                         >
                           {tx.merchant || tx.description}
                         </span>
@@ -1236,7 +1236,7 @@ export function TransactionsPage() {
                           onClick={() => void handleToggleTransfer(tx)}
                           title={
                             tx.isTransfer
-                              ? 'Currently marked as Transfer — click to unmark'
+                              ? 'Currently marked as Transfer. Click to unmark.'
                               : 'Mark as internal transfer'
                           }
                         >
@@ -1935,7 +1935,7 @@ export function TransactionsPage() {
                           );
                         }}
                       >
-                        <option value="">Audit —</option>
+                        <option value="">Audit</option>
                         <option value="remove">Remove</option>
                         <option value="review">Review</option>
                         <option value="okay">Okay</option>

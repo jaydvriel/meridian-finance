@@ -2905,7 +2905,7 @@ export function InvestmentsPage() {
         {deleteTarget ? (
           <p style={{ fontSize: '0.9rem', lineHeight: 1.5 }}>
             Remove{' '}
-            <strong className="font-mono">{deleteTarget.symbol}</strong> ({deleteTarget.name},{' '}
+            <strong className="tabular-nums">{deleteTarget.symbol}</strong> ({deleteTarget.name},{' '}
             <MoneyText amount={deleteTarget.marketValueCad} currency="CAD" />) from{' '}
             <strong>{deleteTarget.accountName}</strong>?
           </p>
