@@ -291,8 +291,21 @@ function subtractMonthsIso(isoDate: string, months: number): string {
   return `${targetYear}-${mm}-${dd}`;
 }
 
+function subtractDaysIso(isoDate: string, days: number): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const d = new Date(Date.UTC(Number(yStr), Number(mStr) - 1, Number(dStr) - days));
+  const yyyy = d.getUTCFullYear();
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 function getRangeStartDate(latestDate: string, range: TimeRange): string | null {
   switch (range) {
+    case '1D':
+      return subtractDaysIso(latestDate, 1);
+    case '1W':
+      return subtractDaysIso(latestDate, 7);
     case '1M':
       return subtractMonthsIso(latestDate, 1);
     case '3M':

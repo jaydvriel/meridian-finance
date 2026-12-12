@@ -69,6 +69,8 @@ type AllocationAngle = 'account' | 'currency' | 'asset' | 'sector';
 type RebalanceMode = 'buy_only' | 'full';
 
 const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<TimeRange>> = [
+  { value: '1D', label: '1D' },
+  { value: '1W', label: '1W' },
   { value: '1M', label: '1M' },
   { value: '3M', label: '3M' },
   { value: '6M', label: '6M' },
@@ -1019,6 +1021,7 @@ export function InvestmentsPage() {
                   />
                   <SegmentedControl
                     size="sm"
+                    className="timeline-pill-scroll"
                     ariaLabel="Performance time range"
                     options={TIME_RANGE_OPTIONS}
                     value={range}

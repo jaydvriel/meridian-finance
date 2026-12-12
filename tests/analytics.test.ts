@@ -849,3 +849,21 @@ describe('calculatePayrollDeductions', () => {
   });
 });
 
+describe('computePerformanceSeries short ranges (1D & 1W)', () => {
+  const snapshots: PortfolioSnapshot[] = [
+    { id: 's1', workspace: 'demo', date: '2026-12-01', totalValueCad: 10000, contributionsCad: 9000, marketGainCad: 1000 },
+    { id: 's2', workspace: 'demo', date: '2026-12-04', totalValueCad: 10150, contributionsCad: 9000, marketGainCad: 1150 },
+    { id: 's3', workspace: 'demo', date: '2026-12-10', totalValueCad: 10300, contributionsCad: 9000, marketGainCad: 1300 },
+    { id: 's4', workspace: 'demo', date: '2026-12-11', totalValueCad: 10400, contributionsCad: 9000, marketGainCad: 1400 },
+  ];
+
+  it('filters to last 1 day for 1D and last 7 days for 1W', () => {
+    const oneDay = computePerformanceSeries(snapshots, [], [], '1D');
+    expect(oneDay.map((p) => p.date)).toEqual(['2026-12-10', '2026-12-11']);
+
+    const oneWeek = computePerformanceSeries(snapshots, [], [], '1W');
+    expect(oneWeek.map((p) => p.date)).toEqual(['2026-12-04', '2026-12-10', '2026-12-11']);
+  });
+});
+
+

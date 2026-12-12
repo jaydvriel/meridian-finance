@@ -21,7 +21,7 @@ export type AccountSubtype =
 
 export type TransactionBucket = 'needs' | 'wants' | 'savings' | 'income' | 'transfer';
 
-export type TimeRange = '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
+export type TimeRange = '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
 
 export type ImportSourceType = 'nbc_csv' | 'nbc_ofx' | 'nbdb_csv' | 'generic_csv';
 

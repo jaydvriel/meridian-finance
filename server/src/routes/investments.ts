@@ -62,7 +62,7 @@ function mapSnapshotRow(row: Record<string, unknown>): PortfolioSnapshot {
   };
 }
 
-const rangeSchema = z.enum(['1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
+const rangeSchema = z.enum(['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
 
 const createHoldingSchema = z.object({
   accountId: z.string().min(1),
