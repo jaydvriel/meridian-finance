@@ -291,6 +291,36 @@ export function initSchema(db: DatabaseSync): void {
   `);
 
   migrateWorkspaceCheckConstraints(db);
+  backfillSavingsTransfersBucket(db);
+}
+
+function backfillSavingsTransfersBucket(db: DatabaseSync): void {
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `UPDATE transactions
+     SET bucket = 'savings',
+         updated_at = ?
+     WHERE bucket != 'savings'
+       AND (
+         LOWER(category) LIKE '%saving%'
+         OR (
+           (is_transfer = 1 OR bucket = 'transfer')
+           AND (
+             LOWER(merchant) LIKE '%tfsa%'
+             OR LOWER(description) LIKE '%tfsa%'
+             OR LOWER(merchant) LIKE '%celi%'
+             OR LOWER(description) LIKE '%celi%'
+             OR account_id IN (SELECT id FROM accounts WHERE subtype = 'tfsa')
+             OR transfer_pair_id IN (
+               SELECT t2.id
+               FROM transactions t2
+               JOIN accounts a2 ON a2.id = t2.account_id
+               WHERE a2.subtype = 'tfsa'
+             )
+           )
+         )
+       )`,
+  ).run(nowIso);
 }
 
 function migrateWorkspaceCheckConstraints(db: DatabaseSync): void {
