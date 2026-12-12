@@ -43,7 +43,7 @@ const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Invest', icon: TrendingUp },
-  { to: '/planner', label: 'Planner', icon: Compass },
+  { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
 ];
 
 export function Layout({ children }: { children: ReactNode }) {
