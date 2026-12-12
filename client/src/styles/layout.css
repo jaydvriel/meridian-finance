@@ -197,6 +197,13 @@
   display: none;
 }
 
+.btn.mobile-menu-btn:active,
+.btn.mobile-menu-btn:focus {
+  background-color: transparent;
+  box-shadow: none;
+  outline: none;
+}
+
 .topbar-workspace-context {
   display: flex;
   align-items: center;
