@@ -159,8 +159,59 @@
 }
 
 .perf-chart-wrap {
+  position: relative;
   width: 100%;
   height: 300px;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.perf-drag-popup {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  min-width: 215px;
+  max-width: 265px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: 10px 13px;
+  font-size: 0.8125rem;
+}
+
+.perf-drag-popup-dates {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.perf-drag-popup-gap {
+  font-size: 0.725rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.perf-drag-popup-delta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.perf-drag-popup-endpoints {
+  margin-top: 6px;
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 /* Custom Editorial Chart Tooltip */

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Area,
@@ -11,6 +11,7 @@ import {
   LineChart,
   Pie,
   PieChart,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -57,6 +58,7 @@ import {
 import { useApp } from '../context/AppContext';
 import {
   formatCompactCurrency,
+  formatCurrency,
   formatDate,
   formatNumber,
   formatPct,
@@ -537,6 +539,98 @@ export function InvestmentsPage() {
       endDate: last.date,
     };
   }, [data]);
+
+  const perfChartWrapRef = useRef<HTMLDivElement | null>(null);
+  const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 40, y: 40 });
+  const [dragState, setDragState] = useState<{
+    active: boolean;
+    startDate: string;
+    endDate: string;
+    mouseX: number;
+    mouseY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!dragState?.active) return;
+    const handleWindowMouseUp = () => {
+      setDragState(null);
+    };
+    window.addEventListener('mouseup', handleWindowMouseUp);
+    return () => {
+      window.removeEventListener('mouseup', handleWindowMouseUp);
+    };
+  }, [dragState?.active]);
+
+  const dragSummary = useMemo(() => {
+    if (!dragState?.active || !data || data.performanceSeries.length === 0) {
+      return null;
+    }
+    const [fromIso, toIso] =
+      dragState.startDate <= dragState.endDate
+        ? [dragState.startDate, dragState.endDate]
+        : [dragState.endDate, dragState.startDate];
+
+    const fromPt = data.performanceSeries.find((p) => p.date === fromIso);
+    const toPt = data.performanceSeries.find((p) => p.date === toIso);
+    if (!fromPt || !toPt) return null;
+
+    // Human-readable time gap
+    const [fy, fm, fd] = fromIso.split('-').map(Number);
+    const [ty, tm, td] = toIso.split('-').map(Number);
+    const fromUtc = Date.UTC(fy, fm - 1, fd);
+    const toUtc = Date.UTC(ty, tm - 1, td);
+    const totalDays = Math.max(0, Math.round((toUtc - fromUtc) / 86400000));
+
+    let timeGapLabel = 'Same day';
+    if (totalDays === 1) {
+      timeGapLabel = '1 day';
+    } else if (totalDays < 14) {
+      timeGapLabel = `${totalDays} days`;
+    } else if (totalDays < 60) {
+      const weeks = Math.floor(totalDays / 7);
+      const remDays = totalDays % 7;
+      timeGapLabel =
+        remDays > 0
+          ? `${weeks} week${weeks === 1 ? '' : 's'}, ${remDays} day${remDays === 1 ? '' : 's'}`
+          : `${weeks} week${weeks === 1 ? '' : 's'}`;
+    } else if (totalDays < 365) {
+      const months = Math.floor(totalDays / 30.4375);
+      const remDays = Math.round(totalDays - months * 30.4375);
+      timeGapLabel =
+        remDays > 0
+          ? `${months} month${months === 1 ? '' : 's'}, ${remDays} day${remDays === 1 ? '' : 's'}`
+          : `${months} month${months === 1 ? '' : 's'}`;
+    } else {
+      const years = Math.floor(totalDays / 365.25);
+      const remMonths = Math.round((totalDays - years * 365.25) / 30.4375);
+      timeGapLabel =
+        remMonths > 0
+          ? `${years} year${years === 1 ? '' : 's'}, ${remMonths} month${remMonths === 1 ? '' : 's'}`
+          : `${years} year${years === 1 ? '' : 's'}`;
+    }
+
+    const startVal = fromPt.portfolioValueCad;
+    const endVal = toPt.portfolioValueCad;
+    const diffVal = endVal - startVal;
+    const diffPct = startVal > 0 ? (diffVal / startVal) * 100 : 0;
+
+    const startRet = fromPt.portfolioReturnPct;
+    const endRet = toPt.portfolioReturnPct;
+    const diffRet = endRet - startRet;
+
+    return {
+      fromIso,
+      toIso,
+      timeGapLabel,
+      startVal,
+      endVal,
+      diffVal,
+      diffPct,
+      startRet,
+      endRet,
+      diffRet,
+    };
+  }, [dragState, data]);
 
   const handleRefreshQuotes = async () => {
     setRefreshingQuotes(true);
@@ -1164,12 +1258,136 @@ export function InvestmentsPage() {
                       ) : null}
                     </div>
 
-                    <div className="perf-chart-wrap">
+                    <div
+                      ref={perfChartWrapRef}
+                      className="perf-chart-wrap"
+                      onMouseMove={(e) => {
+                        if (!perfChartWrapRef.current) return;
+                        const rect = perfChartWrapRef.current.getBoundingClientRect();
+                        const x = e.clientX - rect.left;
+                        const y = e.clientY - rect.top;
+                        lastMousePosRef.current = { x, y };
+                        if (!dragState?.active) return;
+                        setDragState((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                mouseX: x,
+                                mouseY: y,
+                              }
+                            : null,
+                        );
+                      }}
+                      onMouseLeave={() => setDragState(null)}
+                    >
+                      {dragSummary && dragState ? (
+                        <div
+                          className="perf-drag-popup"
+                          style={{
+                            left: Math.max(
+                              8,
+                              Math.min(
+                                (perfChartWrapRef.current?.clientWidth ?? 600) - 245,
+                                dragState.mouseX + 14,
+                              ),
+                            ),
+                            top: Math.max(
+                              8,
+                              Math.min(
+                                (perfChartWrapRef.current?.clientHeight ?? 300) - 115,
+                                dragState.mouseY - 24,
+                              ),
+                            ),
+                          }}
+                        >
+                          <div className="perf-drag-popup-dates tabular-nums">
+                            {formatDate(dragSummary.fromIso, 'short')} →{' '}
+                            {formatDate(dragSummary.toIso, 'short')}
+                          </div>
+                          <div className="perf-drag-popup-gap">{dragSummary.timeGapLabel}</div>
+
+                          {perfMode === 'value' ? (
+                            <>
+                              <div className="perf-drag-popup-delta tabular-nums">
+                                <span
+                                  className={
+                                    dragSummary.diffVal > 0
+                                      ? 'text-positive'
+                                      : dragSummary.diffVal < 0
+                                        ? 'text-negative'
+                                        : ''
+                                  }
+                                >
+                                  {dragSummary.diffVal >= 0 ? '+' : ''}
+                                  {formatCurrency(dragSummary.diffVal, 'CAD')}
+                                </span>
+                                <span
+                                  className={
+                                    dragSummary.diffPct > 0
+                                      ? 'text-positive'
+                                      : dragSummary.diffPct < 0
+                                        ? 'text-negative'
+                                        : 'text-muted'
+                                  }
+                                >
+                                  {formatPct(dragSummary.diffPct, true, 2)}
+                                </span>
+                              </div>
+                              <div className="perf-drag-popup-endpoints tabular-nums">
+                                <span>{formatCurrency(dragSummary.startVal, 'CAD')}</span>
+                                <span>→</span>
+                                <span>{formatCurrency(dragSummary.endVal, 'CAD')}</span>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <div className="perf-drag-popup-delta tabular-nums">
+                                <span
+                                  className={
+                                    dragSummary.diffRet > 0
+                                      ? 'text-positive'
+                                      : dragSummary.diffRet < 0
+                                        ? 'text-negative'
+                                        : ''
+                                  }
+                                >
+                                  {formatPct(dragSummary.diffRet, true, 2)} pts
+                                </span>
+                              </div>
+                              <div className="perf-drag-popup-endpoints tabular-nums">
+                                <span>{formatPct(dragSummary.startRet, true, 2)}</span>
+                                <span>→</span>
+                                <span>{formatPct(dragSummary.endRet, true, 2)}</span>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      ) : null}
+
                       <ResponsiveContainer width="100%" height="100%">
                         {perfMode === 'value' ? (
                           <AreaChart
                             data={data.performanceSeries}
                             margin={{ top: 8, right: 10, left: 4, bottom: 2 }}
+                            onMouseDown={(state) => {
+                              if (!state?.activeLabel) return;
+                              const label = String(state.activeLabel);
+                              setDragState({
+                                active: true,
+                                startDate: label,
+                                endDate: label,
+                                mouseX: lastMousePosRef.current.x,
+                                mouseY: lastMousePosRef.current.y,
+                              });
+                            }}
+                            onMouseMove={(state) => {
+                              if (!dragState?.active || !state?.activeLabel) return;
+                              const nextEnd = String(state.activeLabel);
+                              setDragState((prev) =>
+                                prev ? { ...prev, endDate: nextEnd } : null,
+                              );
+                            }}
+                            onMouseUp={() => setDragState(null)}
                           >
                             <defs>
                               <linearGradient id="meridianPortfolioFill" x1="0" y1="0" x2="0" y2="1">
@@ -1200,7 +1418,19 @@ export function InvestmentsPage() {
                               width={70}
                               domain={['auto', 'auto']}
                             />
-                            <Tooltip content={<PerformanceTooltip mode="value" />} />
+                            {!dragState?.active ? (
+                              <Tooltip content={<PerformanceTooltip mode="value" />} />
+                            ) : null}
+                            {dragSummary ? (
+                              <ReferenceArea
+                                x1={dragSummary.fromIso}
+                                x2={dragSummary.toIso}
+                                fill="var(--accent-primary)"
+                                fillOpacity={0.14}
+                                stroke="var(--accent-primary)"
+                                strokeOpacity={0.35}
+                              />
+                            ) : null}
                             <Area
                               type="monotone"
                               dataKey="portfolioValueCad"
@@ -1229,6 +1459,25 @@ export function InvestmentsPage() {
                           <LineChart
                             data={data.performanceSeries}
                             margin={{ top: 8, right: 10, left: 4, bottom: 2 }}
+                            onMouseDown={(state) => {
+                              if (!state?.activeLabel) return;
+                              const label = String(state.activeLabel);
+                              setDragState({
+                                active: true,
+                                startDate: label,
+                                endDate: label,
+                                mouseX: lastMousePosRef.current.x,
+                                mouseY: lastMousePosRef.current.y,
+                              });
+                            }}
+                            onMouseMove={(state) => {
+                              if (!dragState?.active || !state?.activeLabel) return;
+                              const nextEnd = String(state.activeLabel);
+                              setDragState((prev) =>
+                                prev ? { ...prev, endDate: nextEnd } : null,
+                              );
+                            }}
+                            onMouseUp={() => setDragState(null)}
                           >
                             <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
                             <ReferenceLine
@@ -1254,7 +1503,19 @@ export function InvestmentsPage() {
                               width={58}
                               domain={['auto', 'auto']}
                             />
-                            <Tooltip content={<PerformanceTooltip mode="benchmark" />} />
+                            {!dragState?.active ? (
+                              <Tooltip content={<PerformanceTooltip mode="benchmark" />} />
+                            ) : null}
+                            {dragSummary ? (
+                              <ReferenceArea
+                                x1={dragSummary.fromIso}
+                                x2={dragSummary.toIso}
+                                fill="var(--accent-primary)"
+                                fillOpacity={0.14}
+                                stroke="var(--accent-primary)"
+                                strokeOpacity={0.35}
+                              />
+                            ) : null}
                             <Line
                               type="monotone"
                               dataKey="portfolioReturnPct"
