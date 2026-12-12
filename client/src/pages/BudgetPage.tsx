@@ -1352,6 +1352,7 @@ export function BudgetPage() {
             <MonthYearPopover
               value={month}
               currentYear={Number(defaultAsOfDate.slice(0, 4)) || undefined}
+              currentMonth={defaultMonth}
               onSelectPeriod={(nextPeriod) => {
                 setMonth(nextPeriod);
                 setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));

@@ -6,8 +6,10 @@ export interface MonthYearPopoverProps {
   /** Period string: 'YYYY-MM', 'YYYY', 'YYYY-YTD', or 'YYYY-MM-DD..YYYY-MM-DD' */
   value: string;
   onSelectPeriod: (nextPeriod: string) => void;
-  /** Ongoing calendar year used for the YTD quick option (defaults to local current year) */
+  /** Ongoing calendar year used for YTD and the Year tab (defaults to local current year) */
   currentYear?: number;
+  /** Current month ('YYYY-MM') selected by the Today button (defaults to local current month) */
+  currentMonth?: string;
   ariaLabel?: string;
 }
 
@@ -89,15 +91,31 @@ function formatTriggerLabel(value: string): string {
   return value;
 }
 
+function computeYearPageOffset(targetYear: number, ongoingYear: number): number {
+  if (targetYear > ongoingYear) {
+    return Math.floor((targetYear - ongoingYear - 1) / 12) + 1;
+  }
+  if (targetYear < ongoingYear - 10) {
+    return -Math.floor((ongoingYear - 11 - targetYear) / 12) - 1;
+  }
+  return 0;
+}
+
+type YearGridCell =
+  | { kind: 'year'; year: number; key: string }
+  | { kind: 'ytd'; year: number; key: string };
+
 export function MonthYearPopover({
   value,
   onSelectPeriod,
   currentYear,
+  currentMonth: currentMonthProp,
   ariaLabel = 'Select budget period',
 }: MonthYearPopoverProps) {
   const todayIso = useMemo(() => getTodayIso(), []);
   const ongoingYear = currentYear ?? Number(todayIso.slice(0, 4));
-  const currentMonth = Number(todayIso.slice(5, 7));
+  const localCurrentMonth = Number(todayIso.slice(5, 7));
+  const todayMonthPeriod = currentMonthProp ?? `${ongoingYear}-${pad2(localCurrentMonth)}`;
 
   const parsedRange = useMemo(() => parseRangeValue(value), [value]);
   const ytdSelected = isYtdValue(value);
@@ -111,6 +129,9 @@ export function MonthYearPopover({
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<PickerMode>(initialMode);
   const [browseYear, setBrowseYear] = useState<number>(parsedYear);
+  const [yearPageOffset, setYearPageOffset] = useState<number>(() =>
+    computeYearPageOffset(parsedYear, ongoingYear),
+  );
 
   // Calendar range picker state
   const [calYear, setCalYear] = useState<number>(() =>
@@ -118,8 +139,8 @@ export function MonthYearPopover({
   );
   const [calMonth, setCalMonth] = useState<number>(() =>
     parsedRange
-      ? Number(parsedRange.from.slice(5, 7)) || currentMonth
-      : parsedMonth ?? currentMonth,
+      ? Number(parsedRange.from.slice(5, 7)) || localCurrentMonth
+      : parsedMonth ?? localCurrentMonth,
   );
   const [pickingStart, setPickingStart] = useState<string | null>(null);
   const [draftFrom, setDraftFrom] = useState<string>(parsedRange?.from ?? '');
@@ -133,6 +154,7 @@ export function MonthYearPopover({
     prevOpenRef.current = open;
     if (!justOpened) return;
     setBrowseYear(parsedYear);
+    setYearPageOffset(computeYearPageOffset(parsedYear, ongoingYear));
     setMode(parsedRange ? 'range' : isYearTabValue ? 'year' : 'months');
     setPickingStart(null);
     if (parsedRange) {
@@ -146,9 +168,9 @@ export function MonthYearPopover({
       setDraftFrom('');
       setDraftTo('');
       setCalYear(parsedYear);
-      setCalMonth(parsedMonth ?? currentMonth);
+      setCalMonth(parsedMonth ?? localCurrentMonth);
     }
-  }, [open, parsedYear, parsedMonth, parsedRange, isYearTabValue, currentMonth]);
+  }, [open, parsedYear, parsedMonth, parsedRange, isYearTabValue, localCurrentMonth, ongoingYear]);
 
   useEffect(() => {
     if (!open) return;
@@ -175,12 +197,38 @@ export function MonthYearPopover({
   const triggerLabel = useMemo(() => formatTriggerLabel(value), [value]);
   const ongoingYtdPeriod = `${ongoingYear}-YTD`;
   const isOngoingYtdActive = ytdSelected && parsedYear === ongoingYear;
+  const isTodayActive = value === todayMonthPeriod;
 
-  const yearStart = Math.floor(browseYear / 12) * 12;
-  const yearChoices = useMemo(
-    () => Array.from({ length: 12 }, (_, idx) => yearStart + idx),
-    [yearStart],
-  );
+  // Chronological year grid:
+  // Page 0 ends with [ongoingYear - 1, YTD, ongoingYear] (the past, this year so far, whole year).
+  const { yearRangeLabel, yearCells } = useMemo(() => {
+    if (yearPageOffset === 0) {
+      const start = ongoingYear - 10;
+      const cells: YearGridCell[] = [];
+      for (let yr = start; yr <= ongoingYear - 1; yr += 1) {
+        cells.push({ kind: 'year', year: yr, key: `y-${yr}` });
+      }
+      cells.push({ kind: 'ytd', year: ongoingYear, key: `ytd-${ongoingYear}` });
+      cells.push({ kind: 'year', year: ongoingYear, key: `y-${ongoingYear}` });
+      return { yearRangeLabel: `${start}–${ongoingYear}`, yearCells: cells };
+    }
+    if (yearPageOffset < 0) {
+      const end = ongoingYear - 11 + (yearPageOffset + 1) * 12;
+      const start = end - 11;
+      const cells: YearGridCell[] = Array.from({ length: 12 }, (_, idx) => {
+        const yr = start + idx;
+        return { kind: 'year', year: yr, key: `y-${yr}` };
+      });
+      return { yearRangeLabel: `${start}–${end}`, yearCells: cells };
+    }
+    const start = ongoingYear + 1 + (yearPageOffset - 1) * 12;
+    const end = start + 11;
+    const cells: YearGridCell[] = Array.from({ length: 12 }, (_, idx) => {
+      const yr = start + idx;
+      return { kind: 'year', year: yr, key: `y-${yr}` };
+    });
+    return { yearRangeLabel: `${start}–${end}`, yearCells: cells };
+  }, [yearPageOffset, ongoingYear]);
 
   const calendarGrid = useMemo(() => {
     const firstDay = new Date(Date.UTC(calYear, calMonth - 1, 1));
@@ -276,14 +324,14 @@ export function MonthYearPopover({
             </div>
             <button
               type="button"
-              className={`date-range-ytd-btn${isOngoingYtdActive ? ' is-active' : ''}`}
+              className={`date-range-ytd-btn${isTodayActive ? ' is-active' : ''}`}
               onClick={() => {
-                onSelectPeriod(ongoingYtdPeriod);
+                onSelectPeriod(todayMonthPeriod);
                 setOpen(false);
               }}
-              title={`View ${ongoingYear} year-to-date budget`}
+              title="View budget for the current month"
             >
-              YTD
+              Today
             </button>
           </div>
 
@@ -339,18 +387,16 @@ export function MonthYearPopover({
                 <button
                   type="button"
                   className="date-range-nav-btn"
-                  onClick={() => setBrowseYear((y) => y - 12)}
+                  onClick={() => setYearPageOffset((o) => o - 1)}
                   aria-label="Previous years"
                 >
                   <ChevronLeft size={15} />
                 </button>
-                <span className="date-range-year-label tabular-nums">
-                  {yearStart}–{yearStart + 11}
-                </span>
+                <span className="date-range-year-label tabular-nums">{yearRangeLabel}</span>
                 <button
                   type="button"
                   className="date-range-nav-btn"
-                  onClick={() => setBrowseYear((y) => y + 12)}
+                  onClick={() => setYearPageOffset((o) => o + 1)}
                   aria-label="Next years"
                 >
                   <ChevronRight size={15} />
@@ -358,19 +404,35 @@ export function MonthYearPopover({
               </div>
 
               <div className="date-range-months-grid">
-                {yearChoices.map((yr) => {
-                  const isActive = yearlySelected && parsedYear === yr;
+                {yearCells.map((cell) => {
+                  if (cell.kind === 'ytd') {
+                    return (
+                      <button
+                        key={cell.key}
+                        type="button"
+                        className={`date-range-month-btn${isOngoingYtdActive ? ' is-active' : ''}`}
+                        onClick={() => {
+                          onSelectPeriod(ongoingYtdPeriod);
+                          setOpen(false);
+                        }}
+                        title={`${cell.year} year-to-date`}
+                      >
+                        YTD
+                      </button>
+                    );
+                  }
+                  const isActive = yearlySelected && parsedYear === cell.year;
                   return (
                     <button
-                      key={yr}
+                      key={cell.key}
                       type="button"
                       className={`date-range-month-btn tabular-nums${isActive ? ' is-active' : ''}`}
                       onClick={() => {
-                        onSelectPeriod(String(yr));
+                        onSelectPeriod(String(cell.year));
                         setOpen(false);
                       }}
                     >
-                      {yr}
+                      {cell.year}
                     </button>
                   );
                 })}
