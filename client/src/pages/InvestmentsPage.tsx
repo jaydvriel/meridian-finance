@@ -1421,9 +1421,17 @@ export function InvestmentsPage() {
                               <ReferenceArea
                                 x1={dragSummary.fromIso}
                                 x2={dragSummary.toIso}
-                                fill="var(--accent-primary)"
+                                fill={
+                                  dragSummary.diffVal < 0
+                                    ? 'var(--negative)'
+                                    : 'var(--accent-primary)'
+                                }
                                 fillOpacity={0.14}
-                                stroke="var(--accent-primary)"
+                                stroke={
+                                  dragSummary.diffVal < 0
+                                    ? 'var(--negative)'
+                                    : 'var(--accent-primary)'
+                                }
                                 strokeOpacity={0.35}
                               />
                             ) : null}
@@ -1510,9 +1518,17 @@ export function InvestmentsPage() {
                               <ReferenceArea
                                 x1={dragSummary.fromIso}
                                 x2={dragSummary.toIso}
-                                fill="var(--accent-primary)"
+                                fill={
+                                  dragSummary.diffRet < 0
+                                    ? 'var(--negative)'
+                                    : 'var(--accent-primary)'
+                                }
                                 fillOpacity={0.14}
-                                stroke="var(--accent-primary)"
+                                stroke={
+                                  dragSummary.diffRet < 0
+                                    ? 'var(--negative)'
+                                    : 'var(--accent-primary)'
+                                }
                                 strokeOpacity={0.35}
                               />
                             ) : null}
