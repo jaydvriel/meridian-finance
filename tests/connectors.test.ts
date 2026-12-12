@@ -250,6 +250,139 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     expect('products' in updatePayload).toBe(false);
   });
 
+  it('saves Plaid accounts and balances immediately when /transactions/sync returns PRODUCT_NOT_READY, then imports transactions on retry', async () => {
+    saveApiCredentials(db, {
+      plaidClientId: 'client-prod',
+      plaidSecret: 'secret-prod',
+      plaidEnv: 'production',
+    });
+
+    let txSyncCall = 0;
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+
+      if (url.endsWith('/item/public_token/exchange')) {
+        return new Response(
+          JSON.stringify({
+            access_token: 'access-prod-nbc-token',
+            item_id: 'item-nbc-not-ready',
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/accounts/get')) {
+        return new Response(
+          JSON.stringify({
+            accounts: [
+              {
+                account_id: 'nbc-chq-1',
+                name: 'NBC Chequing',
+                mask: '1011',
+                type: 'depository',
+                subtype: 'checking',
+                balances: { current: null, available: 1845.5, iso_currency_code: 'CAD' },
+              },
+              {
+                account_id: 'nbc-sav-1',
+                name: 'NBC High Interest Savings',
+                mask: '2022',
+                type: 'depository',
+                subtype: 'savings',
+                balances: { current: 4200, iso_currency_code: 'CAD' },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+
+      if (url.endsWith('/transactions/sync')) {
+        txSyncCall += 1;
+        if (txSyncCall === 1) {
+          return new Response(
+            JSON.stringify({
+              error_type: 'ITEM_ERROR',
+              error_code: 'PRODUCT_NOT_READY',
+              error_message: 'the requested product is not yet ready',
+            }),
+            { status: 400 },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            added: [
+              {
+                transaction_id: 'ptx-ready-1',
+                account_id: 'nbc-chq-1',
+                amount: 48.25,
+                iso_currency_code: 'CAD',
+                date: '2026-12-11',
+                name: 'METRO MARCHE',
+                pending: false,
+              },
+            ],
+            modified: [],
+            removed: [],
+            next_cursor: 'cursor-ready-1',
+            has_more: false,
+          }),
+          { status: 200 },
+        );
+      }
+
+      return new Response(JSON.stringify({ error_message: 'Unexpected route' }), { status: 404 });
+    }) as typeof fetch;
+
+    const firstSync = await exchangePublicToken(db, {
+      workspace: 'live',
+      publicToken: 'public-prod-1',
+      institutionId: 'ins_nbc_ca',
+      institutionName: 'National Bank of Canada',
+    });
+
+    expect(firstSync.connection.status).toBe('connected');
+    expect(firstSync.accountsSynced).toBe(2);
+    expect(firstSync.transactionsSynced).toBe(0);
+    expect(firstSync.connection.lastError).toMatch(/30 seconds/i);
+
+    const chq = db
+      .prepare(
+        `SELECT balance FROM accounts WHERE workspace = 'live' AND external_account_id = 'nbc-chq-1'`,
+      )
+      .get() as { balance: number };
+    const sav = db
+      .prepare(
+        `SELECT balance FROM accounts WHERE workspace = 'live' AND external_account_id = 'nbc-sav-1'`,
+      )
+      .get() as { balance: number };
+    expect(chq.balance).toBe(1845.5);
+    expect(sav.balance).toBe(4200);
+
+    const connAfterFirst = db
+      .prepare(`SELECT cursor FROM connections WHERE id = ?`)
+      .get(firstSync.connection.id) as { cursor: string | null };
+    expect(connAfterFirst.cursor).toBeNull();
+
+    const retrySync = await syncPlaidConnection(db, firstSync.connection.id);
+    expect(retrySync.connection.status).toBe('connected');
+    expect(retrySync.transactionsSynced).toBe(1);
+    expect(retrySync.connection.lastError).toBeNull();
+
+    const importedTx = db
+      .prepare(
+        `SELECT amount FROM transactions WHERE workspace = 'live' AND external_tx_id = 'ptx-ready-1'`,
+      )
+      .get() as { amount: number };
+    expect(importedTx.amount).toBe(-48.25);
+
+    const connAfterRetry = db
+      .prepare(`SELECT cursor FROM connections WHERE id = ?`)
+      .get(firstSync.connection.id) as { cursor: string | null };
+    expect(connAfterRetry.cursor).toBe('cursor-ready-1');
+  });
+
   it('computes SnapTrade HMAC-SHA256 signature accurately and syncs accounts, holdings (preserving target_weight), and activities', async () => {
     const consumerKey = 'my-secret-consumer-key';
     const sig = signSnapTradeRequest(

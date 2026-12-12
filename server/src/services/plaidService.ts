@@ -796,7 +796,9 @@ export async function syncPlaidConnection(
   }
 
   // Paginated /transactions/sync loop
-  let cursor = conn.cursor || undefined;
+  const initialCursor = conn.cursor || undefined;
+  let cursor = initialCursor;
+  let txPendingNote: string | null = null;
   const addedTxs: PlaidTransactionPayload[] = [];
   const modifiedTxs: PlaidTransactionPayload[] = [];
   const removedTxIds: string[] = [];
@@ -839,11 +841,24 @@ export async function syncPlaidConnection(
     if (err instanceof PlaidApiRequestError && err.errorCode === 'ITEM_LOGIN_REQUIRED') {
       return markNeedsReauth(err.message);
     }
-    const msg = err instanceof Error ? err.message : 'Failed to sync Plaid transactions';
-    db.prepare(
-      `UPDATE connections SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?`,
-    ).run(msg, now, conn.id);
-    throw new ConnectorError(502, 'PLAID_SYNC_FAILED', msg);
+    if (
+      err instanceof PlaidApiRequestError &&
+      (err.errorCode === 'PRODUCT_NOT_READY' ||
+        err.errorCode === 'TRANSACTIONS_SYNC_MUTATION_DURING_PAGINATION')
+    ) {
+      addedTxs.length = 0;
+      modifiedTxs.length = 0;
+      removedTxIds.length = 0;
+      cursor = initialCursor;
+      txPendingNote =
+        'Accounts & balances synced. Bank transactions are still preparing — click Sync Now again in ~30 seconds.';
+    } else {
+      const msg = err instanceof Error ? err.message : 'Failed to sync Plaid transactions';
+      db.prepare(
+        `UPDATE connections SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?`,
+      ).run(msg, now, conn.id);
+      throw new ConnectorError(502, 'PLAID_SYNC_FAILED', msg);
+    }
   }
 
   const fxRate = getEffectiveFxRate(db).rate;
@@ -861,7 +876,7 @@ export async function syncPlaidConnection(
         'USD'
           ? 'USD'
           : 'CAD';
-      const rawCurrent = Number(acct.balances?.current ?? 0);
+      const rawCurrent = Number(acct.balances?.current ?? acct.balances?.available ?? 0);
       const balance =
         accountClass === 'credit' || accountClass === 'liability'
           ? round2(rawCurrent > 0 ? -rawCurrent : rawCurrent)
@@ -1039,9 +1054,9 @@ export async function syncPlaidConnection(
 
     db.prepare(`
       UPDATE connections
-      SET status = 'connected', cursor = ?, last_sync_at = ?, last_error = NULL, updated_at = ?
+      SET status = 'connected', cursor = ?, last_sync_at = ?, last_error = ?, updated_at = ?
       WHERE id = ?
-    `).run(cursor ?? conn.cursor ?? null, now, now, conn.id);
+    `).run(cursor ?? conn.cursor ?? null, now, txPendingNote, now, conn.id);
   });
 
   const refreshed = normalizeRow<ConnectionRow>(
