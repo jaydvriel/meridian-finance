@@ -648,21 +648,29 @@ export function AccountsPage() {
   };
 
   // Account Totals & Groups
+  const isAccountHidden = useCallback(
+    (acc: DashboardAccountSummary) =>
+      acc.isHidden ||
+      (!fhsaEligible &&
+        (acc.subtype === 'fhsa' || acc.name.toLowerCase().includes('fhsa'))),
+    [fhsaEligible],
+  );
+
   const visibleAccounts = useMemo(
-    () => (showHidden ? accounts : accounts.filter((a) => !a.isHidden)),
-    [accounts, showHidden],
+    () => (showHidden ? accounts : accounts.filter((a) => !isAccountHidden(a))),
+    [accounts, showHidden, isAccountHidden],
   );
 
   const hiddenCount = useMemo(
-    () => accounts.filter((a) => a.isHidden).length,
-    [accounts],
+    () => accounts.filter((a) => isAccountHidden(a)).length,
+    [accounts, isAccountHidden],
   );
 
   const totals = useMemo(() => {
     let assetsCad = 0;
     let liabilitiesCad = 0;
     for (const acc of accounts) {
-      if (acc.isHidden) continue;
+      if (isAccountHidden(acc)) continue;
       if (acc.totalValueCad >= 0) assetsCad += acc.totalValueCad;
       else liabilitiesCad += Math.abs(acc.totalValueCad);
     }
@@ -670,9 +678,9 @@ export function AccountsPage() {
       assetsCad,
       liabilitiesCad,
       netCad: assetsCad - liabilitiesCad,
-      activeCount: accounts.filter((a) => !a.isHidden).length,
+      activeCount: accounts.filter((a) => !isAccountHidden(a)).length,
     };
-  }, [accounts]);
+  }, [accounts, isAccountHidden]);
 
   const groupedAccounts = useMemo(() => {
     return ACCOUNT_CLASS_GROUPS.map((group) => {

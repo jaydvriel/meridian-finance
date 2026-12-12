@@ -924,6 +924,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
       if (body.fhsaEligible !== undefined) {
         upsertSetting(db, `fhsa_eligible_${user.id}`, body.fhsaEligible ? '1' : '0');
+        db.prepare(
+          `UPDATE accounts SET is_hidden = ?, updated_at = ?
+           WHERE subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%'`,
+        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString());
       }
 
       const updatedUser: AuthenticatedUser = {
@@ -948,6 +952,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
       }
       if (body.fhsaEligible !== undefined) {
         upsertSetting(db, 'fhsa_eligible', body.fhsaEligible ? '1' : '0');
+        db.prepare(
+          `UPDATE accounts SET is_hidden = ?, updated_at = ?
+           WHERE subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%'`,
+        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString());
       }
     });
 
