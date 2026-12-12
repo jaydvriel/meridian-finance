@@ -1320,19 +1320,15 @@ export function TransactionsPage() {
             <label htmlFor="tx-category-filter" className="field-label">
               Category
             </label>
-            <select
+            <SearchableSelect
               id="tx-category-filter"
-              className="select select-sm"
-              value={categoryFilter}
-              onChange={(e) => setCategoryFilter(e.target.value)}
-            >
-              <option value="">All Categories</option>
-              {knownCategories.map((cat) => (
-                <option key={cat} value={cat}>
-                  {cat}
-                </option>
-              ))}
-            </select>
+              value={categoryFilter || 'All Categories'}
+              options={['All Categories', ...knownCategories]}
+              onChange={(next) => setCategoryFilter(next === 'All Categories' ? '' : next)}
+              placeholder="All Categories"
+              searchPlaceholder="Search categories…"
+              ariaLabel="Filter by category"
+            />
           </div>
 
           <div className="field">
