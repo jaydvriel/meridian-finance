@@ -1340,6 +1340,50 @@ export function PlannerPage() {
                         : 'Nominal future CAD balances across selected planning horizon'}
                     </p>
                   </div>
+
+                  {(() => {
+                    const retireYears =
+                      inputs.currentAge != null &&
+                      inputs.retirementAge != null &&
+                      inputs.retirementAge > inputs.currentAge
+                        ? Math.min(40, Math.max(5, Math.round(inputs.retirementAge - inputs.currentAge)))
+                        : null;
+                    const presetValues = [5, 10, 15, 20, 30, 40];
+                    const options: Array<SegmentedOption<string>> = presetValues.map((y) => ({
+                      value: String(y),
+                      label: `${y}Y`,
+                    }));
+                    if (retireYears !== null) {
+                      options.push({
+                        value: `retire:${retireYears}`,
+                        label: `Retire (${inputs.retirementAge})`,
+                      });
+                    }
+                    const selectedHorizon = presetValues.includes(inputs.horizonYears)
+                      ? String(inputs.horizonYears)
+                      : retireYears !== null && inputs.horizonYears === retireYears
+                        ? `retire:${retireYears}`
+                        : String(inputs.horizonYears);
+
+                    return (
+                      <div className="planner-timeline-scroll">
+                        <SegmentedControl
+                          size="sm"
+                          ariaLabel="Planning horizon time range"
+                          options={options}
+                          value={selectedHorizon}
+                          onChange={(next) => {
+                            const years = next.startsWith('retire:')
+                              ? Number(next.slice('retire:'.length))
+                              : Number(next);
+                            if (Number.isFinite(years)) {
+                              updateInput('horizonYears', Math.min(40, Math.max(5, years)));
+                            }
+                          }}
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="card-body">

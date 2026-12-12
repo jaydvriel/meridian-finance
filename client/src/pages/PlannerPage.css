@@ -125,6 +125,17 @@
   }
 }
 
+.planner-timeline-scroll {
+  max-width: 100%;
+  overflow-x: auto;
+  flex-shrink: 0;
+  scrollbar-width: none;
+}
+
+.planner-timeline-scroll::-webkit-scrollbar {
+  display: none;
+}
+
 /* Left Controls Column */
 .planner-controls-card {
   position: static;
