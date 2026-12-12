@@ -118,6 +118,20 @@ function getTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
+function parseCustomRangePeriod(period: string): { from: string; to: string; days: number } | null {
+  const match = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(period);
+  if (!match) return null;
+  const from = match[1]!;
+  const to = match[2]!;
+  if (from > to) return null;
+  const [fy, fm, fd] = from.split('-').map(Number);
+  const [ty, tm, td] = to.split('-').map(Number);
+  const startMs = Date.UTC(fy!, fm! - 1, fd!);
+  const endMs = Date.UTC(ty!, tm! - 1, td!);
+  const days = Math.max(1, Math.floor((endMs - startMs) / 86400000) + 1);
+  return { from, to, days };
+}
+
 function isYtdPeriod(period: string): boolean {
   return /^\d{4}-YTD$/i.test(period);
 }
@@ -126,7 +140,22 @@ function isYearlyPeriod(period: string): boolean {
   return /^\d{4}$/.test(period);
 }
 
+function addDaysIso(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1, d! + deltaDays));
+  const yy = dt.getUTCFullYear();
+  const mm = String(dt.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(dt.getUTCDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
+}
+
 function formatBudgetPeriodLabel(period: string): string {
+  const range = parseCustomRangePeriod(period);
+  if (range) {
+    return range.from === range.to
+      ? formatDate(range.from, 'medium')
+      : `${formatDate(range.from, 'medium')} – ${formatDate(range.to, 'medium')}`;
+  }
   if (isYtdPeriod(period)) {
     return `${period.slice(0, 4)} YTD`;
   }
@@ -137,6 +166,10 @@ function formatBudgetPeriodLabel(period: string): string {
 }
 
 function getBudgetPeriodBounds(period: string, asOfDate: string): { from: string; to: string } {
+  const range = parseCustomRangePeriod(period);
+  if (range) {
+    return { from: range.from, to: range.to };
+  }
   if (isYtdPeriod(period)) {
     const year = period.slice(0, 4);
     const refYear = asOfDate.slice(0, 4);
@@ -155,6 +188,10 @@ function getBudgetPeriodBounds(period: string, asOfDate: string): { from: string
 }
 
 function getPeriodLimitMultiplier(period: string, refDate: string): number {
+  const range = parseCustomRangePeriod(period);
+  if (range) {
+    return (range.days / 365.25) * 12;
+  }
   if (isYearlyPeriod(period)) return 12;
   if (isYtdPeriod(period)) {
     const year = Number(period.slice(0, 4));
@@ -175,6 +212,11 @@ function getPeriodLimitMultiplier(period: string, refDate: string): number {
 }
 
 function shiftBudgetPeriod(period: string, delta: number): string {
+  const range = parseCustomRangePeriod(period);
+  if (range) {
+    const step = delta * range.days;
+    return `${addDaysIso(range.from, step)}..${addDaysIso(range.to, step)}`;
+  }
   if (isYtdPeriod(period)) {
     const year = Number(period.slice(0, 4));
     return Number.isFinite(year) ? String(year + delta) : period;
@@ -194,6 +236,10 @@ function shiftBudgetPeriod(period: string, delta: number): string {
 }
 
 function clampDateToMonth(isoDate: string, targetMonth: string): string {
+  const range = parseCustomRangePeriod(targetMonth);
+  if (range) {
+    return range.to;
+  }
   if (isYtdPeriod(targetMonth) || isYearlyPeriod(targetMonth)) {
     return `${targetMonth.slice(0, 4)}-01-01`;
   }
@@ -227,6 +273,16 @@ function computeMonthPacing(
   selectedDate?: string,
 ): MonthPacingInfo {
   const refDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
+  const range = parseCustomRangePeriod(monthYYYYMM);
+  if (range) {
+    return {
+      dayOfMonth: range.days,
+      daysInMonth: range.days,
+      elapsedRatio: 1,
+      elapsedPct: 100,
+      state: range.to < refDate ? 'past' : range.from > refDate ? 'future' : 'current',
+    };
+  }
 
   if (isYtdPeriod(monthYYYYMM)) {
     const year = Number(monthYYYYMM.slice(0, 4));
@@ -1276,8 +1332,20 @@ export function BudgetPage() {
                 setMonth(nextPeriod);
                 setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
               }}
-              aria-label={isYearlyPeriod(month) || isYtdPeriod(month) ? 'Previous year' : 'Previous month'}
-              title={isYearlyPeriod(month) || isYtdPeriod(month) ? 'Previous year' : 'Previous month'}
+              aria-label={
+                parseCustomRangePeriod(month)
+                  ? 'Previous period'
+                  : isYearlyPeriod(month) || isYtdPeriod(month)
+                    ? 'Previous year'
+                    : 'Previous month'
+              }
+              title={
+                parseCustomRangePeriod(month)
+                  ? 'Previous period'
+                  : isYearlyPeriod(month) || isYtdPeriod(month)
+                    ? 'Previous year'
+                    : 'Previous month'
+              }
             >
               <ChevronLeft size={16} />
             </button>
@@ -1288,7 +1356,7 @@ export function BudgetPage() {
                 setMonth(nextPeriod);
                 setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
               }}
-              ariaLabel="Select budget month, year, or YTD"
+              ariaLabel="Select budget month, year, range, or YTD"
             />
             <button
               type="button"
@@ -1298,8 +1366,20 @@ export function BudgetPage() {
                 setMonth(nextPeriod);
                 setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
               }}
-              aria-label={isYearlyPeriod(month) || isYtdPeriod(month) ? 'Next year' : 'Next month'}
-              title={isYearlyPeriod(month) || isYtdPeriod(month) ? 'Next year' : 'Next month'}
+              aria-label={
+                parseCustomRangePeriod(month)
+                  ? 'Next period'
+                  : isYearlyPeriod(month) || isYtdPeriod(month)
+                    ? 'Next year'
+                    : 'Next month'
+              }
+              title={
+                parseCustomRangePeriod(month)
+                  ? 'Next period'
+                  : isYearlyPeriod(month) || isYtdPeriod(month)
+                    ? 'Next year'
+                    : 'Next month'
+              }
             >
               <ChevronRight size={16} />
             </button>
@@ -1356,8 +1436,9 @@ export function BudgetPage() {
         <>
           {/* First-Glance Budget Pace Slider */}
           {(() => {
-            const isYtd = isYtdPeriod(month);
-            const isYearly = isYearlyPeriod(month);
+            const customRange = parseCustomRangePeriod(month);
+            const isYtd = !customRange && isYtdPeriod(month);
+            const isYearly = !customRange && isYearlyPeriod(month);
             const expectedSpend = round2(totalBudgeted * monthPacing.elapsedRatio);
             const paceDelta = round2(totalSpent - expectedSpend);
             const isOverPace =
@@ -1373,17 +1454,19 @@ export function BudgetPage() {
             const tagAnchorPct = Math.min(82, Math.max(18, expectedTrackPct));
             const remainingBudget = round2(totalBudgeted - totalSpent);
 
-            const periodDayLabel = isYtd
-              ? `Year-to-date · Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
-              : monthPacing.state === 'current'
-                ? `Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`
-                : monthPacing.state === 'past'
-                  ? isYearly
-                    ? `Full year ${month}`
-                    : `${formatDate(month, 'long')} complete`
-                  : isYearly
-                    ? `Upcoming year ${month}`
-                    : `${formatDate(month, 'long')} upcoming`;
+            const periodDayLabel = customRange
+              ? `Custom range · ${customRange.days} ${customRange.days === 1 ? 'day' : 'days'}`
+              : isYtd
+                ? `Year-to-date · Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
+                : monthPacing.state === 'current'
+                  ? `Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`
+                  : monthPacing.state === 'past'
+                    ? isYearly
+                      ? `Full year ${month}`
+                      : `${formatDate(month, 'long')} complete`
+                    : isYearly
+                      ? `Upcoming year ${month}`
+                      : `${formatDate(month, 'long')} upcoming`;
 
             return (
               <section className="budget-pace-hero" aria-label="Budget pacing at a glance">
@@ -1493,8 +1576,9 @@ export function BudgetPage() {
 
           {/* Top KPI Row */}
           {(() => {
-            const isYtd = isYtdPeriod(month);
-            const isYearly = isYearlyPeriod(month);
+            const customRange = parseCustomRangePeriod(month);
+            const isYtd = !customRange && isYtdPeriod(month);
+            const isYearly = !customRange && isYearlyPeriod(month);
             const salaryMultiplier = getPeriodLimitMultiplier(month, defaultAsOfDate);
             const expectedNetForPeriod = round2(salarySummary.monthlyNetCad * salaryMultiplier);
             const expectedGrossForPeriod = round2(salarySummary.monthlyGrossCad * salaryMultiplier);
@@ -1503,11 +1587,13 @@ export function BudgetPage() {
               <div className="kpi-grid">
                 <KpiCard
                   label={
-                    isYtd
-                      ? 'YTD Net Salary'
-                      : isYearly
-                        ? 'Annual Net Salary'
-                        : 'Monthly Net Salary'
+                    customRange
+                      ? 'Range Net Salary'
+                      : isYtd
+                        ? 'YTD Net Salary'
+                        : isYearly
+                          ? 'Annual Net Salary'
+                          : 'Monthly Net Salary'
                   }
                   amount={expectedNetForPeriod}
                   subtitle={
@@ -1525,11 +1611,13 @@ export function BudgetPage() {
 
                 <KpiCard
                   label={
-                    isYtd
-                      ? 'Actual YTD Income'
-                      : isYearly
-                        ? 'Actual Year Income'
-                        : 'Actual Month Income'
+                    customRange
+                      ? 'Actual Range Income'
+                      : isYtd
+                        ? 'Actual YTD Income'
+                        : isYearly
+                          ? 'Actual Year Income'
+                          : 'Actual Month Income'
                   }
                   amount={actualIncome}
                   subtitle={
@@ -1538,7 +1626,7 @@ export function BudgetPage() {
                         vs <MoneyText amount={expectedNetForPeriod} /> expected net
                       </span>
                     ) : (
-                      `Deposits in ${isYtd ? `${month.slice(0, 4)} YTD` : isYearly ? month : formatDate(month, 'short')}`
+                      `Deposits in ${formatBudgetPeriodLabel(month)}`
                     )
                   }
                 />
@@ -1577,13 +1665,15 @@ export function BudgetPage() {
                   }
                   deltaLabel={actualIncome > 0 ? 'savings rate' : undefined}
                   subtitle={
-                    isYtd
-                      ? `Jan 1 – ${defaultAsOfDate}`
-                      : monthPacing.state === 'current'
-                        ? `As of day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
-                        : isYearly
-                          ? `Full year ${month}`
-                          : formatDate(month, 'long')
+                    customRange
+                      ? `${customRange.from} – ${customRange.to}`
+                      : isYtd
+                        ? `Jan 1 – ${defaultAsOfDate}`
+                        : monthPacing.state === 'current'
+                          ? `As of day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth}`
+                          : isYearly
+                            ? `Full year ${month}`
+                            : formatDate(month, 'long')
                   }
                 />
               </div>
@@ -2057,8 +2147,9 @@ export function BudgetPage() {
               <>
                 <div className="budget-categories-list">
                   {visibleCategories.map((cat) => {
-                    const isYtd = isYtdPeriod(month);
-                    const isYearly = isYearlyPeriod(month);
+                    const customRange = parseCustomRangePeriod(month);
+                    const isYtd = !customRange && isYtdPeriod(month);
+                    const isYearly = !customRange && isYearlyPeriod(month);
                     const periodLimit = round2(
                       cat.monthlyLimit * getPeriodLimitMultiplier(month, defaultAsOfDate),
                     );
@@ -2163,11 +2254,13 @@ export function BudgetPage() {
                                 className="budget-limit-btn"
                                 onClick={() => startInlineLimitEdit(cat)}
                                 title={
-                                  isYtd
-                                    ? `Pro-rated YTD limit based on ${cat.monthlyLimit}/mo. Click to edit monthly limit.`
-                                    : isYearly
-                                      ? `Annual limit (${cat.monthlyLimit}/mo × 12). Click to edit monthly limit.`
-                                      : 'Click to quick-edit monthly limit'
+                                  customRange
+                                    ? `Pro-rated limit for ${customRange.days} days (${cat.monthlyLimit}/mo). Click to edit monthly limit.`
+                                    : isYtd
+                                      ? `Pro-rated YTD limit based on ${cat.monthlyLimit}/mo. Click to edit monthly limit.`
+                                      : isYearly
+                                        ? `Annual limit (${cat.monthlyLimit}/mo × 12). Click to edit monthly limit.`
+                                        : 'Click to quick-edit monthly limit'
                                 }
                               >
                                 <MoneyText amount={periodLimit} />
@@ -2250,11 +2343,13 @@ export function BudgetPage() {
                           >
                             <div className="budget-cat-expenses-header">
                               <span className="micro-label">
-                                {isYtd
-                                  ? `${month.slice(0, 4)} YTD expenses`
-                                  : isYearly
-                                    ? `${month} expenses`
-                                    : 'Monthly expenses'}
+                                {customRange
+                                  ? `${customRange.from} – ${customRange.to} expenses`
+                                  : isYtd
+                                    ? `${month.slice(0, 4)} YTD expenses`
+                                    : isYearly
+                                      ? `${month} expenses`
+                                      : 'Monthly expenses'}
                                 {catTxEntry && !catTxEntry.loading && !catTxEntry.error
                                   ? ` (${catTxEntry.totalCount})`
                                   : ''}

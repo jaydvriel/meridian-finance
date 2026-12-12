@@ -177,26 +177,52 @@ function computeYearElapsedRatio(yearYYYY: string, asOfDate?: string): number {
   return round4(dayOfYear / daysInYear);
 }
 
+function parseCustomRangePeriod(period: string): { from: string; to: string; days: number } | null {
+  const match = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(period);
+  if (!match) return null;
+  const from = match[1]!;
+  const to = match[2]!;
+  if (from > to) return null;
+  const [fy, fm, fd] = from.split('-').map(Number);
+  const [ty, tm, td] = to.split('-').map(Number);
+  const startMs = Date.UTC(fy!, fm! - 1, fd!);
+  const endMs = Date.UTC(ty!, tm! - 1, td!);
+  const days = Math.max(1, Math.floor((endMs - startMs) / 86400000) + 1);
+  return { from, to, days };
+}
+
 export function computeMonthlyBudgetSummary(
   transactions: Transaction[],
   categories: BudgetCategory[],
   monthYYYYMM: string,
   asOfDate?: string,
 ): MonthlyBudgetSummary {
-  const isYtd = /^\d{4}-YTD$/i.test(monthYYYYMM);
-  const isYearly = /^\d{4}$/.test(monthYYYYMM);
+  const customRange = parseCustomRangePeriod(monthYYYYMM);
+  const isYtd = !customRange && /^\d{4}-YTD$/i.test(monthYYYYMM);
+  const isYearly = !customRange && /^\d{4}$/.test(monthYYYYMM);
   const periodYear = monthYYYYMM.slice(0, 4);
   const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
   const yearElapsedRatio = isYtd || isYearly ? computeYearElapsedRatio(periodYear, refDate) : 1;
-  const limitMultiplier = isYearly ? 12 : isYtd ? round4(yearElapsedRatio * 12) : 1;
-  const monthElapsedRatio = isYearly
-    ? yearElapsedRatio
-    : isYtd
-      ? 1
-      : computeMonthElapsedRatio(monthYYYYMM, refDate);
+  const limitMultiplier = customRange
+    ? round4((customRange.days / 365.25) * 12)
+    : isYearly
+      ? 12
+      : isYtd
+        ? round4(yearElapsedRatio * 12)
+        : 1;
+  const monthElapsedRatio = customRange
+    ? 1
+    : isYearly
+      ? yearElapsedRatio
+      : isYtd
+        ? 1
+        : computeMonthElapsedRatio(monthYYYYMM, refDate);
 
   const nonTransferTxs = transactions.filter((tx) => {
     if (tx.isTransfer || tx.bucket === 'transfer') return false;
+    if (customRange) {
+      return tx.date >= customRange.from && tx.date <= customRange.to;
+    }
     if (isYtd) {
       return tx.date.startsWith(`${periodYear}-`) && tx.date <= refDate;
     }

@@ -130,18 +130,25 @@ export function resolveBudgetMonthAndAsOf(
   const monthRegex = /^\d{4}-\d{2}$/;
   const yearRegex = /^\d{4}$/;
   const ytdRegex = /^\d{4}-YTD$/i;
+  const rangeRegex = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/;
   if (requestedMonth !== undefined && requestedMonth !== '') {
     const isMonth = monthRegex.test(requestedMonth);
     const isYear = yearRegex.test(requestedMonth);
     const isYtd = ytdRegex.test(requestedMonth);
-    if (!isMonth && !isYear && !isYtd) {
+    const rangeMatch = rangeRegex.exec(requestedMonth);
+    const isRange = Boolean(rangeMatch && rangeMatch[1]! <= rangeMatch[2]!);
+    if (!isMonth && !isYear && !isYtd && !isRange) {
       throw new HttpError(
         400,
         'INVALID_MONTH',
-        'month query parameter must be YYYY-MM, YYYY, or YYYY-YTD',
+        'month query parameter must be YYYY-MM, YYYY, YYYY-YTD, or YYYY-MM-DD..YYYY-MM-DD',
       );
     }
     const normalizedPeriod = isYtd ? `${requestedMonth.slice(0, 4)}-YTD` : requestedMonth;
+    const today = new Date().toISOString().slice(0, 10);
+    if (isRange && rangeMatch) {
+      return { month: normalizedPeriod, asOfDate: rangeMatch[2]! };
+    }
     const queryPrefix = isYear || isYtd ? normalizedPeriod.slice(0, 4) : normalizedPeriod;
     const maxTxInPeriod = normalizeRow<{ max_date: string | null }>(
       db
@@ -152,7 +159,6 @@ export function resolveBudgetMonthAndAsOf(
         )
         .get(workspace, queryPrefix) as Record<string, unknown> | undefined,
     );
-    const today = new Date().toISOString().slice(0, 10);
     const asOfDate =
       workspace === 'demo' && maxTxInPeriod?.max_date ? maxTxInPeriod.max_date : today;
     return { month: normalizedPeriod, asOfDate };
@@ -289,12 +295,16 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         .all(workspace) as Record<string, unknown>[],
     ).map(mapSavingsGoalRow);
 
-    const isYtdPeriod = /^\d{4}-YTD$/i.test(month);
-    const isYearPeriod = /^\d{4}$/.test(month);
+    const customRangeMatch = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(month);
+    const isYtdPeriod = !customRangeMatch && /^\d{4}-YTD$/i.test(month);
+    const isYearPeriod = !customRangeMatch && /^\d{4}$/.test(month);
     const periodPrefix = isYearPeriod || isYtdPeriod ? `${month.slice(0, 4)}-` : month;
     const auditSummary = transactions
       .filter((tx) => {
         if (tx.isTransfer || tx.bucket === 'transfer' || tx.amountCad >= 0) return false;
+        if (customRangeMatch) {
+          return tx.date >= customRangeMatch[1]! && tx.date <= customRangeMatch[2]!;
+        }
         if (!tx.date.startsWith(periodPrefix)) return false;
         if (isYtdPeriod && tx.date > asOfDate) return false;
         return true;

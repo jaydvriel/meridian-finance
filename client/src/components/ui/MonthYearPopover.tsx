@@ -3,7 +3,7 @@ import { Calendar, ChevronLeft, ChevronRight } from 'lucide-react';
 import './DateRangePopover.css';
 
 export interface MonthYearPopoverProps {
-  /** Period string: 'YYYY-MM' (monthly), 'YYYY' (full year), or 'YYYY-YTD' (year-to-date) */
+  /** Period string: 'YYYY-MM', 'YYYY', 'YYYY-YTD', or 'YYYY-MM-DD..YYYY-MM-DD' */
   value: string;
   onSelectPeriod: (nextPeriod: string) => void;
   /** Ongoing calendar year used for the YTD quick option (defaults to local current year) */
@@ -11,7 +11,7 @@ export interface MonthYearPopoverProps {
   ariaLabel?: string;
 }
 
-type PickerMode = 'months' | 'year';
+type PickerMode = 'months' | 'year' | 'range';
 
 const FULL_MONTHS = [
   'January',
@@ -28,12 +28,22 @@ const FULL_MONTHS = [
   'December',
 ] as const;
 
+const WEEKDAYS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
+
+const SHORT_DATE_FMT = new Intl.DateTimeFormat('en-CA', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
-function getLocalCurrentYear(): number {
-  return new Date().getFullYear();
+function getTodayIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 }
 
 function isYtdValue(value: string): boolean {
@@ -44,7 +54,25 @@ function isYearlyValue(value: string): boolean {
   return /^\d{4}$/.test(value);
 }
 
+function parseRangeValue(value: string): { from: string; to: string } | null {
+  const match = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(value);
+  if (!match) return null;
+  return { from: match[1]!, to: match[2]! };
+}
+
+function formatIsoShort(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  if (!y || !m || !d) return iso;
+  return SHORT_DATE_FMT.format(new Date(Date.UTC(y, m - 1, d)));
+}
+
 function formatTriggerLabel(value: string): string {
+  const range = parseRangeValue(value);
+  if (range) {
+    return range.from === range.to
+      ? formatIsoShort(range.from)
+      : `${formatIsoShort(range.from)} – ${formatIsoShort(range.to)}`;
+  }
   if (isYtdValue(value)) {
     return `${value.slice(0, 4)} YTD`;
   }
@@ -65,9 +93,13 @@ export function MonthYearPopover({
   value,
   onSelectPeriod,
   currentYear,
-  ariaLabel = 'Select budget month or year',
+  ariaLabel = 'Select budget period',
 }: MonthYearPopoverProps) {
-  const ongoingYear = currentYear ?? getLocalCurrentYear();
+  const todayIso = useMemo(() => getTodayIso(), []);
+  const ongoingYear = currentYear ?? Number(todayIso.slice(0, 4));
+  const currentMonth = Number(todayIso.slice(5, 7));
+
+  const parsedRange = useMemo(() => parseRangeValue(value), [value]);
   const ytdSelected = isYtdValue(value);
   const yearlySelected = isYearlyValue(value);
   const isYearTabValue = ytdSelected || yearlySelected;
@@ -75,9 +107,23 @@ export function MonthYearPopover({
   const parsedYear = Number(value.slice(0, 4)) || ongoingYear;
   const parsedMonth = isYearTabValue ? null : Number(value.slice(5, 7)) || null;
 
+  const initialMode: PickerMode = parsedRange ? 'range' : isYearTabValue ? 'year' : 'months';
   const [open, setOpen] = useState(false);
-  const [mode, setMode] = useState<PickerMode>(isYearTabValue ? 'year' : 'months');
+  const [mode, setMode] = useState<PickerMode>(initialMode);
   const [browseYear, setBrowseYear] = useState<number>(parsedYear);
+
+  // Calendar range picker state
+  const [calYear, setCalYear] = useState<number>(() =>
+    parsedRange ? Number(parsedRange.from.slice(0, 4)) || ongoingYear : parsedYear,
+  );
+  const [calMonth, setCalMonth] = useState<number>(() =>
+    parsedRange
+      ? Number(parsedRange.from.slice(5, 7)) || currentMonth
+      : parsedMonth ?? currentMonth,
+  );
+  const [pickingStart, setPickingStart] = useState<string | null>(null);
+  const [draftFrom, setDraftFrom] = useState<string>(parsedRange?.from ?? '');
+  const [draftTo, setDraftTo] = useState<string>(parsedRange?.to ?? '');
 
   const anchorRef = useRef<HTMLDivElement | null>(null);
   const prevOpenRef = useRef(false);
@@ -87,8 +133,22 @@ export function MonthYearPopover({
     prevOpenRef.current = open;
     if (!justOpened) return;
     setBrowseYear(parsedYear);
-    setMode(isYearTabValue ? 'year' : 'months');
-  }, [open, parsedYear, isYearTabValue]);
+    setMode(parsedRange ? 'range' : isYearTabValue ? 'year' : 'months');
+    setPickingStart(null);
+    if (parsedRange) {
+      setDraftFrom(parsedRange.from);
+      setDraftTo(parsedRange.to);
+      const y = Number(parsedRange.from.slice(0, 4));
+      const m = Number(parsedRange.from.slice(5, 7));
+      if (Number.isFinite(y) && y > 1900) setCalYear(y);
+      if (Number.isFinite(m) && m >= 1 && m <= 12) setCalMonth(m);
+    } else {
+      setDraftFrom('');
+      setDraftTo('');
+      setCalYear(parsedYear);
+      setCalMonth(parsedMonth ?? currentMonth);
+    }
+  }, [open, parsedYear, parsedMonth, parsedRange, isYearTabValue, currentMonth]);
 
   useEffect(() => {
     if (!open) return;
@@ -116,12 +176,53 @@ export function MonthYearPopover({
   const ongoingYtdPeriod = `${ongoingYear}-YTD`;
   const isOngoingYtdActive = ytdSelected && parsedYear === ongoingYear;
 
-  // Show a 12-year window aligned to 12-year blocks for quick year-by-year browsing
   const yearStart = Math.floor(browseYear / 12) * 12;
   const yearChoices = useMemo(
     () => Array.from({ length: 12 }, (_, idx) => yearStart + idx),
     [yearStart],
   );
+
+  const calendarGrid = useMemo(() => {
+    const firstDay = new Date(Date.UTC(calYear, calMonth - 1, 1));
+    const leadingBlanks = firstDay.getUTCDay();
+    const daysInMonth = new Date(Date.UTC(calYear, calMonth, 0)).getUTCDate();
+    const ym = `${calYear}-${pad2(calMonth)}`;
+    const days: Array<{ day: number; iso: string }> = [];
+    for (let d = 1; d <= daysInMonth; d += 1) {
+      days.push({ day: d, iso: `${ym}-${pad2(d)}` });
+    }
+    return { leadingBlanks, days };
+  }, [calYear, calMonth]);
+
+  const stepCalMonth = (delta: number) => {
+    const total = calYear * 12 + (calMonth - 1) + delta;
+    setCalYear(Math.floor(total / 12));
+    setCalMonth((((total % 12) + 12) % 12) + 1);
+  };
+
+  const applyRange = (from: string, to: string) => {
+    if (!from || !to) return;
+    const [orderedFrom, orderedTo] = from <= to ? [from, to] : [to, from];
+    onSelectPeriod(`${orderedFrom}..${orderedTo}`);
+    setOpen(false);
+  };
+
+  const handleCalendarDayClick = (iso: string) => {
+    if (!pickingStart) {
+      setPickingStart(iso);
+      setDraftFrom(iso);
+      setDraftTo('');
+      return;
+    }
+    const [orderedFrom, orderedTo] = iso < pickingStart ? [iso, pickingStart] : [pickingStart, iso];
+    setDraftFrom(orderedFrom);
+    setDraftTo(orderedTo);
+    setPickingStart(null);
+    applyRange(orderedFrom, orderedTo);
+  };
+
+  const activeFrom = draftFrom || parsedRange?.from || '';
+  const activeTo = draftTo || parsedRange?.to || '';
 
   return (
     <div ref={anchorRef} className="date-range-anchor month-year-anchor">
@@ -162,6 +263,15 @@ export function MonthYearPopover({
                 onClick={() => setMode('year')}
               >
                 Year
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mode === 'range'}
+                className={`date-range-tab${mode === 'range' ? ' is-active' : ''}`}
+                onClick={() => setMode('range')}
+              >
+                Range
               </button>
             </div>
             <button
@@ -204,6 +314,7 @@ export function MonthYearPopover({
                   const monthNum = idx + 1;
                   const isActive =
                     !isYearTabValue &&
+                    !parsedRange &&
                     parsedYear === browseYear &&
                     parsedMonth === monthNum;
                   return (
@@ -222,7 +333,7 @@ export function MonthYearPopover({
                 })}
               </div>
             </div>
-          ) : (
+          ) : mode === 'year' ? (
             <div className="date-range-months-panel">
               <div className="date-range-year-bar">
                 <button
@@ -246,18 +357,6 @@ export function MonthYearPopover({
                 </button>
               </div>
 
-              <button
-                type="button"
-                className={`date-range-month-btn date-range-ytd-row${isOngoingYtdActive ? ' is-active' : ''}`}
-                onClick={() => {
-                  onSelectPeriod(ongoingYtdPeriod);
-                  setOpen(false);
-                }}
-              >
-                <span className="tabular-nums">{ongoingYear} YTD</span>
-                <span className="date-range-ytd-sub">Year-to-date (Jan 1 – today)</span>
-              </button>
-
               <div className="date-range-months-grid">
                 {yearChoices.map((yr) => {
                   const isActive = yearlySelected && parsedYear === yr;
@@ -275,6 +374,112 @@ export function MonthYearPopover({
                     </button>
                   );
                 })}
+              </div>
+            </div>
+          ) : (
+            <div className="date-range-calendar-panel">
+              <div className="date-range-year-bar">
+                <button
+                  type="button"
+                  className="date-range-nav-btn"
+                  onClick={() => stepCalMonth(-1)}
+                  aria-label="Previous month"
+                >
+                  <ChevronLeft size={15} />
+                </button>
+                <span className="date-range-year-label">
+                  {FULL_MONTHS[calMonth - 1]} {calYear}
+                </span>
+                <button
+                  type="button"
+                  className="date-range-nav-btn"
+                  onClick={() => stepCalMonth(1)}
+                  aria-label="Next month"
+                >
+                  <ChevronRight size={15} />
+                </button>
+              </div>
+
+              <div className="date-range-hint">
+                {pickingStart
+                  ? `Start: ${pickingStart}, click an end date`
+                  : 'Click a start date, then an end date'}
+              </div>
+
+              <div className="date-range-weekdays">
+                {WEEKDAYS.map((wd) => (
+                  <span key={wd} className="date-range-weekday">
+                    {wd}
+                  </span>
+                ))}
+              </div>
+
+              <div className="date-range-days">
+                {Array.from({ length: calendarGrid.leadingBlanks }).map((_, i) => (
+                  <span key={`blank-${i}`} className="date-range-day-empty" />
+                ))}
+                {calendarGrid.days.map((d) => {
+                  const isStart = d.iso === activeFrom;
+                  const isEnd = d.iso === activeTo;
+                  const isSelected = isStart || isEnd || d.iso === pickingStart;
+                  const isInRange =
+                    Boolean(activeFrom && activeTo) &&
+                    d.iso > activeFrom &&
+                    d.iso < activeTo;
+                  const isToday = d.iso === todayIso;
+                  return (
+                    <button
+                      key={d.iso}
+                      type="button"
+                      className={[
+                        'date-range-day',
+                        isToday ? 'is-today' : '',
+                        isInRange ? 'is-in-range' : '',
+                        isSelected ? 'is-selected' : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')}
+                      onClick={() => handleCalendarDayClick(d.iso)}
+                    >
+                      {d.day}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="date-range-manual-inputs">
+                <label className="date-range-manual-field">
+                  <span>From</span>
+                  <input
+                    type="date"
+                    className="input input-sm tabular-nums"
+                    value={activeFrom}
+                    onChange={(e) => {
+                      const nextFrom = e.target.value;
+                      setPickingStart(null);
+                      setDraftFrom(nextFrom);
+                      if (nextFrom && activeTo && nextFrom <= activeTo) {
+                        applyRange(nextFrom, activeTo);
+                      }
+                    }}
+                  />
+                </label>
+                <label className="date-range-manual-field">
+                  <span>To</span>
+                  <input
+                    type="date"
+                    className="input input-sm tabular-nums"
+                    value={activeTo}
+                    onChange={(e) => {
+                      const nextTo = e.target.value;
+                      setPickingStart(null);
+                      setDraftTo(nextTo);
+                      if (activeFrom && nextTo && activeFrom <= nextTo) {
+                        applyRange(activeFrom, nextTo);
+                      }
+                    }}
+                  />
+                </label>
               </div>
             </div>
           )}

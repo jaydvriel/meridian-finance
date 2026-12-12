@@ -312,21 +312,6 @@
   color: var(--accent-contrast);
 }
 
-.date-range-ytd-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
-  width: 100%;
-  font-weight: 600;
-}
-
-.date-range-ytd-sub {
-  font-size: 0.72rem;
-  font-weight: 500;
-  opacity: 0.78;
-}
-
 @media (hover: hover) and (pointer: fine) {
   .date-range-ytd-btn:hover:not(.is-active) {
     color: var(--text-primary);
