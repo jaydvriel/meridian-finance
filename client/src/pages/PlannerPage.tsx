@@ -765,7 +765,23 @@ export function PlannerPage() {
                 </div>
               </div>
 
-              <div className="card-body planner-controls-body">
+              <div
+                className="card-body planner-controls-body"
+                onFocusCapture={(e) => {
+                  const target = e.target;
+                  if (!(target instanceof HTMLInputElement) || target.type !== 'number') {
+                    return;
+                  }
+                  target.select();
+                  const handleMouseUp = () => {
+                    requestAnimationFrame(() => target.select());
+                  };
+                  target.addEventListener('mouseup', handleMouseUp, { once: true });
+                  window.setTimeout(() => {
+                    target.removeEventListener('mouseup', handleMouseUp);
+                  }, 300);
+                }}
+              >
                 {/* 1. Monthly Net Salary */}
                 <div className="control-block">
                   <div className="control-header">
@@ -1349,7 +1365,7 @@ export function PlannerPage() {
                         <span className="planner-legend-item">
                           <span
                             className="planner-legend-swatch"
-                            style={{ backgroundColor: 'var(--warning)' }}
+                            style={{ backgroundColor: 'var(--chart-6)' }}
                           />
                           <span>
                             FIRE Target (<MoneyText amount={effectiveFireTargetCad} currency="CAD" compact />)
@@ -1408,7 +1424,7 @@ export function PlannerPage() {
                         {effectiveFireTargetCad > 0 ? (
                           <ReferenceLine
                             y={effectiveFireTargetCad}
-                            stroke="var(--warning)"
+                            stroke="var(--chart-6)"
                             strokeDasharray="5 4"
                             strokeWidth={1.5}
                           />
@@ -1789,18 +1805,27 @@ export function PlannerPage() {
                                     </div>
                                   </div>
                                 </td>
-                                <td className="num">
+                                <td className="num" style={{ whiteSpace: 'nowrap' }}>
                                   {h.winner === 'tie' ? (
                                     <StatusBadge tone="neutral" label="Tie" />
                                   ) : (
                                     <span
-                                      className={`row-sm ${
+                                      className={
                                         h.winner === 'invest' ? 'text-positive' : 'text-warning'
-                                      }`}
-                                      style={{ justifyContent: 'flex-end', fontWeight: 600 }}
+                                      }
+                                      style={{
+                                        display: 'inline-flex',
+                                        alignItems: 'baseline',
+                                        justifyContent: 'flex-end',
+                                        gap: 4,
+                                        fontWeight: 600,
+                                        whiteSpace: 'nowrap',
+                                      }}
                                     >
-                                      <span>{h.winner === 'invest' ? 'Invest +' : 'Pay Debt +'}</span>
-                                      <MoneyText amount={advAmount} currency="CAD" decimals={0} />
+                                      <span>{h.winner === 'invest' ? 'Invest' : 'Pay Debt'}</span>
+                                      <span>
+                                        +<MoneyText amount={advAmount} currency="CAD" decimals={0} />
+                                      </span>
                                     </span>
                                   )}
                                 </td>

@@ -7,9 +7,13 @@
 }
 
 .budget-month-input {
-  width: 152px;
-  font-family: var(--font-mono);
-  font-size: 0.8125rem;
+  width: 132px;
+  font-family: var(--font-numeric);
+  font-size: 0.85rem;
+}
+
+.budget-month-input::-webkit-calendar-picker-indicator {
+  display: none;
 }
 
 /* Salary & Paycheque Studio */
@@ -161,7 +165,7 @@
 
 .split-track-row {
   display: grid;
-  grid-template-columns: 112px minmax(0, 1fr);
+  grid-template-columns: 126px minmax(0, 1fr);
   gap: var(--space-3);
   align-items: center;
 }
@@ -172,6 +176,7 @@
   letter-spacing: 0.04em;
   text-transform: uppercase;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
 .split-bar {

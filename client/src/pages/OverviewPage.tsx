@@ -456,8 +456,7 @@ export function OverviewPage() {
                       Includes <MoneyText amount={data.usdExposureCad} currency="CAD" /> in USD
                       exposure
                     </span>
-                    <span>·</span>
-                    <span>
+                    <span className="text-muted">
                       {data.accountsSummary.length} active{' '}
                       {data.accountsSummary.length === 1 ? 'account' : 'accounts'}
                     </span>

@@ -130,6 +130,13 @@
   position: static;
 }
 
+@media (min-width: 1121px) {
+  .planner-controls-card {
+    position: sticky;
+    top: calc(var(--topbar-height) + 16px);
+  }
+}
+
 .planner-controls-body {
   display: flex;
   flex-direction: column;
@@ -173,8 +180,9 @@
 
 .control-inline-input .input {
   text-align: right;
-  font-family: var(--font-mono);
+  font-family: var(--font-numeric);
   font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 
 .planner-range {
@@ -380,8 +388,14 @@
 /* Compound Breakdown Summary */
 .compound-summary-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: var(--space-4);
+}
+
+@media (max-width: 960px) {
+  .compound-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 520px) {
@@ -397,16 +411,16 @@
 }
 
 .compound-stat-value {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: clamp(1.125rem, 1.45vw, 1.325rem);
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
   line-height: 1.2;
 }
 
 .compound-stat-value .money-value {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-numeric);
+  font-weight: 600;
 }
 
 .compound-stat-sub {
@@ -496,9 +510,9 @@
 }
 
 .milestone-date {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: 1.125rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
@@ -532,15 +546,15 @@
 }
 
 .debt-invest-callout-val {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: 1.2rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
 .debt-invest-callout-val .money-value {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-numeric);
+  font-weight: 600;
 }
 
 .comparison-bars-stack {

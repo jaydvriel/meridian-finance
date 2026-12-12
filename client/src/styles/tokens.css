@@ -2,11 +2,11 @@
   color-scheme: light;
 
   /* Surface & Canvas */
-  --bg-canvas: #F6F3EC;
+  --bg-canvas: #FAF8F5;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #EFECE4;
+  --bg-subtle: #F4F2EC;
   --bg-elevated: #FFFFFF;
-  --bg-hover: #F2EFE7;
+  --bg-hover: #F6F4EF;
 
   /* Borders */
   --border-hairline: #E2DDD2;
@@ -54,6 +54,7 @@
   /* Font Families */
   --font-display: 'Fraunces', Georgia, 'Times New Roman', serif;
   --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-numeric: 'Roboto Condensed', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
   /* Layout Dimensions */
@@ -79,11 +80,11 @@
 [data-theme="dark"] {
   color-scheme: dark;
 
-  --bg-canvas: #111514;
-  --bg-surface: #181E1C;
-  --bg-subtle: #202725;
-  --bg-elevated: #1D2422;
-  --bg-hover: #242C29;
+  --bg-canvas: #161B19;
+  --bg-surface: #1E2523;
+  --bg-subtle: #262F2C;
+  --bg-elevated: #232B28;
+  --bg-hover: #2B3431;
 
   --border-hairline: #2B3431;
   --border-strong: #3B4743;

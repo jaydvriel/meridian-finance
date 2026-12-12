@@ -24,17 +24,17 @@
 }
 
 .overview-hero-amount {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: clamp(2.125rem, 3.6vw, 2.85rem);
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.05;
-  letter-spacing: -0.03em;
+  letter-spacing: -0.02em;
   color: var(--text-primary);
 }
 
 .overview-hero-amount .money-value {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-numeric);
+  font-weight: 600;
 }
 
 .overview-hero-delta {
@@ -126,8 +126,9 @@
 .overview-chart-legend {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-wrap: wrap;
+  flex-shrink: 0;
 }
 
 .overview-legend-item {
@@ -137,6 +138,7 @@
   font-size: 0.75rem;
   font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .overview-legend-swatch {
@@ -240,15 +242,15 @@
 }
 
 .overview-room-remaining {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: 1.35rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
 .overview-room-remaining .money-value {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-numeric);
+  font-weight: 600;
 }
 
 /* Recent Activity & Sync Health */

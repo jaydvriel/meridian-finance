@@ -11,15 +11,15 @@
 }
 
 .accounts-group-total {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: 1.15rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-primary);
 }
 
 .accounts-group-total .money-value {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-numeric);
+  font-weight: 600;
 }
 
 .accounts-ledger-row {
@@ -124,16 +124,16 @@
 }
 
 .accounts-room-remaining {
-  font-family: var(--font-display);
+  font-family: var(--font-numeric);
   font-size: 1.55rem;
-  font-weight: 500;
+  font-weight: 600;
   line-height: 1.15;
   color: var(--text-primary);
 }
 
 .accounts-room-remaining .money-value {
-  font-family: var(--font-display);
-  font-weight: 500;
+  font-family: var(--font-numeric);
+  font-weight: 600;
 }
 
 .accounts-room-stats {

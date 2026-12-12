@@ -232,7 +232,7 @@
 }
 
 .fx-pill-rate {
-  font-family: var(--font-mono);
+  font-family: var(--font-numeric);
   font-variant-numeric: tabular-nums;
   color: var(--text-primary);
   font-weight: 600;

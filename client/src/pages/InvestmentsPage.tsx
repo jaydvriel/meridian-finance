@@ -1740,7 +1740,9 @@ export function InvestmentsPage() {
                             setServerRebalancePlan(null);
                           }}
                         >
-                          Use Cash (<MoneyText amount={data.totalCashCad} currency="CAD" decimals={0} />)
+                          <span>
+                            Use Cash (<MoneyText amount={data.totalCashCad} currency="CAD" decimals={0} />)
+                          </span>
                         </button>
                       ) : null}
                     </div>

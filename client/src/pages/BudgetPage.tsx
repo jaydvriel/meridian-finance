@@ -36,6 +36,7 @@ import {
   KpiCard,
   Modal,
   MoneyText,
+  ScrollCalendarPopover,
   SegmentedControl,
   StatusBadge,
   type StatusTone,
@@ -119,6 +120,19 @@ function shiftMonthYYYYMM(ym: string, delta: number): string {
   return `${nextYear}-${String(nextMonth + 1).padStart(2, '0')}`;
 }
 
+function clampDateToMonth(isoDate: string, targetMonth: string): string {
+  const [yStr, mStr] = targetMonth.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return `${targetMonth}-01`;
+  }
+  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const rawDay = Number(isoDate.slice(8, 10));
+  const day = Number.isFinite(rawDay) ? Math.min(daysInMonth, Math.max(1, rawDay)) : 1;
+  return `${targetMonth}-${String(day).padStart(2, '0')}`;
+}
+
 function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
@@ -131,7 +145,11 @@ interface MonthPacingInfo {
   state: 'past' | 'current' | 'future';
 }
 
-function computeMonthPacing(monthYYYYMM: string, workspace: 'demo' | 'live'): MonthPacingInfo {
+function computeMonthPacing(
+  monthYYYYMM: string,
+  workspace: 'demo' | 'live',
+  selectedDate?: string,
+): MonthPacingInfo {
   const [yStr, mStr] = monthYYYYMM.split('-');
   const year = Number(yStr);
   const month = Number(mStr);
@@ -150,7 +168,9 @@ function computeMonthPacing(monthYYYYMM: string, workspace: 'demo' | 'live'): Mo
     return { dayOfMonth: 0, daysInMonth, elapsedRatio: 0, elapsedPct: 0, state: 'future' };
   }
 
-  const rawDay = Number(refDate.slice(8, 10));
+  const activeDate =
+    selectedDate && selectedDate.slice(0, 7) === monthYYYYMM ? selectedDate : refDate;
+  const rawDay = Number(activeDate.slice(8, 10));
   const dayOfMonth = Number.isFinite(rawDay)
     ? Math.min(daysInMonth, Math.max(1, rawDay))
     : daysInMonth;
@@ -295,13 +315,16 @@ export function BudgetPage() {
   const { workspace, refreshKey, notify } = useApp();
 
   const defaultMonth = workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM();
+  const defaultAsOfDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
   const [month, setMonth] = useState<string>(defaultMonth);
+  const [selectedDate, setSelectedDate] = useState<string>(defaultAsOfDate);
   const prevWorkspaceRef = useRef(workspace);
 
   useEffect(() => {
     if (prevWorkspaceRef.current !== workspace) {
       prevWorkspaceRef.current = workspace;
       setMonth(workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM());
+      setSelectedDate(workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso());
     }
   }, [workspace]);
 
@@ -403,7 +426,10 @@ export function BudgetPage() {
     return map;
   }, [accounts]);
 
-  const monthPacing = useMemo(() => computeMonthPacing(month, workspace), [month, workspace]);
+  const monthPacing = useMemo(
+    () => computeMonthPacing(month, workspace, selectedDate),
+    [month, workspace, selectedDate],
+  );
 
   const salaryProfile = overview?.salaryProfile ?? null;
   const salarySummary = useMemo(() => computeSalarySummary(salaryProfile), [salaryProfile]);
@@ -1002,7 +1028,11 @@ export function BudgetPage() {
             <button
               type="button"
               className="btn btn-secondary btn-sm btn-icon"
-              onClick={() => setMonth((m) => shiftMonthYYYYMM(m, -1))}
+              onClick={() => {
+                const nextMonth = shiftMonthYYYYMM(month, -1);
+                setMonth(nextMonth);
+                setSelectedDate((prev) => clampDateToMonth(prev, nextMonth));
+              }}
               aria-label="Previous month"
               title="Previous month"
             >
@@ -1014,15 +1044,30 @@ export function BudgetPage() {
               value={month}
               onChange={(e) => {
                 if (/^\d{4}-\d{2}$/.test(e.target.value)) {
-                  setMonth(e.target.value);
+                  const nextMonth = e.target.value;
+                  setMonth(nextMonth);
+                  setSelectedDate((prev) => clampDateToMonth(prev, nextMonth));
                 }
               }}
               aria-label="Select budget month"
             />
+            <ScrollCalendarPopover
+              selectedDate={selectedDate}
+              todayDate={defaultAsOfDate}
+              onSelectDate={(iso) => {
+                setSelectedDate(iso);
+                setMonth(iso.slice(0, 7));
+              }}
+              ariaLabel="Open calendar to select day"
+            />
             <button
               type="button"
               className="btn btn-secondary btn-sm btn-icon"
-              onClick={() => setMonth((m) => shiftMonthYYYYMM(m, 1))}
+              onClick={() => {
+                const nextMonth = shiftMonthYYYYMM(month, 1);
+                setMonth(nextMonth);
+                setSelectedDate((prev) => clampDateToMonth(prev, nextMonth));
+              }}
               aria-label="Next month"
               title="Next month"
             >
@@ -1030,11 +1075,14 @@ export function BudgetPage() {
             </button>
           </div>
 
-          {month !== defaultMonth ? (
+          {month !== defaultMonth || selectedDate !== defaultAsOfDate ? (
             <button
               type="button"
               className="btn btn-ghost btn-sm"
-              onClick={() => setMonth(defaultMonth)}
+              onClick={() => {
+                setMonth(defaultMonth);
+                setSelectedDate(defaultAsOfDate);
+              }}
             >
               Reset to {formatDate(defaultMonth, 'short')}
             </button>
@@ -1086,15 +1134,11 @@ export function BudgetPage() {
                   <span>
                     <MoneyText amount={salarySummary.monthlyGrossCad} /> gross ·{' '}
                     {getPayFrequencyLabel(salaryProfile.payFrequency)}
+                    {salarySummary.monthlyEmployerMatchCad > 0 ? ' · Match incl.' : ''}
                   </span>
                 ) : (
                   'Configure in Salary Studio'
                 )
-              }
-              action={
-                salaryProfile && salarySummary.monthlyEmployerMatchCad > 0 ? (
-                  <StatusBadge tone="positive" label="Match incl." />
-                ) : null
               }
             />
 
@@ -1167,9 +1211,6 @@ export function BudgetPage() {
                 </p>
               </div>
               <div className="row-sm">
-                {salaryProfile ? (
-                  <StatusBadge tone="neutral" label={`${salaryProfile.province} · ${salarySummary.paychecksPerYear} pays/yr`} />
-                ) : null}
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
