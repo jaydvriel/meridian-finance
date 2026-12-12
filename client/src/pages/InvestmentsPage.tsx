@@ -542,6 +542,17 @@ export function InvestmentsPage() {
 
   const perfChartWrapRef = useRef<HTMLDivElement | null>(null);
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 40, y: 40 });
+  const [touchTooltipHidden, setTouchTooltipHidden] = useState(false);
+  const clearChartHover = useCallback(() => {
+    const root = perfChartWrapRef.current;
+    if (!root) return;
+    const targets = root.querySelectorAll('.recharts-wrapper, .recharts-surface');
+    for (const el of targets) {
+      el.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+      el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+      el.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
+    }
+  }, []);
   const [dragState, setDragState] = useState<{
     active: boolean;
     startDate: string;
@@ -1239,6 +1250,23 @@ export function InvestmentsPage() {
                             : null,
                         );
                       }}
+                      onPointerMove={(e) => {
+                        if (e.pointerType === 'mouse' && touchTooltipHidden) {
+                          setTouchTooltipHidden(false);
+                        }
+                      }}
+                      onTouchStart={() => setTouchTooltipHidden(false)}
+                      onTouchMove={() => setTouchTooltipHidden(false)}
+                      onTouchEnd={() => {
+                        setTouchTooltipHidden(true);
+                        setDragState(null);
+                        clearChartHover();
+                      }}
+                      onTouchCancel={() => {
+                        setTouchTooltipHidden(true);
+                        setDragState(null);
+                        clearChartHover();
+                      }}
                       onMouseLeave={() => setDragState(null)}
                     >
                       {dragSummary && dragState ? (
@@ -1381,7 +1409,10 @@ export function InvestmentsPage() {
                               ticks={valueYAxis.ticks}
                             />
                             {!dragState?.active ? (
-                              <Tooltip content={<PerformanceTooltip mode="value" />} />
+                              <Tooltip
+                                active={touchTooltipHidden ? false : undefined}
+                                content={<PerformanceTooltip mode="value" />}
+                              />
                             ) : null}
                             {dragSummary ? (
                               <ReferenceArea
@@ -1467,7 +1498,10 @@ export function InvestmentsPage() {
                               ticks={returnYAxis.ticks}
                             />
                             {!dragState?.active ? (
-                              <Tooltip content={<PerformanceTooltip mode="benchmark" />} />
+                              <Tooltip
+                                active={touchTooltipHidden ? false : undefined}
+                                content={<PerformanceTooltip mode="benchmark" />}
+                              />
                             ) : null}
                             {dragSummary ? (
                               <ReferenceArea
