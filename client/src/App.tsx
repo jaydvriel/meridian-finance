@@ -4,6 +4,7 @@ import { Layout } from './components/Layout';
 import { PinLockGate } from './components/PinLockGate';
 import { ToastHost } from './components/ui';
 import { OverviewPage } from './pages/OverviewPage';
+import { BankingPage } from './pages/BankingPage';
 import { AccountsPage } from './pages/AccountsPage';
 import { BudgetPage } from './pages/BudgetPage';
 import { TransactionsPage } from './pages/TransactionsPage';
@@ -40,6 +41,7 @@ function AppShell() {
     <Layout>
       <Routes>
         <Route path="/" element={<OverviewPage />} />
+        <Route path="/banking" element={<BankingPage />} />
         <Route path="/accounts" element={<AccountsPage />} />
         <Route path="/budget" element={<BudgetPage />} />
         <Route path="/transactions" element={<TransactionsPage />} />

@@ -6,6 +6,7 @@ import {
   Compass,
   Eye,
   EyeOff,
+  Landmark,
   LayoutDashboard,
   Lock,
   LogOut,
@@ -31,6 +32,7 @@ interface NavEntry {
 
 const NAV_ITEMS: NavEntry[] = [
   { to: '/', label: 'Overview', shortLabel: 'Overview', end: true, icon: LayoutDashboard },
+  { to: '/banking', label: 'Banking', shortLabel: 'Banking', icon: Landmark },
   { to: '/budget', label: 'Budget & Salary', shortLabel: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Investments', shortLabel: 'Invest', icon: TrendingUp },
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
