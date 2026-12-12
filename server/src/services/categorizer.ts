@@ -201,7 +201,7 @@ function detectTransferPairsInternal(
   const updateStmt = db.prepare(
     `UPDATE transactions
      SET is_transfer = 1,
-         bucket = 'transfer',
+         bucket = CASE WHEN bucket = 'savings' OR LOWER(category) LIKE '%saving%' THEN 'savings' ELSE 'transfer' END,
          category = ?,
          transfer_pair_id = ?,
          updated_at = ?

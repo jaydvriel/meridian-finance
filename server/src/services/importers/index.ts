@@ -506,7 +506,12 @@ function linkTransferPairsForWorkspace(db: DatabaseSync, workspace: Workspace): 
 
   const paired = new Set<string>();
   const stmt = db.prepare(
-    `UPDATE transactions SET is_transfer = 1, bucket = 'transfer', transfer_pair_id = ?, updated_at = ? WHERE id = ?`,
+    `UPDATE transactions
+     SET is_transfer = 1,
+         bucket = CASE WHEN bucket = 'savings' OR LOWER(category) LIKE '%saving%' THEN 'savings' ELSE 'transfer' END,
+         transfer_pair_id = ?,
+         updated_at = ?
+     WHERE id = ?`,
   );
   const now = new Date().toISOString();
 

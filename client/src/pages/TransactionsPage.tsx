@@ -437,7 +437,13 @@ export function TransactionsPage() {
     const mappedBucket = categoryBucketMap.get(nextCategory.toLowerCase());
     const nextBucket: TransactionBucket = mappedBucket ?? tx.bucket;
     const nextIsTransfer =
-      mappedBucket !== undefined ? mappedBucket === 'transfer' : tx.isTransfer;
+      mappedBucket === 'transfer'
+        ? true
+        : mappedBucket === 'savings'
+          ? tx.isTransfer
+          : mappedBucket !== undefined
+            ? false
+            : tx.isTransfer;
 
     markRowUpdating(tx.id, true);
     try {
@@ -457,11 +463,12 @@ export function TransactionsPage() {
 
   const handleToggleTransfer = async (tx: Transaction) => {
     const nextIsTransfer = !tx.isTransfer;
+    const mapped = categoryBucketMap.get(tx.category.toLowerCase());
     let nextBucket: TransactionBucket;
     if (nextIsTransfer) {
-      nextBucket = 'transfer';
+      nextBucket =
+        tx.bucket === 'savings' || mapped === 'savings' ? 'savings' : 'transfer';
     } else {
-      const mapped = categoryBucketMap.get(tx.category.toLowerCase());
       if (mapped && mapped !== 'transfer') {
         nextBucket = mapped;
       } else {
@@ -597,7 +604,7 @@ export function TransactionsPage() {
         amount: Math.round((signedAmount + Number.EPSILON) * 100) / 100,
         currency: txModal.currency,
         category: txModal.category.trim() || (signedAmount > 0 ? 'Income' : 'Uncategorized'),
-        bucket: isTransfer ? 'transfer' : txModal.bucket,
+        bucket: isTransfer && txModal.bucket !== 'savings' ? 'transfer' : txModal.bucket,
         isTransfer,
         isRecurring: txModal.isRecurring,
         pending: txModal.pending,
@@ -663,7 +670,7 @@ export function TransactionsPage() {
         pattern,
         matchType: ruleForm.matchType,
         category: ruleForm.category.trim() || 'Uncategorized',
-        bucket: ruleForm.isTransfer ? 'transfer' : ruleForm.bucket,
+        bucket: ruleForm.isTransfer && ruleForm.bucket !== 'savings' ? 'transfer' : ruleForm.bucket,
         merchantOverride: ruleForm.merchantOverride.trim() || null,
         isTransfer: ruleForm.isTransfer || ruleForm.bucket === 'transfer',
         priority: priorityNum,
@@ -1836,7 +1843,13 @@ export function TransactionsPage() {
                           setRuleForm({
                             ...ruleForm,
                             isTransfer: checked,
-                            bucket: checked ? 'transfer' : ruleForm.bucket === 'transfer' ? 'wants' : ruleForm.bucket,
+                            bucket: checked
+                              ? ruleForm.bucket === 'savings'
+                                ? 'savings'
+                                : 'transfer'
+                              : ruleForm.bucket === 'transfer'
+                                ? 'wants'
+                                : ruleForm.bucket,
                           });
                         }}
                       />
