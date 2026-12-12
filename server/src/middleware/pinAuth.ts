@@ -6,9 +6,25 @@ import { hashPin, verifySessionToken } from '../security/vault.js';
 
 export const SESSION_COOKIE_NAME = 'meridian_session';
 
+export interface AuthenticatedUser {
+  id: string;
+  username: string;
+  displayName: string;
+  isAdmin: boolean;
+  activeWorkspace: 'demo' | 'live';
+  theme: 'light' | 'dark';
+  privacyBlur: boolean;
+  fxOverride: number | null;
+  createdAt: string;
+}
+
+const requestUserRegistry = new WeakMap<Request, AuthenticatedUser | null>();
+
 const PIN_EXEMPT_PATHS = new Set<string>([
   '/api/system/status',
   '/api/system/pin/unlock',
+  '/api/system/auth/login',
+  '/api/system/auth/register',
   '/api/system/auth/logout',
   '/api/health',
 ]);
@@ -106,11 +122,79 @@ export function getEffectiveAuthHash(db: DatabaseSync): string | null {
   return getStoredPinHash(db);
 }
 
+export function hasUsers(db: DatabaseSync): boolean {
+  const row = normalizeRow<{ cnt: number }>(
+    db.prepare(`SELECT COUNT(*) AS cnt FROM users`).get() as Record<string, unknown> | undefined,
+  );
+  return Boolean(row && Number(row.cnt) > 0);
+}
+
+export function getAuthenticatedUser(req: Request, db: DatabaseSync): AuthenticatedUser | null {
+  if (requestUserRegistry.has(req)) {
+    return requestUserRegistry.get(req) ?? null;
+  }
+
+  const reqWithCookies = req as Request & { cookies?: Record<string, string> };
+  const cookies = reqWithCookies.cookies ?? parseCookieHeader(req.headers.cookie);
+  const token = cookies[SESSION_COOKIE_NAME];
+  if (!token) {
+    requestUserRegistry.set(req, null);
+    return null;
+  }
+
+  const verified = verifySessionToken(token);
+  if (!verified.valid || !verified.userId) {
+    requestUserRegistry.set(req, null);
+    return null;
+  }
+
+  const row = normalizeRow<Record<string, unknown>>(
+    db
+      .prepare(
+        `SELECT id, username, display_name, is_admin, active_workspace, theme, privacy_blur, fx_override, created_at
+         FROM users WHERE id = ?`,
+      )
+      .get(verified.userId) as Record<string, unknown> | undefined,
+  );
+
+  if (!row) {
+    requestUserRegistry.set(req, null);
+    return null;
+  }
+
+  const user: AuthenticatedUser = {
+    id: String(row.id),
+    username: String(row.username),
+    displayName: String(row.display_name),
+    isAdmin: Boolean(row.is_admin),
+    activeWorkspace: row.active_workspace === 'demo' ? 'demo' : 'live',
+    theme: row.theme === 'dark' ? 'dark' : 'light',
+    privacyBlur: Boolean(row.privacy_blur),
+    fxOverride:
+      row.fx_override === null || row.fx_override === undefined ? null : Number(row.fx_override),
+    createdAt: String(row.created_at),
+  };
+
+  requestUserRegistry.set(req, user);
+  return user;
+}
+
+export function getRequestUser(req: Request): AuthenticatedUser | null {
+  return requestUserRegistry.get(req) ?? null;
+}
+
 export function isAuthBootstrapRequired(db: DatabaseSync): boolean {
+  if (hasUsers(db)) {
+    return false;
+  }
   return getAuthMode() === 'cloud' && getEffectiveAuthHash(db) === null;
 }
 
 export function isRequestPinUnlocked(req: Request, db: DatabaseSync): boolean {
+  if (hasUsers(db)) {
+    return getAuthenticatedUser(req, db) !== null;
+  }
+
   if (getAuthMode() === 'cloud') {
     if (isAuthBootstrapRequired(db)) {
       return false;
@@ -147,6 +231,9 @@ export function pinAuth(db: DatabaseSync) {
       next();
       return;
     }
+
+    // Populate requestUserRegistry if a valid user session cookie is present
+    getAuthenticatedUser(req, db);
 
     if (PIN_EXEMPT_PATHS.has(fullPath)) {
       next();

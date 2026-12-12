@@ -1,0 +1,217 @@
+import type { DatabaseSync } from 'node:sqlite';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createApp } from '../server/src/app.js';
+import { openDatabase } from '../server/src/db/connection.js';
+import type { AuthActionResponse, SystemStatusResponse } from '../shared/src/types/api.js';
+
+describe('Multi-user profiles, username login, and data isolation', () => {
+  let db: DatabaseSync;
+  const savedAuthMode = process.env.MERIDIAN_AUTH_MODE;
+
+  beforeEach(() => {
+    delete process.env.MERIDIAN_AUTH_MODE;
+    db = openDatabase(':memory:');
+  });
+
+  afterEach(() => {
+    if (savedAuthMode === undefined) {
+      delete process.env.MERIDIAN_AUTH_MODE;
+    } else {
+      process.env.MERIDIAN_AUTH_MODE = savedAuthMode;
+    }
+    try {
+      db.close();
+    } catch {
+      // Ignore already closed DB
+    }
+  });
+
+  it('registers multiple users by first name (no email), isolates accounts/connections/dashboard, and supports case-insensitive login', async () => {
+    const app = createApp(db);
+
+    // Register first user: Jay (becomes admin)
+    const jayRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Jay', password: 'jay-pin-1234' })
+      .expect(201);
+    const jayBody = jayRes.body as AuthActionResponse;
+    expect(jayBody.ok).toBe(true);
+    expect(jayBody.user.username).toBe('Jay');
+    expect(jayBody.user.displayName).toBe('Jay');
+    expect(jayBody.user.isAdmin).toBe(true);
+    expect(jayBody.status.multiUserEnabled).toBe(true);
+    expect(jayBody.status.pinLocked).toBe(false);
+    expect(jayBody.status.activeWorkspace).toBe('live');
+
+    const jayCookie = (jayRes.headers['set-cookie'] as string[])[0];
+    expect(jayCookie).toContain('meridian_session=');
+
+    // Unauthenticated requests are now locked
+    await request(app).get('/api/accounts').expect(401);
+
+    // Jay creates an account in his live workspace
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', jayCookie)
+      .send({
+        institution: 'National Bank',
+        name: 'Jay Chequing',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 5000,
+      })
+      .expect(201);
+
+    // Register second user: Sarah (non-admin)
+    const sarahRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Sarah', displayName: 'Sarah J', password: 'sarah-pin-5678' })
+      .expect(201);
+    const sarahBody = sarahRes.body as AuthActionResponse;
+    expect(sarahBody.user.username).toBe('Sarah');
+    expect(sarahBody.user.displayName).toBe('Sarah J');
+    expect(sarahBody.user.isAdmin).toBe(false);
+    const sarahCookie = (sarahRes.headers['set-cookie'] as string[])[0];
+
+    // Duplicate username (case-insensitive) is rejected with 409
+    const dupRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'sarah', password: 'another-password' })
+      .expect(409);
+    expect(dupRes.body.error).toBe('USERNAME_TAKEN');
+
+    // Sarah's accounts and dashboard are completely isolated from Jay's
+    const sarahAccounts = await request(app)
+      .get('/api/accounts')
+      .set('Cookie', sarahCookie)
+      .expect(200);
+    expect(sarahAccounts.body.accounts).toHaveLength(0);
+
+    const sarahDashboard = await request(app)
+      .get('/api/dashboard')
+      .set('Cookie', sarahCookie)
+      .expect(200);
+    expect(sarahDashboard.body.netWorthCad).toBe(0);
+
+    // Sarah creates her own account
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', sarahCookie)
+      .send({
+        institution: 'TD',
+        name: 'Sarah Savings',
+        accountClass: 'banking',
+        subtype: 'savings',
+        currency: 'CAD',
+        balance: 12000,
+      })
+      .expect(201);
+
+    // Jay still only sees his own account ($5,000), not Sarah's ($12,000)
+    const jayAccounts = await request(app)
+      .get('/api/accounts')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(jayAccounts.body.accounts).toHaveLength(1);
+    expect(jayAccounts.body.accounts[0].name).toBe('Jay Chequing');
+
+    const jayDashboard = await request(app)
+      .get('/api/dashboard')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(jayDashboard.body.netWorthCad).toBe(5000);
+
+    // Case-insensitive login works for Mom/Dad/Sarah
+    const loginRes = await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'sarah', password: 'sarah-pin-5678' })
+      .expect(200);
+    expect((loginRes.body as AuthActionResponse).user.username).toBe('Sarah');
+
+    // Wrong password returns 401
+    await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'sarah', password: 'wrong-password' })
+      .expect(401);
+
+    // Both users can switch to shared Demo Mode and back to their own Personal data
+    await request(app)
+      .post('/api/system/workspace')
+      .set('Cookie', sarahCookie)
+      .send({ workspace: 'demo' })
+      .expect(200);
+
+    const sarahDemoAccounts = await request(app)
+      .get('/api/accounts')
+      .set('Cookie', sarahCookie)
+      .expect(200);
+    expect(sarahDemoAccounts.body.accounts.length).toBeGreaterThan(0);
+
+    // Jay is still on 'live' independently
+    const jayStatus = (
+      await request(app).get('/api/system/status').set('Cookie', jayCookie).expect(200)
+    ).body as SystemStatusResponse;
+    expect(jayStatus.activeWorkspace).toBe('live');
+
+    // Admin (Jay) can delete a profile, or non-admin cannot delete another user
+    await request(app)
+      .delete(`/api/system/users/${jayBody.user.id}`)
+      .set('Cookie', sarahCookie)
+      .expect(403);
+
+    await request(app)
+      .delete(`/api/system/users/${sarahBody.user.id}`)
+      .set('Cookie', jayCookie)
+      .expect(200);
+  });
+
+  it('migrates legacy database tables that have CHECK (workspace IN (demo, live))', () => {
+    // Simulate a legacy DB table with the old CHECK constraint
+    db.exec(`
+      DROP TABLE IF EXISTS planning_scenarios;
+      CREATE TABLE planning_scenarios (
+        id TEXT PRIMARY KEY,
+        workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        monthly_income REAL NOT NULL,
+        monthly_expenses REAL NOT NULL,
+        monthly_contribution REAL NOT NULL,
+        current_net_worth REAL NOT NULL,
+        current_invested REAL NOT NULL,
+        current_debt REAL NOT NULL,
+        debt_apr REAL NOT NULL,
+        monthly_debt_payment REAL NOT NULL,
+        expected_return_pct REAL NOT NULL,
+        inflation_pct REAL NOT NULL,
+        horizon_years INTEGER NOT NULL,
+        extra_monthly_savings REAL NOT NULL DEFAULT 0,
+        extra_debt_payment REAL NOT NULL DEFAULT 0,
+        tfsa_annual_contribution REAL NOT NULL DEFAULT 0,
+        rrsp_annual_contribution REAL NOT NULL DEFAULT 0,
+        fhsa_annual_contribution REAL NOT NULL DEFAULT 0,
+        retirement_age INTEGER,
+        current_age INTEGER,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+
+    // createApp calls ensureSeeded -> initSchema -> migrateWorkspaceCheckConstraints
+    createApp(db);
+
+    // Now inserting a user-scoped workspace should succeed without CHECK constraint error
+    expect(() => {
+      db.prepare(
+        `INSERT INTO planning_scenarios (
+          id, workspace, name, description, monthly_income, monthly_expenses,
+          monthly_contribution, current_net_worth, current_invested, current_debt,
+          debt_apr, monthly_debt_payment, expected_return_pct, inflation_pct,
+          horizon_years, created_at, updated_at
+        ) VALUES ('s1', 'u:test-user:live', 'Test', '', 5000, 3000, 1000, 10000, 5000, 0, 0, 0, 7, 2, 10, '2026-01-01', '2026-01-01')`,
+      ).run();
+    }).not.toThrow();
+  });
+});

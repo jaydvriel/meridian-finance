@@ -15,9 +15,12 @@ import {
 import { resetDemoWorkspace } from '../db/seedDemo.js';
 import {
   SESSION_COOKIE_NAME,
+  type AuthenticatedUser,
   getAuthMode,
+  getAuthenticatedUser,
   getEffectiveAuthHash,
   getStoredPinHash,
+  hasUsers,
   isAuthBootstrapRequired,
   isPasswordManagedByEnv,
   isRequestPinUnlocked,
@@ -46,6 +49,7 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 import type {
+  AuthActionResponse,
   BackupImportResponse,
   DemoResetResponse,
   DriveBackupRunResponse,
@@ -53,6 +57,8 @@ import type {
   LogoutResponse,
   PinActionResponse,
   SystemStatusResponse,
+  UserProfile,
+  UsersListResponse,
 } from '@shared/types/api';
 
 export class HttpError extends Error {
@@ -84,35 +90,117 @@ export function upsertSetting(db: DatabaseSync, key: string, value: string): voi
   ).run(key, value, nowIso);
 }
 
+export function userLiveWorkspace(userId: string): Workspace {
+  return `u:${userId}:live` as Workspace;
+}
+
+export function toPublicWorkspace(workspace: string): Workspace {
+  return workspace === 'demo' || workspace.endsWith(':demo') ? 'demo' : 'live';
+}
+
+function toUserProfile(user: AuthenticatedUser): UserProfile {
+  return {
+    id: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    isAdmin: user.isAdmin,
+    createdAt: user.createdAt,
+  };
+}
+
+function listUserProfiles(db: DatabaseSync): UserProfile[] {
+  return normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(
+        `SELECT id, username, display_name, is_admin, created_at
+         FROM users
+         ORDER BY created_at ASC, LOWER(username) ASC`,
+      )
+      .all() as Record<string, unknown>[],
+  ).map((r) => ({
+    id: String(r.id),
+    username: String(r.username),
+    displayName: String(r.display_name),
+    isAdmin: Boolean(r.is_admin),
+    createdAt: String(r.created_at),
+  }));
+}
+
 export function resolveWorkspace(db: DatabaseSync, req: Request): Workspace {
+  const user = getAuthenticatedUser(req, db);
   const queryWs = req.query.workspace;
+  let requested: Workspace;
+
   if (typeof queryWs === 'string' && queryWs.trim() !== '') {
     if (queryWs === 'demo' || queryWs === 'live') {
-      return queryWs;
+      requested = queryWs;
+    } else {
+      throw new HttpError(400, 'INVALID_WORKSPACE', "workspace query parameter must be 'demo' or 'live'");
     }
-    throw new HttpError(400, 'INVALID_WORKSPACE', "workspace query parameter must be 'demo' or 'live'");
+  } else if (user) {
+    requested = user.activeWorkspace;
+  } else {
+    const active = readSetting(db, 'active_workspace');
+    requested = active === 'live' ? 'live' : 'demo';
   }
-  const active = readSetting(db, 'active_workspace');
-  return active === 'live' ? 'live' : 'demo';
+
+  if (requested === 'demo') {
+    return 'demo';
+  }
+  return user ? userLiveWorkspace(user.id) : 'live';
 }
 
 export function buildSystemStatus(
   db: DatabaseSync,
   req: Request,
   overridePinUnlocked?: boolean,
+  overrideUser?: AuthenticatedUser | null,
 ): SystemStatusResponse {
-  const activeWorkspace: Workspace = readSetting(db, 'active_workspace') === 'live' ? 'live' : 'demo';
-  const theme: ThemeMode = readSetting(db, 'theme') === 'dark' ? 'dark' : 'light';
-  const privacyBlur = readSetting(db, 'privacy_blur') === '1';
+  const multiUserEnabled = hasUsers(db);
+  const resolvedUser =
+    overrideUser !== undefined
+      ? overrideUser
+      : overridePinUnlocked === false
+        ? null
+        : getAuthenticatedUser(req, db);
+
+  const activeWorkspace: Workspace = resolvedUser
+    ? resolvedUser.activeWorkspace
+    : readSetting(db, 'active_workspace') === 'live'
+      ? 'live'
+      : 'demo';
+  const theme: ThemeMode = resolvedUser
+    ? resolvedUser.theme
+    : readSetting(db, 'theme') === 'dark'
+      ? 'dark'
+      : 'light';
+  const privacyBlur = resolvedUser
+    ? resolvedUser.privacyBlur
+    : readSetting(db, 'privacy_blur') === '1';
   const authMode = getAuthMode();
   const passwordManagedByEnv = isPasswordManagedByEnv();
   const authBootstrapRequired = isAuthBootstrapRequired(db);
-  const canDisableLock = authMode === 'local' && !passwordManagedByEnv;
-  const pinEnabled = getEffectiveAuthHash(db) !== null;
+  const canDisableLock = !multiUserEnabled && authMode === 'local' && !passwordManagedByEnv;
+  const pinEnabled = multiUserEnabled || getEffectiveAuthHash(db) !== null;
   const pinUnlocked =
     overridePinUnlocked !== undefined ? overridePinUnlocked : isRequestPinUnlocked(req, db);
   const pinLocked = (pinEnabled || authMode === 'cloud') && !pinUnlocked;
   const fx = getEffectiveFxRate(db);
+  const fxOverride = resolvedUser?.fxOverride ?? fx.override;
+  const fxRate =
+    resolvedUser?.fxOverride && Number.isFinite(resolvedUser.fxOverride) && resolvedUser.fxOverride > 0
+      ? resolvedUser.fxOverride
+      : fx.rate;
+  const fxSource =
+    resolvedUser?.fxOverride && Number.isFinite(resolvedUser.fxOverride) && resolvedUser.fxOverride > 0
+      ? 'manual'
+      : fx.source;
+
+  const currentUser = resolvedUser ? toUserProfile(resolvedUser) : null;
+  const profiles =
+    multiUserEnabled && (authMode === 'local' || currentUser !== null)
+      ? listUserProfiles(db)
+      : [];
 
   return {
     activeWorkspace,
@@ -124,9 +212,12 @@ export function buildSystemStatus(
     authBootstrapRequired,
     passwordManagedByEnv,
     canDisableLock,
-    fxRate: fx.rate,
-    fxSource: fx.source,
-    fxOverride: fx.override,
+    multiUserEnabled,
+    currentUser,
+    profiles,
+    fxRate,
+    fxSource,
+    fxOverride,
   };
 }
 
@@ -773,6 +864,17 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
   router.post('/workspace', (req, res) => {
     const body = z.object({ workspace: workspaceSchema }).parse(req.body);
+    const user = getAuthenticatedUser(req, db);
+    if (user) {
+      db.prepare(`UPDATE users SET active_workspace = ?, updated_at = ? WHERE id = ?`).run(
+        body.workspace,
+        new Date().toISOString(),
+        user.id,
+      );
+      const updatedUser: AuthenticatedUser = { ...user, activeWorkspace: body.workspace };
+      res.json(buildSystemStatus(db, req, true, updatedUser));
+      return;
+    }
     upsertSetting(db, 'active_workspace', body.workspace);
     res.json(buildSystemStatus(db, req));
   });
@@ -785,6 +887,27 @@ export function createSystemRouter(db: DatabaseSync): Router {
         fxOverride: z.number().positive().max(100).nullable().optional(),
       })
       .parse(req.body);
+
+    const user = getAuthenticatedUser(req, db);
+    if (user) {
+      const nextTheme = body.theme ?? user.theme;
+      const nextBlur = body.privacyBlur ?? user.privacyBlur;
+      const nextFx = body.fxOverride !== undefined ? body.fxOverride : user.fxOverride;
+      db.prepare(
+        `UPDATE users
+         SET theme = ?, privacy_blur = ?, fx_override = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(nextTheme, nextBlur ? 1 : 0, nextFx, new Date().toISOString(), user.id);
+
+      const updatedUser: AuthenticatedUser = {
+        ...user,
+        theme: nextTheme,
+        privacyBlur: nextBlur,
+        fxOverride: nextFx,
+      };
+      res.json(buildSystemStatus(db, req, true, updatedUser));
+      return;
+    }
 
     runInTransaction(db, () => {
       if (body.theme !== undefined) {
@@ -926,6 +1049,265 @@ export function createSystemRouter(db: DatabaseSync): Router {
       status: buildSystemStatus(db, req, false),
     };
     res.json(payload);
+  });
+
+  router.post('/auth/register', (req, res) => {
+    if (!authRateLimiter.check(req, res)) {
+      return;
+    }
+
+    const body = z
+      .object({
+        username: z.string().trim().min(1, 'Username is required').max(40, 'Username must be at most 40 characters'),
+        displayName: z.string().trim().max(60).optional(),
+        password: z.string().max(128),
+      })
+      .parse(req.body);
+
+    const username = body.username.trim();
+    if (!/^[a-zA-Z0-9 _.'-]+$/.test(username)) {
+      throw new HttpError(
+        400,
+        'INVALID_USERNAME',
+        'Username may only contain letters, numbers, spaces, hyphens, underscores, dots, or apostrophes',
+      );
+    }
+
+    const authMode = getAuthMode();
+    const minPasswordLen = authMode === 'cloud' ? 6 : 4;
+    if (body.password.trim().length < minPasswordLen) {
+      throw new HttpError(
+        400,
+        authMode === 'cloud' ? 'WEAK_PASSWORD' : 'VALIDATION_ERROR',
+        `Password must be at least ${minPasswordLen} characters`,
+      );
+    }
+
+    const existing = normalizeRow<{ id: string }>(
+      db
+        .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`)
+        .get(username) as Record<string, unknown> | undefined,
+    );
+    if (existing) {
+      throw new HttpError(409, 'USERNAME_TAKEN', `Username "${username}" is already taken`);
+    }
+
+    const existingCountRow = normalizeRow<{ cnt: number }>(
+      db.prepare(`SELECT COUNT(*) AS cnt FROM users`).get() as Record<string, unknown> | undefined,
+    );
+    const isAdmin = !existingCountRow || Number(existingCountRow.cnt) === 0;
+    const displayName =
+      body.displayName && body.displayName.trim().length > 0 ? body.displayName.trim() : username;
+    const nowIso = new Date().toISOString();
+    const id = crypto.randomUUID();
+    const passwordHash = hashPin(body.password);
+
+    db.prepare(
+      `INSERT INTO users (
+        id, username, display_name, password_hash, is_admin,
+        active_workspace, theme, privacy_blur, fx_override, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 'live', 'light', 0, NULL, ?, ?)`,
+    ).run(id, username, displayName, passwordHash, isAdmin ? 1 : 0, nowIso, nowIso);
+
+    const newUser: AuthenticatedUser = {
+      id,
+      username,
+      displayName,
+      isAdmin,
+      activeWorkspace: 'live',
+      theme: 'light',
+      privacyBlur: false,
+      fxOverride: null,
+      createdAt: nowIso,
+    };
+
+    authRateLimiter.reset(req);
+    const token = createSessionToken({ scope: 'user-session', userId: id });
+    setSessionCookie(req, res, token);
+
+    const payload: AuthActionResponse = {
+      ok: true,
+      user: toUserProfile(newUser),
+      status: buildSystemStatus(db, req, true, newUser),
+    };
+    res.status(201).json(payload);
+  });
+
+  router.post('/auth/login', (req, res) => {
+    if (!authRateLimiter.check(req, res)) {
+      return;
+    }
+
+    const body = z
+      .object({
+        username: z.string().trim().min(1, 'Username is required'),
+        password: z.string().min(1, 'Password is required'),
+      })
+      .parse(req.body);
+
+    const row = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT id, username, display_name, password_hash, is_admin,
+                  active_workspace, theme, privacy_blur, fx_override, created_at
+           FROM users WHERE LOWER(username) = LOWER(?)`,
+        )
+        .get(body.username.trim()) as Record<string, unknown> | undefined,
+    );
+
+    if (!row || !verifyPin(body.password, String(row.password_hash))) {
+      authRateLimiter.recordFailure(req);
+      throw new HttpError(401, 'INVALID_CREDENTIALS', 'Invalid username or password');
+    }
+
+    const user: AuthenticatedUser = {
+      id: String(row.id),
+      username: String(row.username),
+      displayName: String(row.display_name),
+      isAdmin: Boolean(row.is_admin),
+      activeWorkspace: row.active_workspace === 'demo' ? 'demo' : 'live',
+      theme: row.theme === 'dark' ? 'dark' : 'light',
+      privacyBlur: Boolean(row.privacy_blur),
+      fxOverride:
+        row.fx_override === null || row.fx_override === undefined ? null : Number(row.fx_override),
+      createdAt: String(row.created_at),
+    };
+
+    authRateLimiter.reset(req);
+    const token = createSessionToken({ scope: 'user-session', userId: user.id });
+    setSessionCookie(req, res, token);
+
+    const payload: AuthActionResponse = {
+      ok: true,
+      user: toUserProfile(user),
+      status: buildSystemStatus(db, req, true, user),
+    };
+    res.json(payload);
+  });
+
+  router.get('/users', (_req, res) => {
+    const payload: UsersListResponse = {
+      users: listUserProfiles(db),
+    };
+    res.json(payload);
+  });
+
+  router.patch('/users/me', (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to update your profile');
+    }
+
+    const body = z
+      .object({
+        displayName: z.string().trim().min(1).max(60).optional(),
+        currentPassword: z.string().optional(),
+        newPassword: z.string().max(128).optional(),
+      })
+      .parse(req.body);
+
+    const nowIso = new Date().toISOString();
+    let nextDisplayName = user.displayName;
+    if (body.displayName !== undefined) {
+      nextDisplayName = body.displayName.trim();
+    }
+
+    if (body.newPassword !== undefined) {
+      const authMode = getAuthMode();
+      const minPasswordLen = authMode === 'cloud' ? 6 : 4;
+      if (body.newPassword.trim().length < minPasswordLen) {
+        throw new HttpError(
+          400,
+          authMode === 'cloud' ? 'WEAK_PASSWORD' : 'VALIDATION_ERROR',
+          `Password must be at least ${minPasswordLen} characters`,
+        );
+      }
+
+      const row = normalizeRow<{ password_hash: string }>(
+        db.prepare(`SELECT password_hash FROM users WHERE id = ?`).get(user.id) as
+          | Record<string, unknown>
+          | undefined,
+      );
+      if (!row || !body.currentPassword || !verifyPin(body.currentPassword, row.password_hash)) {
+        throw new HttpError(401, 'INVALID_CREDENTIALS', 'Current password is required and must match');
+      }
+
+      const newHash = hashPin(body.newPassword);
+      db.prepare(`UPDATE users SET display_name = ?, password_hash = ?, updated_at = ? WHERE id = ?`).run(
+        nextDisplayName,
+        newHash,
+        nowIso,
+        user.id,
+      );
+    } else if (body.displayName !== undefined) {
+      db.prepare(`UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?`).run(
+        nextDisplayName,
+        nowIso,
+        user.id,
+      );
+    }
+
+    const updatedUser: AuthenticatedUser = {
+      ...user,
+      displayName: nextDisplayName,
+    };
+    const payload: AuthActionResponse = {
+      ok: true,
+      user: toUserProfile(updatedUser),
+      status: buildSystemStatus(db, req, true, updatedUser),
+    };
+    res.json(payload);
+  });
+
+  router.delete('/users/:id', (req, res) => {
+    const currentUser = getAuthenticatedUser(req, db);
+    if (!currentUser) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to manage profiles');
+    }
+
+    const targetId = req.params.id;
+    if (!currentUser.isAdmin && currentUser.id !== targetId) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only an admin or the profile owner can delete a profile');
+    }
+
+    const existing = normalizeRow<{ id: string }>(
+      db.prepare(`SELECT id FROM users WHERE id = ?`).get(targetId) as Record<string, unknown> | undefined,
+    );
+    if (!existing) {
+      throw new HttpError(404, 'NOT_FOUND', 'User profile not found');
+    }
+
+    const targetWs = userLiveWorkspace(targetId);
+    runInTransaction(db, () => {
+      const scopedTables = [
+        'investment_activities',
+        'holdings',
+        'transactions',
+        'accounts',
+        'connections',
+        'portfolio_snapshots',
+        'salary_profiles',
+        'budget_categories',
+        'categorization_rules',
+        'recurring_items',
+        'savings_goals',
+        'registered_rooms',
+        'planning_scenarios',
+      ];
+      for (const table of scopedTables) {
+        db.prepare(`DELETE FROM ${table} WHERE workspace = ?`).run(targetWs);
+      }
+      db.prepare(`DELETE FROM app_settings WHERE key = ?`).run(`snaptrade_user_${targetWs}`);
+      db.prepare(`DELETE FROM users WHERE id = ?`).run(targetId);
+    });
+
+    if (currentUser.id === targetId) {
+      clearSessionCookie(req, res);
+      res.json({ ok: true, status: buildSystemStatus(db, req, false, null) });
+      return;
+    }
+
+    res.json({ ok: true, status: buildSystemStatus(db, req) });
   });
 
   router.post('/demo/reset', (req, res) => {

@@ -16,7 +16,10 @@ import {
   ShieldCheck,
   Smartphone,
   Sun,
+  Trash2,
   Upload,
+  UserPlus,
+  Users,
 } from 'lucide-react';
 import type {
   BackupImportResponse,
@@ -75,6 +78,9 @@ export function SettingsPage() {
     authMode,
     passwordManagedByEnv,
     canDisableLock,
+    multiUserEnabled,
+    currentUser,
+    profiles,
     refreshKey,
     switchWorkspace,
     toggleTheme,
@@ -83,6 +89,13 @@ export function SettingsPage() {
     logout,
     notify,
   } = useApp();
+
+  const [newProfileUsername, setNewProfileUsername] = useState('');
+  const [newProfileDisplayName, setNewProfileDisplayName] = useState('');
+  const [newProfilePassword, setNewProfilePassword] = useState('');
+  const [creatingProfile, setCreatingProfile] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [deletingProfileId, setDeletingProfileId] = useState<string | null>(null);
 
   const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
   const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
@@ -894,6 +907,222 @@ export function SettingsPage() {
                 Leave empty or click &ldquo;Use Auto BoC Rate&rdquo; to track the automatic Bank of
                 Canada daily exchange rate.
               </span>
+            </form>
+          </div>
+        </section>
+
+        {/* User Profiles Card */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">User Profiles (Multi-User)</h2>
+              <p className="card-subtitle">
+                Separate logins with a simple username (no email needed). Each profile has its own
+                private bank connections, accounts, and dashboard.
+              </p>
+            </div>
+            <StatusBadge
+              tone={multiUserEnabled ? 'positive' : 'neutral'}
+              dot
+              label={
+                currentUser
+                  ? `Signed in: ${currentUser.displayName}`
+                  : multiUserEnabled
+                    ? `${profiles.length} Profiles`
+                    : 'Single-User'
+              }
+            />
+          </div>
+
+          <div className="card-body stack-md">
+            {profiles.length > 0 ? (
+              <div className="stack-sm">
+                {profiles.map((p) => {
+                  const isSelf = currentUser?.id === p.id;
+                  const canDelete = Boolean(currentUser && (currentUser.isAdmin || isSelf));
+                  return (
+                    <div
+                      key={p.id}
+                      className="row-between"
+                      style={{
+                        padding: '10px 12px',
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--surface-subtle)',
+                        border: '1px solid var(--border-subtle)',
+                      }}
+                    >
+                      <div className="row-sm">
+                        <Users size={16} />
+                        <div>
+                          <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                            {p.displayName}{' '}
+                            <span className="text-muted" style={{ fontWeight: 400 }}>
+                              (@{p.username})
+                            </span>
+                          </div>
+                          <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                            {isSelf ? 'Current session' : 'Independent ledger & bank connections'}
+                            {p.isAdmin ? ' · Admin' : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          disabled={deletingProfileId === p.id}
+                          onClick={async () => {
+                            setDeletingProfileId(p.id);
+                            try {
+                              await api.system.deleteUser(p.id);
+                              await refreshAll();
+                              notify(`Removed profile "${p.displayName}"`, 'info');
+                            } catch (err) {
+                              notify(
+                                err instanceof Error ? err.message : 'Unable to remove profile',
+                                'error',
+                              );
+                            } finally {
+                              setDeletingProfileId(null);
+                            }
+                          }}
+                          aria-label={`Remove profile ${p.displayName}`}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="settings-callout">
+                No individual user profiles yet. Create a profile below (e.g. for yourself, your
+                partner, or parents) so each person can log in with their first name and connect
+                their own banks.
+              </div>
+            )}
+
+            <form
+              className="stack-sm"
+              onSubmit={async (e: FormEvent) => {
+                e.preventDefault();
+                const uname = newProfileUsername.trim();
+                const minLen = authMode === 'cloud' ? 6 : 4;
+                if (!uname) {
+                  setProfileError('Enter a username (e.g. first name).');
+                  return;
+                }
+                if (newProfilePassword.trim().length < minLen) {
+                  setProfileError(`Password must be at least ${minLen} characters.`);
+                  return;
+                }
+                setCreatingProfile(true);
+                setProfileError(null);
+                try {
+                  const res = await api.system.registerUser({
+                    username: uname,
+                    displayName: newProfileDisplayName.trim() || undefined,
+                    password: newProfilePassword.trim(),
+                  });
+                  setNewProfileUsername('');
+                  setNewProfileDisplayName('');
+                  setNewProfilePassword('');
+                  await refreshAll();
+                  notify(`Created profile "${res.user.displayName}" and signed in`, 'success');
+                } catch (err) {
+                  setProfileError(
+                    err instanceof Error ? err.message : 'Unable to create profile.',
+                  );
+                } finally {
+                  setCreatingProfile(false);
+                }
+              }}
+            >
+              <div className="form-grid-2">
+                <div className="field">
+                  <label htmlFor="settings-new-username" className="field-label">
+                    Username (no email)
+                  </label>
+                  <input
+                    id="settings-new-username"
+                    type="text"
+                    className="input"
+                    placeholder="e.g. Sarah, Mom, Dad"
+                    value={newProfileUsername}
+                    onChange={(e) => {
+                      setNewProfileUsername(e.target.value);
+                      if (profileError) setProfileError(null);
+                    }}
+                    disabled={creatingProfile}
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="settings-new-displayname" className="field-label">
+                    Display Name (optional)
+                  </label>
+                  <input
+                    id="settings-new-displayname"
+                    type="text"
+                    className="input"
+                    placeholder="Defaults to username"
+                    value={newProfileDisplayName}
+                    onChange={(e) => {
+                      setNewProfileDisplayName(e.target.value);
+                      if (profileError) setProfileError(null);
+                    }}
+                    disabled={creatingProfile}
+                  />
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="settings-new-password" className="field-label">
+                  Password / PIN (min {authMode === 'cloud' ? 6 : 4} characters)
+                </label>
+                <input
+                  id="settings-new-password"
+                  type="password"
+                  className="input"
+                  placeholder="Enter password or PIN for this profile"
+                  value={newProfilePassword}
+                  onChange={(e) => {
+                    setNewProfilePassword(e.target.value);
+                    if (profileError) setProfileError(null);
+                  }}
+                  disabled={creatingProfile}
+                />
+                {profileError ? (
+                  <span className="field-error" role="alert">
+                    {profileError}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="row-between row-wrap">
+                <button
+                  type="submit"
+                  className="btn btn-primary btn-sm"
+                  disabled={creatingProfile}
+                >
+                  <UserPlus size={14} />
+                  <span>{creatingProfile ? 'Creating…' : 'Create Profile & Switch'}</span>
+                </button>
+
+                {currentUser && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      void logout();
+                    }}
+                  >
+                    <LogOut size={14} />
+                    <span>Switch User / Sign Out</span>
+                  </button>
+                )}
+              </div>
             </form>
           </div>
         </section>

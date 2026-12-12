@@ -10,12 +10,14 @@ export interface VaultOptions {
 export interface SessionTokenPayload {
   ttlSeconds?: number;
   scope?: string;
+  userId?: string;
 }
 
 export interface SessionVerifyResult {
   valid: boolean;
   exp?: number;
   scope?: string;
+  userId?: string;
 }
 
 const VAULT_VERSION = 'v1';
@@ -202,13 +204,20 @@ export function createSessionToken(
       ? payloadOrTtl
       : (payloadOrTtl?.ttlSeconds ?? 12 * 60 * 60);
   const scope = typeof payloadOrTtl === 'object' ? (payloadOrTtl.scope ?? 'pin-unlock') : 'pin-unlock';
+  const userId =
+    typeof payloadOrTtl === 'object' && typeof payloadOrTtl.userId === 'string' && payloadOrTtl.userId.length > 0
+      ? payloadOrTtl.userId
+      : undefined;
 
-  const body = {
+  const body: Record<string, unknown> = {
     iat: nowSec,
     exp: nowSec + Math.max(1, ttlSeconds),
     scope,
     nonce: crypto.randomBytes(8).toString('hex'),
   };
+  if (userId) {
+    body.uid = userId;
+  }
 
   const encoded = Buffer.from(JSON.stringify(body), 'utf8').toString('base64url');
   const signingInput = `${SESSION_PREFIX}.${encoded}`;
@@ -243,6 +252,7 @@ export function verifySessionToken(token: string, options?: VaultOptions): Sessi
     const body = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
       exp?: unknown;
       scope?: unknown;
+      uid?: unknown;
     };
     const nowSec = Math.floor(Date.now() / 1000);
     if (typeof body.exp !== 'number' || body.exp <= nowSec) {
@@ -253,6 +263,7 @@ export function verifySessionToken(token: string, options?: VaultOptions): Sessi
       valid: true,
       exp: body.exp,
       scope: typeof body.scope === 'string' ? body.scope : undefined,
+      userId: typeof body.uid === 'string' && body.uid.length > 0 ? body.uid : undefined,
     };
   } catch {
     return { valid: false };

@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { SystemStatusResponse } from '@shared/types/api';
+import type { SystemStatusResponse, UserProfile } from '@shared/types/api';
 import type { ThemeMode, Workspace } from '@shared/types/finance';
 import { ApiError, api, onPinLocked } from '../api/client';
 
@@ -42,6 +42,9 @@ export interface AppContextValue {
   authBootstrapRequired: boolean;
   passwordManagedByEnv: boolean;
   canDisableLock: boolean;
+  multiUserEnabled: boolean;
+  currentUser: UserProfile | null;
+  profiles: UserProfile[];
   loading: boolean;
   refreshKey: number;
   toasts: ToastItem[];
@@ -50,6 +53,8 @@ export interface AppContextValue {
   togglePrivacyBlur: () => Promise<void>;
   refreshAll: () => Promise<void>;
   unlockPin: (pin: string) => Promise<boolean>;
+  loginUser: (username: string, password: string) => Promise<boolean>;
+  registerUser: (username: string, password: string, displayName?: string) => Promise<void>;
   logout: () => Promise<void>;
   notify: (input: NotifyInput, tone?: ToastTone) => string;
   dismissToast: (id: string) => void;
@@ -90,6 +95,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [authBootstrapRequired, setAuthBootstrapRequired] = useState<boolean>(false);
   const [passwordManagedByEnv, setPasswordManagedByEnv] = useState<boolean>(false);
   const [canDisableLock, setCanDisableLock] = useState<boolean>(true);
+  const [multiUserEnabled, setMultiUserEnabled] = useState<boolean>(false);
+  const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
+  const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
@@ -146,6 +154,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setAuthBootstrapRequired(status.authBootstrapRequired);
     setPasswordManagedByEnv(status.passwordManagedByEnv);
     setCanDisableLock(status.canDisableLock);
+    setMultiUserEnabled(status.multiUserEnabled);
+    setCurrentUser(status.currentUser);
+    setProfiles(status.profiles ?? []);
     try {
       localStorage.setItem(THEME_STORAGE_KEY, status.theme);
       localStorage.setItem(BLUR_STORAGE_KEY, String(status.privacyBlur));
@@ -303,12 +314,46 @@ export function AppProvider({ children }: { children: ReactNode }) {
     [applyStatus],
   );
 
+  const loginUser = useCallback(
+    async (username: string, password: string): Promise<boolean> => {
+      try {
+        const res = await api.system.loginUser({ username, password });
+        applyStatus(res.status);
+        setPinLocked(false);
+        setRefreshKey((k) => k + 1);
+        return true;
+      } catch (err) {
+        if (
+          err instanceof ApiError &&
+          (err.status === 401 || err.status === 403 || err.status === 400)
+        ) {
+          return false;
+        }
+        throw err;
+      }
+    },
+    [applyStatus],
+  );
+
+  const registerUser = useCallback(
+    async (username: string, password: string, displayName?: string): Promise<void> => {
+      const res = await api.system.registerUser({ username, password, displayName });
+      applyStatus(res.status);
+      setPinLocked(false);
+      setRefreshKey((k) => k + 1);
+    },
+    [applyStatus],
+  );
+
   const logout = useCallback(async () => {
     try {
       const res = await api.system.logout();
       applyStatus(res.status);
+      setRefreshKey((k) => k + 1);
       notify(
-        res.status.authMode === 'cloud' ? 'Signed out of Meridian' : 'Local vault locked',
+        res.status.multiUserEnabled || res.status.authMode === 'cloud'
+          ? 'Signed out of Meridian'
+          : 'Local vault locked',
         'info',
       );
     } catch (err) {
@@ -330,6 +375,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       authBootstrapRequired,
       passwordManagedByEnv,
       canDisableLock,
+      multiUserEnabled,
+      currentUser,
+      profiles,
       loading,
       refreshKey,
       toasts,
@@ -338,6 +386,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       togglePrivacyBlur,
       refreshAll,
       unlockPin,
+      loginUser,
+      registerUser,
       logout,
       notify,
       dismissToast,
@@ -354,6 +404,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       authBootstrapRequired,
       passwordManagedByEnv,
       canDisableLock,
+      multiUserEnabled,
+      currentUser,
+      profiles,
       loading,
       refreshKey,
       toasts,
@@ -362,6 +415,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       togglePrivacyBlur,
       refreshAll,
       unlockPin,
+      loginUser,
+      registerUser,
       logout,
       notify,
       dismissToast,

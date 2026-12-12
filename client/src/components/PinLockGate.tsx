@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { Compass, Lock, Moon, ShieldCheck, Sun } from 'lucide-react';
+import { Compass, Lock, Moon, ShieldCheck, Sun, UserPlus, Users } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
 
@@ -26,16 +26,36 @@ function formatRateLimitError(err: ApiError): string {
   return err.message || 'Too many failed attempts. Please wait a few minutes before trying again.';
 }
 
-export function PinLockGate() {
-  const { authMode, authBootstrapRequired, unlockPin, refreshAll, theme, toggleTheme, notify } =
-    useApp();
+type GateMode = 'login' | 'register' | 'legacy';
 
+export function PinLockGate() {
+  const {
+    authMode,
+    authBootstrapRequired,
+    multiUserEnabled,
+    profiles,
+    unlockPin,
+    loginUser,
+    registerUser,
+    refreshAll,
+    theme,
+    toggleTheme,
+    notify,
+  } = useApp();
+
+  const isCloud = authMode === 'cloud';
+  const [gateMode, setGateMode] = useState<GateMode>(multiUserEnabled ? 'login' : 'legacy');
+  const effectiveMode: GateMode =
+    multiUserEnabled && gateMode === 'legacy' ? 'login' : gateMode;
+
+  const [username, setUsername] = useState('');
+  const [displayName, setDisplayName] = useState('');
   const [pin, setPin] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isCloud = authMode === 'cloud';
+  const minUserPasswordLen = isCloud ? 6 : 4;
 
   const handleBootstrapSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -107,6 +127,84 @@ export function PinLockGate() {
     }
   };
 
+  const handleUserLoginSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmedUsername = username.trim();
+    const trimmedPassword = pin.trim();
+    if (!trimmedUsername) {
+      setError('Enter your username or first name.');
+      return;
+    }
+    if (!trimmedPassword) {
+      setError('Enter your password or PIN.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+
+    try {
+      const ok = await loginUser(trimmedUsername, trimmedPassword);
+      if (!ok) {
+        setError('Incorrect username or password. Please try again.');
+        setPin('');
+      } else {
+        notify(`Welcome back, ${trimmedUsername}`, 'success');
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setError(formatRateLimitError(err));
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to sign in right now.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleRegisterSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmedUsername = username.trim();
+    const trimmedPassword = pin.trim();
+    if (!trimmedUsername) {
+      setError('Enter a username (e.g. your first name).');
+      return;
+    }
+    if (trimmedPassword.length < minUserPasswordLen) {
+      setError(`Password must be at least ${minUserPasswordLen} characters.`);
+      return;
+    }
+    if (pin !== confirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    setSubmitting(true);
+    setError(null);
+
+    try {
+      await registerUser(trimmedUsername, trimmedPassword, displayName.trim() || undefined);
+      setPin('');
+      setConfirmPassword('');
+      notify(`Profile "${displayName.trim() || trimmedUsername}" created`, 'success');
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 429) {
+        setError(formatRateLimitError(err));
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to create profile right now.');
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const switchMode = (next: GateMode) => {
+    setGateMode(next);
+    setError(null);
+    setPin('');
+    setConfirmPassword('');
+  };
+
   return (
     <div className="pin-gate">
       <div
@@ -138,7 +236,11 @@ export function PinLockGate() {
           </div>
 
           <div className="pin-lock-emblem" aria-hidden="true">
-            {authBootstrapRequired ? (
+            {effectiveMode === 'register' ? (
+              <UserPlus size={20} strokeWidth={1.8} />
+            ) : multiUserEnabled ? (
+              <Users size={20} strokeWidth={1.8} />
+            ) : authBootstrapRequired ? (
               <ShieldCheck size={20} strokeWidth={1.8} />
             ) : (
               <Lock size={20} strokeWidth={1.8} />
@@ -146,23 +248,248 @@ export function PinLockGate() {
           </div>
 
           <h1 className="font-display" style={{ fontSize: '1.5rem', lineHeight: 1.2 }}>
-            {authBootstrapRequired
-              ? 'Set Your Cloud Password'
-              : isCloud
+            {effectiveMode === 'register'
+              ? 'Create Your Profile'
+              : effectiveMode === 'login'
                 ? 'Sign In to Meridian'
-                : 'Local Vault Locked'}
+                : authBootstrapRequired
+                  ? 'Set Your Cloud Password'
+                  : isCloud
+                    ? 'Sign In to Meridian'
+                    : 'Local Vault Locked'}
           </h1>
 
           <p className="text-secondary" style={{ fontSize: '0.875rem' }}>
-            {authBootstrapRequired
-              ? 'Create a strong owner password (minimum 10 characters) before accessing this cloud ledger.'
-              : isCloud
-                ? 'Enter your owner password to decrypt and access your personal wealth ledger.'
-                : 'Enter your PIN to decrypt and access your local Canadian wealth ledger.'}
+            {effectiveMode === 'register'
+              ? 'Pick a simple username (like your first name) — no email required. Your bank connections and dashboard stay private to you.'
+              : effectiveMode === 'login'
+                ? 'Sign in with your username to access your personal accounts, bank connections, and dashboard.'
+                : authBootstrapRequired
+                  ? 'Create a strong owner password (minimum 10 characters) before accessing this cloud ledger.'
+                  : isCloud
+                    ? 'Enter your owner password to decrypt and access your personal wealth ledger.'
+                    : 'Enter your PIN to decrypt and access your local Canadian wealth ledger.'}
           </p>
         </div>
 
-        {authBootstrapRequired ? (
+        {(multiUserEnabled || effectiveMode === 'register') && (
+          <div
+            className="row-sm"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr',
+              gap: 8,
+              marginBottom: 16,
+            }}
+          >
+            <button
+              type="button"
+              className={`btn btn-sm ${effectiveMode === 'login' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => switchMode('login')}
+              disabled={submitting}
+            >
+              Sign In
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${effectiveMode === 'register' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => switchMode('register')}
+              disabled={submitting}
+            >
+              Create Profile
+            </button>
+          </div>
+        )}
+
+        {effectiveMode === 'login' ? (
+          <form onSubmit={handleUserLoginSubmit} className="stack-md">
+            {profiles.length > 0 && (
+              <div className="field">
+                <span className="field-label">Profiles</span>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {profiles.map((p) => {
+                    const selected = username.trim().toLowerCase() === p.username.toLowerCase();
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`btn btn-sm ${selected ? 'btn-primary' : 'btn-secondary'}`}
+                        onClick={() => {
+                          setUsername(p.username);
+                          if (error) setError(null);
+                        }}
+                        disabled={submitting}
+                      >
+                        {p.displayName}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            <div className="field">
+              <label htmlFor="meridian-login-username" className="field-label">
+                Username
+              </label>
+              <input
+                id="meridian-login-username"
+                type="text"
+                autoComplete="username"
+                autoFocus
+                className="input"
+                placeholder="e.g. Jay, Sarah, Mom"
+                value={username}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meridian-login-password" className="field-label">
+                Password / PIN
+              </label>
+              <input
+                id="meridian-login-password"
+                type="password"
+                autoComplete="current-password"
+                className="input"
+                placeholder="Enter your password or PIN"
+                value={pin}
+                onChange={(e) => {
+                  setPin(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+              {error ? (
+                <span className="field-error" role="alert">
+                  {error}
+                </span>
+              ) : null}
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-lg"
+              style={{ width: '100%' }}
+              disabled={submitting}
+            >
+              {submitting ? 'Signing in…' : 'Sign In'}
+            </button>
+          </form>
+        ) : effectiveMode === 'register' ? (
+          <form onSubmit={handleRegisterSubmit} className="stack-md">
+            <div className="field">
+              <label htmlFor="meridian-register-username" className="field-label">
+                Username (no email needed)
+              </label>
+              <input
+                id="meridian-register-username"
+                type="text"
+                autoComplete="username"
+                autoFocus
+                maxLength={40}
+                className="input"
+                placeholder="e.g. Sarah"
+                value={username}
+                onChange={(e) => {
+                  setUsername(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meridian-register-displayname" className="field-label">
+                Display Name (optional)
+              </label>
+              <input
+                id="meridian-register-displayname"
+                type="text"
+                maxLength={60}
+                className="input"
+                placeholder="Defaults to your username"
+                value={displayName}
+                onChange={(e) => {
+                  setDisplayName(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meridian-register-password" className="field-label">
+                Password / PIN (min {minUserPasswordLen} characters)
+              </label>
+              <input
+                id="meridian-register-password"
+                type="password"
+                autoComplete="new-password"
+                minLength={minUserPasswordLen}
+                className="input"
+                placeholder={`At least ${minUserPasswordLen} characters`}
+                value={pin}
+                onChange={(e) => {
+                  setPin(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+            </div>
+
+            <div className="field">
+              <label htmlFor="meridian-register-confirm" className="field-label">
+                Confirm Password / PIN
+              </label>
+              <input
+                id="meridian-register-confirm"
+                type="password"
+                autoComplete="new-password"
+                minLength={minUserPasswordLen}
+                className="input"
+                placeholder="Re-enter password"
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (error) setError(null);
+                }}
+                disabled={submitting}
+              />
+              {error ? (
+                <span className="field-error" role="alert">
+                  {error}
+                </span>
+              ) : null}
+            </div>
+
+            <button
+              type="submit"
+              className="btn btn-primary btn-lg"
+              style={{ width: '100%' }}
+              disabled={submitting}
+            >
+              {submitting ? 'Creating Profile…' : 'Create Profile & Sign In'}
+            </button>
+
+            {!multiUserEnabled && (
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                style={{ width: '100%' }}
+                onClick={() => switchMode('legacy')}
+                disabled={submitting}
+              >
+                Back to single-user unlock
+              </button>
+            )}
+          </form>
+        ) : authBootstrapRequired ? (
           <form onSubmit={handleBootstrapSubmit} className="stack-md">
             <div className="field">
               <label htmlFor="meridian-bootstrap-password" className="field-label">
@@ -224,6 +551,16 @@ export function PinLockGate() {
             >
               {submitting ? 'Saving Password…' : 'Set Password & Unlock'}
             </button>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ width: '100%' }}
+              onClick={() => switchMode('register')}
+              disabled={submitting}
+            >
+              Or create individual user profiles instead
+            </button>
           </form>
         ) : (
           <form onSubmit={handleUnlockSubmit} className="stack-md">
@@ -266,6 +603,16 @@ export function PinLockGate() {
                 : isCloud
                   ? 'Sign In'
                   : 'Unlock Meridian'}
+            </button>
+
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              style={{ width: '100%' }}
+              onClick={() => switchMode('register')}
+              disabled={submitting}
+            >
+              Create a user profile (multi-user)
             </button>
           </form>
         )}

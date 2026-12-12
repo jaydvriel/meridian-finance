@@ -8,9 +8,24 @@ export function initSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      display_name TEXT NOT NULL,
+      password_hash TEXT NOT NULL,
+      is_admin INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+      active_workspace TEXT NOT NULL DEFAULT 'live' CHECK (active_workspace IN ('demo', 'live')),
+      theme TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
+      privacy_blur INTEGER NOT NULL DEFAULT 0 CHECK (privacy_blur IN (0, 1)),
+      fx_override REAL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users(LOWER(username));
+
     CREATE TABLE IF NOT EXISTS connections (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       provider TEXT NOT NULL CHECK (provider IN ('plaid', 'snaptrade')),
       institution_name TEXT NOT NULL,
       institution_id TEXT,
@@ -26,7 +41,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS accounts (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       connection_id TEXT REFERENCES connections(id) ON DELETE SET NULL,
       external_account_id TEXT,
       institution TEXT NOT NULL,
@@ -51,7 +66,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS transactions (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
       external_tx_id TEXT,
       date TEXT NOT NULL,
@@ -79,7 +94,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS holdings (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
       symbol TEXT NOT NULL,
       name TEXT NOT NULL,
@@ -101,7 +116,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS investment_activities (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
       date TEXT NOT NULL,
       type TEXT NOT NULL CHECK (type IN ('buy', 'sell', 'dividend', 'deposit', 'withdrawal', 'fee', 'interest', 'split')),
@@ -143,7 +158,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS portfolio_snapshots (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       date TEXT NOT NULL,
       total_value_cad REAL NOT NULL,
       contributions_cad REAL NOT NULL,
@@ -155,7 +170,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS salary_profiles (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       name TEXT NOT NULL,
       pay_frequency TEXT NOT NULL CHECK (pay_frequency IN ('weekly', 'biweekly', 'semimonthly', 'monthly')),
       gross_per_pay REAL NOT NULL,
@@ -169,7 +184,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS budget_categories (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       name TEXT NOT NULL,
       bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
       monthly_limit REAL NOT NULL,
@@ -183,7 +198,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS categorization_rules (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       pattern TEXT NOT NULL,
       match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('contains', 'starts_with', 'regex')),
       category TEXT NOT NULL,
@@ -198,7 +213,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS recurring_items (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       name TEXT NOT NULL,
       merchant TEXT NOT NULL,
       amount REAL NOT NULL,
@@ -218,7 +233,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS savings_goals (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       name TEXT NOT NULL,
       target_amount REAL NOT NULL,
       current_amount REAL NOT NULL DEFAULT 0,
@@ -233,7 +248,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS registered_rooms (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       tax_year INTEGER NOT NULL,
       account_type TEXT NOT NULL CHECK (account_type IN ('tfsa', 'rrsp', 'fhsa')),
       annual_limit REAL NOT NULL,
@@ -248,7 +263,7 @@ export function initSchema(db: DatabaseSync): void {
 
     CREATE TABLE IF NOT EXISTS planning_scenarios (
       id TEXT PRIMARY KEY,
-      workspace TEXT NOT NULL CHECK (workspace IN ('demo', 'live')),
+      workspace TEXT NOT NULL,
       name TEXT NOT NULL,
       description TEXT NOT NULL DEFAULT '',
       monthly_income REAL NOT NULL,
@@ -274,4 +289,59 @@ export function initSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_planning_scenarios_workspace ON planning_scenarios(workspace);
   `);
+
+  migrateWorkspaceCheckConstraints(db);
+}
+
+function migrateWorkspaceCheckConstraints(db: DatabaseSync): void {
+  const legacyTables = db
+    .prepare(
+      `SELECT name, sql FROM sqlite_master
+       WHERE type = 'table'
+         AND name != 'users'
+         AND sql LIKE '%workspace IN (''demo'', ''live'')%'`,
+    )
+    .all() as Array<{ name: string; sql: string }>;
+
+  if (legacyTables.length === 0) {
+    return;
+  }
+
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec('BEGIN IMMEDIATE;');
+  try {
+    for (const tbl of legacyTables) {
+      const indexes = db
+        .prepare(
+          `SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL`,
+        )
+        .all(tbl.name) as Array<{ sql: string }>;
+
+      const tempName = `${tbl.name}__migr_${Date.now()}`;
+      const newCreateSql = tbl.sql
+        .replace(
+          new RegExp(`CREATE TABLE\\s+(?:"?${tbl.name}"?)`, 'i'),
+          `CREATE TABLE "${tempName}"`,
+        )
+        .replace(/\s+CHECK\s*\(\s*workspace\s+IN\s*\(\s*'demo'\s*,\s*'live'\s*\)\s*\)/gi, '');
+
+      db.exec(newCreateSql);
+      db.exec(`INSERT INTO "${tempName}" SELECT * FROM "${tbl.name}";`);
+      db.exec(`DROP TABLE "${tbl.name}";`);
+      db.exec(`ALTER TABLE "${tempName}" RENAME TO "${tbl.name}";`);
+      for (const idx of indexes) {
+        db.exec(idx.sql);
+      }
+    }
+    db.exec('COMMIT;');
+  } catch (err) {
+    try {
+      db.exec('ROLLBACK;');
+    } catch {
+      // Ignore rollback failure
+    }
+    throw err;
+  } finally {
+    db.exec('PRAGMA foreign_keys = ON;');
+  }
 }

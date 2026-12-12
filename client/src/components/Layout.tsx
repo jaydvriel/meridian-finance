@@ -56,6 +56,8 @@ export function Layout({ children }: { children: ReactNode }) {
     fxRate,
     pinEnabled,
     authMode,
+    currentUser,
+    multiUserEnabled,
     switchWorkspace,
     toggleTheme,
     togglePrivacyBlur,
@@ -64,7 +66,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const location = useLocation();
-  const canLockOrSignOut = pinEnabled || authMode === 'cloud';
+  const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled;
 
   // Close mobile drawer on route navigation
   useEffect(() => {
@@ -149,10 +151,14 @@ export function Layout({ children }: { children: ReactNode }) {
               aria-hidden="true"
             />
             <span>
-              {workspace === 'demo' ? 'Demo dataset active' : 'Local SQLite vault'}
-              {authMode === 'cloud'
+              {currentUser
+                ? `${currentUser.displayName} · ${workspace === 'demo' ? 'Demo' : 'Personal'}`
+                : workspace === 'demo'
+                  ? 'Demo dataset active'
+                  : 'Local SQLite vault'}
+              {!currentUser && authMode === 'cloud'
                 ? ' · Cloud auth'
-                : pinEnabled
+                : !currentUser && pinEnabled
                   ? ' · PIN protected'
                   : ''}
             </span>
@@ -166,8 +172,14 @@ export function Layout({ children }: { children: ReactNode }) {
                 void logout();
               }}
             >
-              {authMode === 'cloud' ? <LogOut size={14} /> : <Lock size={14} />}
-              <span>{authMode === 'cloud' ? 'Sign Out' : 'Lock Vault'}</span>
+              {currentUser || authMode === 'cloud' ? <LogOut size={14} /> : <Lock size={14} />}
+              <span>
+                {currentUser
+                  ? 'Switch User / Sign Out'
+                  : authMode === 'cloud'
+                    ? 'Sign Out'
+                    : 'Lock Vault'}
+              </span>
             </button>
           ) : null}
         </div>

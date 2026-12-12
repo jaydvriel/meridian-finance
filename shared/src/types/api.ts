@@ -36,6 +36,14 @@ import type {
 // /api/system
 // ---------------------------------------------------------------------------
 
+export interface UserProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  isAdmin: boolean;
+  createdAt?: string;
+}
+
 export interface SystemStatusResponse {
   activeWorkspace: Workspace;
   theme: ThemeMode;
@@ -46,6 +54,9 @@ export interface SystemStatusResponse {
   authBootstrapRequired: boolean;
   passwordManagedByEnv: boolean;
   canDisableLock: boolean;
+  multiUserEnabled: boolean;
+  currentUser: UserProfile | null;
+  profiles: UserProfile[];
   fxRate: number;
   fxSource: string;
   fxOverride: number | null;
@@ -77,6 +88,33 @@ export interface DisablePinRequest {
 export interface PinActionResponse {
   ok: boolean;
   status: SystemStatusResponse;
+}
+
+export interface RegisterUserRequest {
+  username: string;
+  displayName?: string;
+  password: string;
+}
+
+export interface LoginUserRequest {
+  username: string;
+  password: string;
+}
+
+export interface UpdateUserProfileRequest {
+  displayName?: string;
+  currentPassword?: string;
+  newPassword?: string;
+}
+
+export interface AuthActionResponse {
+  ok: boolean;
+  user: UserProfile;
+  status: SystemStatusResponse;
+}
+
+export interface UsersListResponse {
+  users: UserProfile[];
 }
 
 export interface LogoutResponse {

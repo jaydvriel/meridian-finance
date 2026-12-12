@@ -15,6 +15,7 @@ import {
   syncSnapTradeAccount,
 } from '../services/snaptradeService.js';
 import { confirmImport, previewImport } from '../services/importers/index.js';
+import { resolveWorkspace } from './system.js';
 import type {
   ConnectionsListResponse,
   ImportConfirmRequest,
@@ -99,19 +100,6 @@ const ImportConfirmSchema = z.object({
   rows: z.array(ImportRowSchema),
   skipDuplicates: z.boolean().optional(),
 });
-
-function resolveWorkspace(db: DatabaseSync, req: Request): Workspace {
-  const q = req.query.workspace;
-  if (q === 'demo' || q === 'live') {
-    return q;
-  }
-  const row = normalizeRow<{ value: string }>(
-    db.prepare(`SELECT value FROM app_settings WHERE key = 'active_workspace'`).get() as
-      | Record<string, unknown>
-      | undefined,
-  );
-  return row?.value === 'live' ? 'live' : 'demo';
-}
 
 function handleError(res: Response, err: unknown): void {
   if (err instanceof ConnectorError) {

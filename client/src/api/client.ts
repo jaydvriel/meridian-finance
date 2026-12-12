@@ -2,6 +2,7 @@ import type {
   AccountResponse,
   AccountsListResponse,
   ApplyRulesResponse,
+  AuthActionResponse,
   AutoDetectRecurringResponse,
   BackupImportRequest,
   BackupImportResponse,
@@ -30,6 +31,7 @@ import type {
   ImportPreviewRequest,
   ImportPreviewResponse,
   InvestmentsOverviewResponse,
+  LoginUserRequest,
   LogoutResponse,
   PatchPreferencesRequest,
   PinActionResponse,
@@ -41,6 +43,7 @@ import type {
   RebalanceCalculateRequest,
   RebalanceCalculateResponse,
   RefreshQuotesResponse,
+  RegisterUserRequest,
   RegisteredRoomsResponse,
   RuleResponse,
   RulesListResponse,
@@ -62,8 +65,10 @@ import type {
   UpdateSavingsGoalRequest,
   UpdateTargetWeightsRequest,
   UpdateTransactionRequest,
+  UpdateUserProfileRequest,
   UpsertRegisteredRoomRequest,
   UpsertSalaryProfileRequest,
+  UsersListResponse,
 } from '@shared/types/api';
 import type {
   BackupPayload,
@@ -199,6 +204,29 @@ export const api = {
       request<LogoutResponse>('/api/system/auth/logout', {
         method: 'POST',
       }),
+    registerUser: (req: RegisterUserRequest) =>
+      request<AuthActionResponse>('/api/system/auth/register', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    loginUser: (req: LoginUserRequest) =>
+      request<AuthActionResponse>('/api/system/auth/login', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    listUsers: () => request<UsersListResponse>('/api/system/users'),
+    updateMyProfile: (req: UpdateUserProfileRequest) =>
+      request<AuthActionResponse>('/api/system/users/me', {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    deleteUser: (id: string) =>
+      request<{ ok: boolean; status: SystemStatusResponse }>(
+        `/api/system/users/${encodeURIComponent(id)}`,
+        {
+          method: 'DELETE',
+        },
+      ),
     resetDemo: () =>
       request<DemoResetResponse>('/api/system/demo/reset', {
         method: 'POST',
