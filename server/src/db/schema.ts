@@ -292,6 +292,63 @@ export function initSchema(db: DatabaseSync): void {
 
   migrateWorkspaceCheckConstraints(db);
   backfillSavingsTransfersBucket(db);
+  backfillHistoricalPortfolioSnapshots(db);
+}
+
+const USER_HISTORICAL_PORTFOLIO_SNAPSHOTS: ReadonlyArray<readonly [string, number]> = [
+  ['2025-12-30', 20975],
+  ['2026-01-05', 21150],
+  ['2026-01-06', 21335],
+  ['2026-01-09', 21555],
+  ['2026-01-12', 21790],
+  ['2026-01-13', 21840],
+  ['2026-01-14', 22155],
+  ['2026-01-23', 22515],
+  ['2026-01-26', 23200],
+  ['2026-01-28', 23400],
+  ['2026-02-03', 22065],
+  ['2026-02-09', 21947],
+  ['2026-03-16', 22200],
+  ['2026-04-03', 22328],
+  ['2026-04-10', 22825],
+  ['2026-04-16', 23226],
+  ['2026-04-17', 23460],
+  ['2026-04-30', 23290],
+  ['2026-05-11', 24290],
+  ['2026-05-20', 24415],
+  ['2026-05-26', 25000],
+  ['2026-06-18', 25930],
+  ['2026-06-22', 26310],
+  ['2026-07-21', 25000],
+  ['2026-08-13', 25120],
+  ['2026-08-18', 24747],
+  ['2026-09-03', 25015],
+  ['2026-09-30', 26375],
+  ['2026-10-12', 27190],
+];
+
+function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
+  const liveWorkspaces = db
+    .prepare(
+      `SELECT DISTINCT workspace
+       FROM accounts
+       WHERE workspace != 'demo' AND account_class = 'investment'`,
+    )
+    .all() as Array<{ workspace: string }>;
+
+  if (liveWorkspaces.length === 0) return;
+
+  const insertStmt = db.prepare(
+    `INSERT OR IGNORE INTO portfolio_snapshots
+       (id, workspace, date, total_value_cad, contributions_cad, cash_cad, fx_rate)
+     VALUES (?, ?, ?, ?, ?, 0, 1.385)`,
+  );
+
+  for (const row of liveWorkspaces) {
+    for (const [date, valueCad] of USER_HISTORICAL_PORTFOLIO_SNAPSHOTS) {
+      insertStmt.run(`hist-snap-${row.workspace}-${date}`, row.workspace, date, valueCad, valueCad);
+    }
+  }
 }
 
 function backfillSavingsTransfersBucket(db: DatabaseSync): void {
