@@ -125,6 +125,21 @@
   background-color: var(--accent-primary-soft);
 }
 
+.tx-row-highlighted {
+  background-color: var(--accent-primary-soft);
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+  transition: background-color 600ms ease, box-shadow 600ms ease;
+}
+
+.tx-row-highlighted td {
+  background-color: var(--accent-primary-soft);
+  transition: background-color 600ms ease;
+}
+
+.tx-row-highlighted td:first-child {
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
 .tx-merchant-cell {
   display: flex;
   flex-direction: column;

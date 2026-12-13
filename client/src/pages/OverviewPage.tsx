@@ -42,6 +42,7 @@ import {
   formatPct,
   getBucketLabel,
 } from '../utils/format';
+import { buildTransactionHref } from '../utils/navigation';
 import { buildOverviewRecommendations } from '../utils/recommendations';
 import './OverviewPage.css';
 
@@ -1192,8 +1193,22 @@ export function OverviewPage() {
                       <tbody>
                         {data.recentTransactions.slice(0, 10).map((tx) => {
                           const accName = accountNameById.get(tx.accountId);
+                          const txHref = buildTransactionHref(tx);
                           return (
-                            <tr key={tx.id}>
+                            <tr
+                              key={tx.id}
+                              className="overview-tx-row-link"
+                              tabIndex={0}
+                              role="link"
+                              aria-label={`View transaction ${tx.merchant || tx.description}`}
+                              onClick={() => navigate(txHref)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  navigate(txHref);
+                                }
+                              }}
+                            >
                               <td
                                 className="tabular-nums text-secondary"
                                 style={{ whiteSpace: 'nowrap', fontSize: '0.8125rem' }}

@@ -7,6 +7,7 @@ import { api, ApiError } from '../api/client';
 import { EmptyState, KpiCard, MoneyText, StatusBadge } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatPct } from '../utils/format';
+import { buildTransactionHref } from '../utils/navigation';
 import './BankingPage.css';
 
 function round2(n: number): number {
@@ -323,7 +324,11 @@ export function BankingPage() {
                   {transactions.slice(0, 10).map((tx) => {
                     const acc = accountsById.get(tx.accountId);
                     return (
-                      <div key={tx.id} className="banking-row">
+                      <Link
+                        key={tx.id}
+                        to={buildTransactionHref(tx)}
+                        className="banking-row banking-row--link"
+                      >
                         <div className="banking-activity-left">
                           <div className="banking-activity-name">
                             {tx.merchant || tx.description}
@@ -340,7 +345,7 @@ export function BankingPage() {
                             <MoneyText amount={tx.amountCad} currency="CAD" signed colorize />
                           </span>
                         </div>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>

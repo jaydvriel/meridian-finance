@@ -235,8 +235,14 @@ export function TransactionsPage() {
     hasDateParams ? (searchParams.get('to') ?? '') : defaultMonthRange.to,
   );
   const [includeTransfers, setIncludeTransfers] = useState<boolean>(
-    () => searchParams.get('bucket') === 'transfer',
+    () =>
+      searchParams.get('bucket') === 'transfer' ||
+      searchParams.get('includeTransfers') === '1' ||
+      searchParams.get('includeTransfers') === 'true',
   );
+  const targetTxId = searchParams.get('txId');
+  const [highlightedTxId, setHighlightedTxId] = useState<string | null>(() => targetTxId);
+  const scrolledTxIdRef = useRef<string | null>(null);
 
   // Endless scroll
   const PAGE_SIZE = 50;
@@ -518,6 +524,47 @@ export function TransactionsPage() {
     observer.observe(sentinel);
     return () => observer.disconnect();
   }, [loadMoreTransactions]);
+
+  // Sync deep-linked txId when URL changes
+  useEffect(() => {
+    if (targetTxId) {
+      setHighlightedTxId(targetTxId);
+      scrolledTxIdRef.current = null;
+    }
+  }, [targetTxId]);
+
+  // Scroll to and highlight deep-linked transaction (desktop table or mobile card list)
+  useEffect(() => {
+    if (!highlightedTxId || loading) return;
+    const found = transactions.some((tx) => tx.id === highlightedTxId);
+    if (!found) {
+      if (!loadingMore && transactions.length < totalCount) {
+        void loadMoreTransactions();
+      }
+      return;
+    }
+    if (scrolledTxIdRef.current === highlightedTxId) return;
+    scrolledTxIdRef.current = highlightedTxId;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const candidates = document.querySelectorAll<HTMLElement>('[data-tx-id]');
+      for (const el of candidates) {
+        if (el.dataset.txId === highlightedTxId && el.offsetParent !== null) {
+          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          break;
+        }
+      }
+    });
+
+    const clearTimer = window.setTimeout(() => {
+      setHighlightedTxId((current) => (current === highlightedTxId ? null : current));
+    }, 4500);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(clearTimer);
+    };
+  }, [highlightedTxId, loading, loadingMore, loadMoreTransactions, totalCount, transactions]);
 
   // Close rules slide-over on Escape and lock body scroll
   useEffect(() => {
@@ -1805,13 +1852,24 @@ export function TransactionsPage() {
                 {transactions.map((tx) => {
                   const account = accountsById[tx.accountId];
                   const isSelected = selectedIds.has(tx.id);
+                  const isHighlighted = highlightedTxId === tx.id;
                   const isBusy = updatingRowIds.has(tx.id);
                   const catOptions = knownCategories.includes(tx.category)
                     ? knownCategories
                     : [tx.category, ...knownCategories];
+                  const rowClassName = [
+                    isSelected ? 'tx-row-selected' : '',
+                    isHighlighted ? 'tx-row-highlighted' : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' ');
 
                   return (
-                    <tr key={tx.id} className={isSelected ? 'tx-row-selected' : undefined}>
+                    <tr
+                      key={tx.id}
+                      data-tx-id={tx.id}
+                      className={rowClassName || undefined}
+                    >
                       <td className="tx-checkbox-col">
                         <input
                           type="checkbox"
@@ -1972,6 +2030,7 @@ export function TransactionsPage() {
             {transactions.map((tx) => {
               const account = accountsById[tx.accountId];
               const isSelected = selectedIds.has(tx.id);
+              const isHighlighted = highlightedTxId === tx.id;
               const isBusy = updatingRowIds.has(tx.id);
               const catOptions = knownCategories.includes(tx.category)
                 ? knownCategories
@@ -1980,7 +2039,8 @@ export function TransactionsPage() {
               return (
                 <div
                   key={tx.id}
-                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''}`}
+                  data-tx-id={tx.id}
+                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted' : ''}`}
                 >
                   <div className="mobile-list-top">
                     <div className="row-sm" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>

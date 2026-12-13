@@ -300,6 +300,24 @@
 }
 
 /* Recent Activity & Sync Health */
+.overview-tx-row-link {
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.overview-tx-row-link:hover td {
+  background-color: var(--bg-hover);
+}
+
+.overview-tx-row-link:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
+.overview-tx-row-link:focus-visible td {
+  background-color: var(--bg-hover);
+}
+
 .overview-tx-merchant {
   font-weight: 500;
   color: var(--text-primary);
