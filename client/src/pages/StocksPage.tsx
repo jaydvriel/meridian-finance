@@ -275,15 +275,21 @@ export function StocksPage() {
   const [touchTooltipHidden, setTouchTooltipHidden] = useState(false);
   const [dragState, setDragState] = useState<DragState | null>(null);
 
+  const clearingHoverRef = useRef(false);
   const clearChartHover = useCallback(() => {
+    if (clearingHoverRef.current) return;
     const root = chartWrapRef.current;
     if (!root) return;
-    setTouchTooltipHidden(true);
-    const targets = root.querySelectorAll('.recharts-wrapper, .recharts-surface, svg');
-    for (const el of targets) {
-      el.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
-      el.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
-      el.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
+    clearingHoverRef.current = true;
+    try {
+      setTouchTooltipHidden(true);
+      const targets = root.querySelectorAll('.recharts-wrapper, .recharts-surface, svg');
+      for (const el of targets) {
+        el.dispatchEvent(new MouseEvent('mouseleave', { bubbles: false }));
+        el.dispatchEvent(new PointerEvent('pointerleave', { bubbles: false }));
+      }
+    } finally {
+      clearingHoverRef.current = false;
     }
   }, []);
 
@@ -723,7 +729,6 @@ export function StocksPage() {
                 }}
                 onMouseLeave={() => {
                   setDragState(null);
-                  clearChartHover();
                 }}
                 onTouchStart={(e) => {
                   if (e.touches.length === 0) return;
