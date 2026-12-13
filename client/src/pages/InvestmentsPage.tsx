@@ -47,6 +47,7 @@ import type {
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import {
+  DateRangePopover,
   EmptyState,
   InfoTooltip,
   KpiCard,
@@ -70,7 +71,7 @@ import {
 import './InvestmentsPage.css';
 
 type PerformanceMode = 'value' | 'benchmark';
-type AllocationAngle = 'account' | 'currency' | 'asset' | 'sector';
+type AllocationAngle = 'account' | 'currency' | 'asset' | 'sector' | 'holdings';
 type RebalanceMode = 'buy_only' | 'full';
 
 const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<TimeRange>> = [
@@ -94,6 +95,7 @@ const ALLOCATION_OPTIONS: ReadonlyArray<SegmentedOption<AllocationAngle>> = [
   { value: 'currency', label: 'Currency' },
   { value: 'asset', label: 'Asset' },
   { value: 'sector', label: 'Sector' },
+  { value: 'holdings', label: 'Holdings' },
 ];
 
 const REBALANCE_MODE_OPTIONS: ReadonlyArray<SegmentedOption<RebalanceMode>> = [
@@ -258,12 +260,22 @@ function AllocationTooltip({
   payload?: TooltipPayloadItem[];
 }) {
   if (!active || !payload || payload.length === 0) return null;
-  const item = payload[0]?.payload as { label?: string; valueCad?: number; pct?: number } | undefined;
+  const item = payload[0]?.payload as
+    | { label?: string; detail?: string; valueCad?: number; pct?: number }
+    | undefined;
   if (!item || typeof item.valueCad !== 'number') return null;
 
   return (
     <div className="chart-tooltip">
       <div className="chart-tooltip-title">{item.label}</div>
+      {item.detail ? (
+        <div
+          className="text-muted"
+          style={{ fontSize: '0.75rem', marginTop: -4, marginBottom: 6 }}
+        >
+          {item.detail}
+        </div>
+      ) : null}
       <div className="chart-tooltip-rows">
         <div className="chart-tooltip-row">
           <span className="chart-tooltip-name">Value</span>
@@ -313,6 +325,8 @@ export function InvestmentsPage() {
   const { workspace, refreshKey, refreshAll, notify } = useApp();
 
   const [range, setRange] = useState<TimeRange>('1Y');
+  const [customFrom, setCustomFrom] = useState<string>('');
+  const [customTo, setCustomTo] = useState<string>('');
   const [perfMode, setPerfMode] = useState<PerformanceMode>('value');
   const [showSp500, setShowSp500] = useState<boolean>(true);
   const [showTsx, setShowTsx] = useState<boolean>(true);
@@ -346,7 +360,11 @@ export function InvestmentsPage() {
     useState<RebalanceCalculateResponse | null>(null);
 
   const loadOverview = useCallback(
-    async (targetRange: TimeRange, isInitialOrWorkspaceSwitch: boolean) => {
+    async (
+      targetRange: TimeRange,
+      isInitialOrWorkspaceSwitch: boolean,
+      customRange?: { from?: string; to?: string },
+    ) => {
       if (isInitialOrWorkspaceSwitch) {
         setLoading(true);
       } else {
@@ -355,7 +373,7 @@ export function InvestmentsPage() {
       setError(null);
 
       try {
-        const overview = await api.investments.overview(targetRange);
+        const overview = await api.investments.overview(targetRange, customRange);
         setData(overview);
         setServerRebalancePlan(null);
       } catch (err) {
@@ -384,9 +402,10 @@ export function InvestmentsPage() {
   }, [data, accountFilter]);
 
   useEffect(() => {
-    void loadOverview(range, data === null);
+    const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
+    void loadOverview(range, data === null, customRange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range, refreshKey]);
+  }, [range, customFrom, customTo, refreshKey]);
 
   // Sync draft target weights per symbol whenever holdings refresh
   const symbolHoldingSummary = useMemo(() => {
@@ -494,7 +513,9 @@ export function InvestmentsPage() {
     return data.activities.filter((a) => a.type === 'dividend').slice(0, 5);
   }, [data]);
 
-  const allocationSlices = useMemo(() => {
+  const allocationSlices = useMemo<
+    Array<{ key: string; label: string; detail?: string; valueCad: number; pct: number }>
+  >(() => {
     if (!data) return [];
     switch (allocationAngle) {
       case 'account':
@@ -505,6 +526,61 @@ export function InvestmentsPage() {
         return data.allocationByAssetClass;
       case 'sector':
         return data.allocationBySector;
+      case 'holdings': {
+        const grouped = new Map<
+          string,
+          { label: string; name: string; valueCad: number; accountIds: Set<string> }
+        >();
+        for (const h of data.holdings) {
+          const valCad = Math.max(0, h.marketValueCad);
+          if (valCad <= 0) continue;
+          const symbol = h.symbol.trim().toUpperCase();
+          const key = symbol || h.name.trim().toUpperCase() || h.id;
+          const existing = grouped.get(key);
+          if (existing) {
+            existing.valueCad += valCad;
+            existing.accountIds.add(h.accountId);
+            if (!existing.name && h.name) existing.name = h.name;
+          } else {
+            grouped.set(key, {
+              label: symbol || h.name || key,
+              name: h.name,
+              valueCad: valCad,
+              accountIds: new Set([h.accountId]),
+            });
+          }
+        }
+
+        const raw: Array<{ key: string; label: string; detail?: string; valueCad: number }> = [];
+        for (const [key, entry] of grouped.entries()) {
+          const acctCount = entry.accountIds.size;
+          const acctSuffix = acctCount > 1 ? `${acctCount} accounts` : '';
+          const detail = [entry.name && entry.name !== entry.label ? entry.name : '', acctSuffix]
+            .filter(Boolean)
+            .join(' · ');
+          raw.push({
+            key,
+            label: entry.label,
+            detail: detail || undefined,
+            valueCad: Math.round((entry.valueCad + Number.EPSILON) * 100) / 100,
+          });
+        }
+
+        if (data.totalCashCad > 0) {
+          raw.push({
+            key: '__cash__',
+            label: 'Uninvested Cash',
+            valueCad: Math.round((data.totalCashCad + Number.EPSILON) * 100) / 100,
+          });
+        }
+
+        raw.sort((a, b) => b.valueCad - a.valueCad);
+        const total = raw.reduce((sum, item) => sum + item.valueCad, 0);
+        return raw.map((item) => ({
+          ...item,
+          pct: total > 0 ? Math.round(((item.valueCad / total) * 100 + Number.EPSILON) * 10000) / 10000 : 0,
+        }));
+      }
     }
   }, [data, allocationAngle]);
 
@@ -1092,14 +1168,32 @@ export function InvestmentsPage() {
                     value={perfMode}
                     onChange={setPerfMode}
                   />
-                  <SegmentedControl
-                    size="sm"
-                    className="timeline-pill-scroll"
-                    ariaLabel="Performance time range"
-                    options={TIME_RANGE_OPTIONS}
-                    value={range}
-                    onChange={setRange}
-                  />
+                  <div className="chart-range-row">
+                    <SegmentedControl
+                      size="sm"
+                      className="timeline-pill-scroll"
+                      ariaLabel="Performance time range"
+                      options={TIME_RANGE_OPTIONS}
+                      value={customFrom || customTo ? ('' as TimeRange) : range}
+                      onChange={(nextRange) => {
+                        setCustomFrom('');
+                        setCustomTo('');
+                        setRange(nextRange);
+                      }}
+                    />
+                    <DateRangePopover
+                      fromDate={customFrom}
+                      toDate={customTo}
+                      ariaLabel="Custom portfolio date range"
+                      onChangeRange={(from, to) => {
+                        setCustomFrom(from);
+                        setCustomTo(to);
+                        if (from || to) {
+                          setRange('ALL');
+                        }
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -1583,7 +1677,7 @@ export function InvestmentsPage() {
                     <InfoTooltip
                       ariaLabel="About Multi-Angle Allocation chart"
                       title="Multi-Angle Allocation"
-                      description="Breaks down your holdings and uninvested cash by Asset Class, Account Type, Currency exposure, or Sector."
+                      description="Breaks down your holdings and uninvested cash by Account Type, Currency exposure, Asset Class, Sector, or individual Holding (combined across all accounts)."
                       align="center"
                     />
                   </h2>
@@ -1649,7 +1743,10 @@ export function InvestmentsPage() {
                               className="series-swatch"
                               style={{ backgroundColor: getChartColor(idx) }}
                             />
-                            <span className="allocation-label-text" title={slice.label}>
+                            <span
+                              className="allocation-label-text"
+                              title={slice.detail ? `${slice.label} — ${slice.detail}` : slice.label}
+                            >
                               {slice.label}
                             </span>
                           </div>

@@ -437,8 +437,14 @@ export const api = {
   },
 
   investments: {
-    overview: (range: TimeRange = '1Y') =>
-      request<InvestmentsOverviewResponse>(`/api/investments${buildQuery({ range })}`),
+    overview: (range: TimeRange = '1Y', customRange?: { from?: string; to?: string }) =>
+      request<InvestmentsOverviewResponse>(
+        `/api/investments${buildQuery({
+          range,
+          from: customRange?.from || undefined,
+          to: customRange?.to || undefined,
+        })}`,
+      ),
     createHolding: (req: CreateHoldingRequest) =>
       request<HoldingResponse>('/api/investments/holdings', {
         method: 'POST',

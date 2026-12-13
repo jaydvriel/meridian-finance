@@ -109,6 +109,14 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const range: TimeRange = rangeSchema.parse(req.query.range ?? '1Y');
+    const customDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
+    const fromDate = customDateSchema.parse(
+      typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : undefined,
+    );
+    const toDate = customDateSchema.parse(
+      typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : undefined,
+    );
+    const customRange = fromDate || toDate ? { from: fromDate, to: toDate } : undefined;
     const fxRate = getEffectiveFxRate(db).rate;
 
     const {
@@ -250,6 +258,7 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
       sp500History,
       tsxHistory,
       range,
+      customRange,
     );
 
     const response: InvestmentsOverviewResponse = {

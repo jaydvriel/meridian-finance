@@ -2400,6 +2400,7 @@ export function BudgetPage() {
                                   }}
                                   aria-label={`Monthly limit for ${cat.name}`}
                                   autoFocus
+                                  onFocus={(e) => e.currentTarget.select()}
                                   disabled={savingInlineId === cat.id}
                                 />
                                 <button

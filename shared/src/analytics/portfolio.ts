@@ -368,19 +368,30 @@ export function computePerformanceSeries(
   sp500History: BenchmarkPoint[],
   tsxHistory: BenchmarkPoint[],
   range: TimeRange,
+  customRange?: { from?: string; to?: string },
 ): PortfolioPerformancePoint[] {
   if (snapshots.length === 0) {
     return [];
   }
 
   const sortedSnapshots = [...snapshots].sort((a, b) => a.date.localeCompare(b.date));
-  const latestDate = sortedSnapshots[sortedSnapshots.length - 1].date;
-  const startDate = getRangeStartDate(latestDate, range);
+  const hasCustomRange = Boolean(customRange?.from || customRange?.to);
 
-  const filtered =
-    startDate === null
-      ? sortedSnapshots
-      : sortedSnapshots.filter((s) => s.date >= startDate);
+  let filtered: PortfolioSnapshot[];
+  if (hasCustomRange) {
+    const from = customRange?.from || null;
+    const to = customRange?.to || null;
+    filtered = sortedSnapshots.filter(
+      (s) => (from === null || s.date >= from) && (to === null || s.date <= to),
+    );
+  } else {
+    const latestDate = sortedSnapshots[sortedSnapshots.length - 1].date;
+    const startDate = getRangeStartDate(latestDate, range);
+    filtered =
+      startDate === null
+        ? sortedSnapshots
+        : sortedSnapshots.filter((s) => s.date >= startDate);
+  }
 
   if (filtered.length === 0) {
     return [];
