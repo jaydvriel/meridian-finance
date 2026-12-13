@@ -44,3 +44,13 @@ jobs:
           fi
           flyctl status --app "$APP_NAME" >/dev/null 2>&1 || flyctl apps create "$APP_NAME" --org personal
           flyctl deploy --app "$APP_NAME" --remote-only --ha=false --yes
+
+      - name: Print Fly.io status & logs on failure
+        if: failure()
+        env:
+          FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
+          INPUT_APP_NAME: ${{ inputs.app_name }}
+        run: |
+          APP_NAME="${INPUT_APP_NAME:-meridian-jaydvriel}"
+          flyctl status --app "$APP_NAME" || true
+          flyctl logs --app "$APP_NAME" --no-tail || true
