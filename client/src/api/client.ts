@@ -90,6 +90,46 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 
+export type StockRegion = 'all' | 'ca' | 'us' | 'intl';
+
+export interface StockSearchResult {
+  symbol: string;
+  name: string;
+  quoteType: 'EQUITY' | 'ETF';
+  exchange: string;
+  exchangeDisplay: string;
+  region: Exclude<StockRegion, 'all'>;
+  sector?: string;
+  industry?: string;
+}
+
+export interface StockChartPoint {
+  timestamp: number;
+  date: string;
+  close: number;
+}
+
+export interface StockQuoteResponse {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchangeName: string;
+  instrumentType: string;
+  range: TimeRange;
+  isIntraday: boolean;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePct: number;
+  dayHigh: number | null;
+  dayLow: number | null;
+  fiftyTwoWeekHigh: number | null;
+  fiftyTwoWeekLow: number | null;
+  volume: number | null;
+  points: StockChartPoint[];
+  fetchedAt: string;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -473,6 +513,21 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(req),
       }),
+  },
+
+  stocks: {
+    search: (q: string, region: StockRegion = 'all') =>
+      request<{ results: StockSearchResult[] }>(
+        `/api/stocks/search${buildQuery({ q, region })}`,
+      ),
+    quote: (symbol: string, range: TimeRange = '1Y', customRange?: { from?: string; to?: string }) =>
+      request<StockQuoteResponse>(
+        `/api/stocks/quote/${encodeURIComponent(symbol)}${buildQuery({
+          range,
+          from: customRange?.from || undefined,
+          to: customRange?.to || undefined,
+        })}`,
+      ),
   },
 
   planner: {

@@ -9,6 +9,7 @@ import { AccountsPage } from './pages/AccountsPage';
 import { BudgetPage } from './pages/BudgetPage';
 import { TransactionsPage } from './pages/TransactionsPage';
 import { InvestmentsPage } from './pages/InvestmentsPage';
+import { StocksPage } from './pages/StocksPage';
 import { PlannerPage } from './pages/PlannerPage';
 import { SettingsPage } from './pages/SettingsPage';
 
@@ -46,6 +47,7 @@ function AppShell() {
         <Route path="/budget" element={<BudgetPage />} />
         <Route path="/transactions" element={<TransactionsPage />} />
         <Route path="/investments" element={<InvestmentsPage />} />
+        <Route path="/stocks" element={<StocksPage />} />
         <Route path="/planner" element={<PlannerPage />} />
         <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to="/" replace />} />

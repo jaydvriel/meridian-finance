@@ -1,0 +1,396 @@
+import { Router } from 'express';
+import { z } from 'zod';
+import { HttpError } from './system.js';
+
+export type StockRegion = 'all' | 'ca' | 'us' | 'intl';
+export type StockRange = '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
+
+export interface StockSearchResult {
+  symbol: string;
+  name: string;
+  quoteType: 'EQUITY' | 'ETF';
+  exchange: string;
+  exchangeDisplay: string;
+  region: Exclude<StockRegion, 'all'>;
+  sector?: string;
+  industry?: string;
+}
+
+export interface StockChartPoint {
+  timestamp: number;
+  date: string; // YYYY-MM-DD (or YYYY-MM-DDTHH:mmZ for intraday)
+  close: number;
+}
+
+export interface StockQuoteResponse {
+  symbol: string;
+  name: string;
+  currency: string;
+  exchangeName: string;
+  instrumentType: string;
+  range: StockRange;
+  isIntraday: boolean;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePct: number;
+  dayHigh: number | null;
+  dayLow: number | null;
+  fiftyTwoWeekHigh: number | null;
+  fiftyTwoWeekLow: number | null;
+  volume: number | null;
+  points: StockChartPoint[];
+  fetchedAt: string;
+}
+
+const REQUEST_TIMEOUT_MS = 6000;
+const SEARCH_CACHE_TTL_MS = 60 * 1000;
+const QUOTE_CACHE_TTL_MS = 30 * 1000;
+
+const searchCache = new Map<string, { expiresAt: number; results: StockSearchResult[] }>();
+const quoteCache = new Map<string, { expiresAt: number; data: StockQuoteResponse }>();
+
+const regionSchema = z.enum(['all', 'ca', 'us', 'intl']).default('all');
+const rangeSchema = z.enum(['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
+const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
+
+const CA_EXCHANGES = new Set(['TOR', 'VAN', 'NEO', 'CNQ', 'TSX', 'TSXV', 'CSE']);
+const US_EXCHANGES = new Set([
+  'NMS',
+  'NGM',
+  'NCM',
+  'NYQ',
+  'ASE',
+  'PCX',
+  'BTS',
+  'BATS',
+  'OPR',
+  'NYS',
+  'NAS',
+  'NASDAQ',
+  'NYSE',
+  'AMEX',
+  'ARCX',
+  'PNK',
+  'OTC',
+]);
+
+function inferRegion(symbol: string, exchange: string): Exclude<StockRegion, 'all'> {
+  const upperSym = symbol.toUpperCase();
+  const upperExch = exchange.toUpperCase();
+  if (
+    upperSym.endsWith('.TO') ||
+    upperSym.endsWith('.V') ||
+    upperSym.endsWith('.NE') ||
+    upperSym.endsWith('.CN') ||
+    CA_EXCHANGES.has(upperExch)
+  ) {
+    return 'ca';
+  }
+  if (US_EXCHANGES.has(upperExch) || (!upperSym.includes('.') && /^[A-Z0-9-]+$/.test(upperSym))) {
+    return 'us';
+  }
+  return 'intl';
+}
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function finiteOrNull(v: unknown): number | null {
+  return typeof v === 'number' && Number.isFinite(v) ? v : null;
+}
+
+async function fetchYahooJson<T>(url: string): Promise<T> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'MeridianFinance/1.0',
+      },
+      signal: controller.signal,
+    });
+    if (res.status === 404) {
+      throw new HttpError(404, 'SYMBOL_NOT_FOUND', 'Symbol not found on Yahoo Finance.');
+    }
+    if (!res.ok) {
+      throw new HttpError(502, 'YAHOO_UPSTREAM_ERROR', `Yahoo Finance returned HTTP ${res.status}.`);
+    }
+    return (await res.json()) as T;
+  } catch (err) {
+    if (err instanceof HttpError) throw err;
+    if (err instanceof Error && err.name === 'AbortError') {
+      throw new HttpError(504, 'YAHOO_TIMEOUT', 'Yahoo Finance request timed out.');
+    }
+    throw new HttpError(502, 'YAHOO_UNAVAILABLE', 'Unable to reach Yahoo Finance right now.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface YahooSearchResponse {
+  quotes?: Array<{
+    symbol?: string;
+    shortname?: string;
+    longname?: string;
+    quoteType?: string;
+    exchange?: string;
+    exchDisp?: string;
+    sector?: string;
+    industry?: string;
+  }>;
+}
+
+interface YahooChartResponse {
+  chart?: {
+    result?: Array<{
+      meta?: {
+        symbol?: string;
+        shortName?: string;
+        longName?: string;
+        currency?: string;
+        exchangeName?: string;
+        instrumentType?: string;
+        regularMarketPrice?: number;
+        regularMarketPreviousClose?: number;
+        chartPreviousClose?: number;
+        previousClose?: number;
+        regularMarketDayHigh?: number;
+        regularMarketDayLow?: number;
+        fiftyTwoWeekHigh?: number;
+        fiftyTwoWeekLow?: number;
+        regularMarketVolume?: number;
+      };
+      timestamp?: number[];
+      indicators?: {
+        quote?: Array<{
+          close?: Array<number | null>;
+        }>;
+      };
+    }>;
+    error?: { code?: string; description?: string } | null;
+  };
+}
+
+function buildYahooChartUrl(
+  symbol: string,
+  range: StockRange,
+  from?: string,
+  to?: string,
+): { url: string; isIntraday: boolean } {
+  const encoded = encodeURIComponent(symbol);
+  if (from || to) {
+    const startSec = from
+      ? Math.floor(Date.parse(`${from}T00:00:00Z`) / 1000)
+      : Math.floor(Date.now() / 1000) - 365 * 86400;
+    const endSec = to
+      ? Math.floor(Date.parse(`${to}T23:59:59Z`) / 1000)
+      : Math.floor(Date.now() / 1000);
+    const spanDays = Math.max(1, (endSec - startSec) / 86400);
+    const interval = spanDays <= 5 ? '15m' : spanDays <= 550 ? '1d' : '1wk';
+    return {
+      url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?period1=${startSec}&period2=${endSec}&interval=${interval}`,
+      isIntraday: interval === '15m',
+    };
+  }
+
+  switch (range) {
+    case '1D':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`,
+        isIntraday: true,
+      };
+    case '1W':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=5d&interval=15m`,
+        isIntraday: true,
+      };
+    case '1M':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1mo&interval=1d`,
+        isIntraday: false,
+      };
+    case '3M':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=3mo&interval=1d`,
+        isIntraday: false,
+      };
+    case '6M':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=6mo&interval=1d`,
+        isIntraday: false,
+      };
+    case 'YTD':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=ytd&interval=1d`,
+        isIntraday: false,
+      };
+    case '1Y':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1y&interval=1d`,
+        isIntraday: false,
+      };
+    case 'ALL':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=max&interval=1wk`,
+        isIntraday: false,
+      };
+  }
+}
+
+export function createStocksRouter(): Router {
+  const router = Router();
+
+  router.get('/search', async (req, res, next) => {
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const region = regionSchema.parse(req.query.region ?? 'all');
+      if (!q) {
+        res.json({ results: [] as StockSearchResult[] });
+        return;
+      }
+
+      const cacheKey = `${q.toLowerCase()}|${region}`;
+      const cached = searchCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({ results: cached.results });
+        return;
+      }
+
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0`;
+      const data = await fetchYahooJson<YahooSearchResponse>(url);
+
+      const results: StockSearchResult[] = [];
+      for (const item of data.quotes ?? []) {
+        if (!item.symbol) continue;
+        if (item.quoteType !== 'EQUITY' && item.quoteType !== 'ETF') continue;
+        const exchange = item.exchange ?? '';
+        const itemRegion = inferRegion(item.symbol, exchange);
+        if (region !== 'all' && itemRegion !== region) continue;
+        results.push({
+          symbol: item.symbol,
+          name: item.longname || item.shortname || item.symbol,
+          quoteType: item.quoteType,
+          exchange,
+          exchangeDisplay: item.exchDisp || exchange || '—',
+          region: itemRegion,
+          sector: item.sector || undefined,
+          industry: item.industry || undefined,
+        });
+      }
+
+      searchCache.set(cacheKey, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, results });
+      res.json({ results: results.slice(0, 12) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/quote/:symbol', async (req, res, next) => {
+    try {
+      const symbol = req.params.symbol.trim().toUpperCase();
+      if (!symbol || !/^[A-Z0-9._^=-]{1,20}$/.test(symbol)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide a valid ticker symbol.');
+      }
+
+      const range = rangeSchema.parse(req.query.range ?? '1Y');
+      const from = isoDateSchema.parse(
+        typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : undefined,
+      );
+      const to = isoDateSchema.parse(
+        typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : undefined,
+      );
+
+      const cacheKey = `${symbol}|${range}|${from ?? ''}|${to ?? ''}`;
+      const cached = quoteCache.get(cacheKey);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.data);
+        return;
+      }
+
+      const { url, isIntraday } = buildYahooChartUrl(symbol, range, from, to);
+      const data = await fetchYahooJson<YahooChartResponse>(url);
+
+      if (data.chart?.error) {
+        throw new HttpError(
+          404,
+          'SYMBOL_NOT_FOUND',
+          data.chart.error.description || `Symbol "${symbol}" was not found.`,
+        );
+      }
+
+      const result = data.chart?.result?.[0];
+      if (!result) {
+        throw new HttpError(404, 'SYMBOL_NOT_FOUND', `No data found for "${symbol}".`);
+      }
+
+      const meta = result.meta ?? {};
+      const timestamps = result.timestamp ?? [];
+      const closes = result.indicators?.quote?.[0]?.close ?? [];
+
+      const points: StockChartPoint[] = [];
+      for (let i = 0; i < Math.min(timestamps.length, closes.length); i += 1) {
+        const ts = timestamps[i];
+        const c = closes[i];
+        if (typeof ts !== 'number' || typeof c !== 'number' || !Number.isFinite(c) || c <= 0) {
+          continue;
+        }
+        const iso = new Date(ts * 1000).toISOString();
+        points.push({
+          timestamp: ts,
+          date: isIntraday ? iso.slice(0, 16) + 'Z' : iso.slice(0, 10),
+          close: round2(c),
+        });
+      }
+
+      const rawPrice =
+        finiteOrNull(meta.regularMarketPrice) ??
+        (points.length > 0 ? points[points.length - 1].close : null);
+      if (rawPrice === null || rawPrice <= 0) {
+        throw new HttpError(404, 'NO_PRICE_DATA', `No price data available for "${symbol}".`);
+      }
+
+      const price = round2(rawPrice);
+      const firstClose = points.length > 0 ? points[0].close : price;
+      const rawPrev =
+        finiteOrNull(meta.regularMarketPreviousClose) ??
+        finiteOrNull(meta.previousClose) ??
+        finiteOrNull(meta.chartPreviousClose) ??
+        firstClose;
+      const previousClose = round2(rawPrev);
+      const change = round2(price - previousClose);
+      const changePct = previousClose > 0 ? round2((change / previousClose) * 100) : 0;
+
+      const payload: StockQuoteResponse = {
+        symbol: meta.symbol || symbol,
+        name: meta.longName || meta.shortName || symbol,
+        currency: meta.currency || 'USD',
+        exchangeName: meta.exchangeName || '—',
+        instrumentType: meta.instrumentType || 'EQUITY',
+        range,
+        isIntraday,
+        price,
+        previousClose,
+        change,
+        changePct,
+        dayHigh: finiteOrNull(meta.regularMarketDayHigh),
+        dayLow: finiteOrNull(meta.regularMarketDayLow),
+        fiftyTwoWeekHigh: finiteOrNull(meta.fiftyTwoWeekHigh),
+        fiftyTwoWeekLow: finiteOrNull(meta.fiftyTwoWeekLow),
+        volume: finiteOrNull(meta.regularMarketVolume),
+        points,
+        fetchedAt: new Date().toISOString(),
+      };
+
+      quoteCache.set(cacheKey, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, data: payload });
+      res.json(payload);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  return router;
+}

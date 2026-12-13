@@ -12,6 +12,7 @@ import { createBudgetRouter } from './routes/budget.js';
 import { createConnectionsRouter } from './routes/connections.js';
 import { createDashboardRouter } from './routes/dashboard.js';
 import { createInvestmentsRouter } from './routes/investments.js';
+import { createStocksRouter } from './routes/stocks.js';
 import { createPlannerRouter } from './routes/planner.js';
 import { HttpError, createSystemRouter } from './routes/system.js';
 import { createTransactionsRouter } from './routes/transactions.js';
@@ -98,6 +99,7 @@ export function createApp(db: DatabaseSync): express.Express {
   app.use('/api/transactions', createTransactionsRouter(db));
   app.use('/api/budget', createBudgetRouter(db));
   app.use('/api/investments', createInvestmentsRouter(db));
+  app.use('/api/stocks', createStocksRouter());
   app.use('/api/planner', createPlannerRouter(db));
   app.use('/api/connections', createConnectionsRouter(db));
 
