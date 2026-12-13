@@ -198,7 +198,6 @@ export function initSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_budget_categories_workspace ON budget_categories(workspace);
-    CREATE INDEX IF NOT EXISTS idx_budget_categories_parent_id ON budget_categories(parent_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_budget_categories_workspace_name ON budget_categories(workspace, name);
 
     CREATE TABLE IF NOT EXISTS categorization_rules (
