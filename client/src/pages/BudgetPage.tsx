@@ -401,15 +401,72 @@ function getBucketTone(bucket: TransactionBucket): StatusTone {
   }
 }
 
-function getPacingBadgeProps(status: BudgetPacingStatus): { tone: StatusTone; label: string } {
-  switch (status) {
-    case 'over':
-      return { tone: 'negative', label: 'Over Budget' };
-    case 'watch':
-      return { tone: 'warning', label: 'Watch' };
-    case 'on_track':
-      return { tone: 'positive', label: 'On Track' };
+interface CategoryStatusDisplay {
+  tone: StatusTone;
+  label: string;
+  fillClass: 'is-positive' | 'is-warning' | 'is-near-limit' | 'is-negative' | 'is-muted';
+  showTick: boolean;
+  isNoLimit: boolean;
+}
+
+function getCategoryStatusDisplay(
+  spentCad: number,
+  periodLimit: number,
+  utilizationPct: number,
+  pacingStatus: BudgetPacingStatus,
+): CategoryStatusDisplay {
+  if (periodLimit <= 0) {
+    if (spentCad <= 0) {
+      return {
+        tone: 'neutral',
+        label: 'No Limit',
+        fillClass: 'is-muted',
+        showTick: false,
+        isNoLimit: true,
+      };
+    }
+    return {
+      tone: 'negative',
+      label: 'Unbudgeted',
+      fillClass: 'is-negative',
+      showTick: false,
+      isNoLimit: false,
+    };
   }
+  if (pacingStatus === 'over' || spentCad > periodLimit) {
+    return {
+      tone: 'negative',
+      label: 'Over Budget',
+      fillClass: 'is-negative',
+      showTick: true,
+      isNoLimit: false,
+    };
+  }
+  if (utilizationPct >= 85) {
+    return {
+      tone: 'warning',
+      label: 'Near Limit',
+      fillClass: 'is-near-limit',
+      showTick: true,
+      isNoLimit: false,
+    };
+  }
+  if (pacingStatus === 'watch') {
+    return {
+      tone: 'warning',
+      label: 'Fast Pace',
+      fillClass: 'is-warning',
+      showTick: true,
+      isNoLimit: false,
+    };
+  }
+  return {
+    tone: 'positive',
+    label: 'On Track',
+    fillClass: 'is-positive',
+    showTick: true,
+    isNoLimit: false,
+  };
 }
 
 function getDeductionKindLabel(kind: SalaryDeduction['kind']): string {
@@ -2048,22 +2105,29 @@ export function BudgetPage() {
                             periodLimit,
                             monthPacing.elapsedRatio,
                           );
-                    const badgeProps = getPacingBadgeProps(pacingStatus);
-                    const fillClass =
-                      pacingStatus === 'over'
-                        ? 'is-negative'
-                        : pacingStatus === 'watch'
-                          ? 'is-warning'
-                          : 'is-positive';
+                    const statusDisplay = getCategoryStatusDisplay(
+                      cat.spentCad,
+                      periodLimit,
+                      cat.utilizationPct,
+                      pacingStatus,
+                    );
                     const fillWidth = Math.min(100, Math.max(0, cat.utilizationPct));
                     const isInlineEditing = inlineLimitId === cat.id;
                     const isExpanded = expandedCategoryId === cat.id;
                     const catTxEntry = categoryTxMap[`${month}:${cat.id}`];
+                    const showPacingTick =
+                      statusDisplay.showTick &&
+                      monthPacing.elapsedRatio > 0 &&
+                      monthPacing.elapsedRatio < 1;
+                    const expectedPaceCad = showPacingTick
+                      ? round2(periodLimit * monthPacing.elapsedRatio)
+                      : 0;
+                    const paceDeltaCad = showPacingTick ? round2(cat.spentCad - expectedPaceCad) : 0;
 
                     return (
                       <div
                         key={cat.id}
-                        className={`budget-cat-row ${isExpanded ? 'is-expanded' : ''}`}
+                        className={`budget-cat-row${isExpanded ? ' is-expanded' : ''}${statusDisplay.isNoLimit ? ' is-no-limit' : ''}`}
                       >
                         <div className="budget-cat-top">
                           <button
@@ -2154,7 +2218,9 @@ export function BudgetPage() {
                               </button>
                             )}
 
-                            <StatusBadge tone={badgeProps.tone} label={badgeProps.label} />
+                            <span className="budget-status-slot">
+                              <StatusBadge tone={statusDisplay.tone} label={statusDisplay.label} />
+                            </span>
 
                             <div className="row-sm" style={{ gap: 2 }}>
                               <button
@@ -2184,25 +2250,33 @@ export function BudgetPage() {
                         <div className="budget-progress-wrap">
                           <div className="progress-track budget-progress-track">
                             <div
-                              className={`progress-fill ${fillClass}`}
+                              className={`progress-fill budget-progress-fill ${statusDisplay.fillClass}`}
                               style={{ width: `${fillWidth}%` }}
                             />
                           </div>
-                          {monthPacing.elapsedRatio > 0 && monthPacing.elapsedRatio < 1 ? (
+                          {showPacingTick ? (
                             <span
                               className="budget-pacing-tick"
                               style={{ left: `${monthPacing.elapsedPct}%` }}
-                              title={`Month pacing: Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`}
+                              title={`Expected pace: Day ${monthPacing.dayOfMonth} of ${monthPacing.daysInMonth} (${Math.round(monthPacing.elapsedRatio * 100)}%)`}
                               aria-hidden="true"
                             />
                           ) : null}
                         </div>
 
                         <div className="budget-cat-meta">
-                          <span className="tabular-nums">
+                          <span className="budget-cat-meta-left tabular-nums">
                             {cat.monthlyLimit > 0
                               ? `${formatPct(cat.utilizationPct, false, 0)} utilized`
                               : 'No limit configured'}
+                            {showPacingTick && Math.abs(paceDeltaCad) >= 0.5 ? (
+                              <span
+                                className={`budget-cat-pace-delta ${paceDeltaCad > 0 ? 'is-ahead' : 'is-under'}`}
+                              >
+                                · <MoneyText amount={Math.abs(paceDeltaCad)} />{' '}
+                                {paceDeltaCad > 0 ? 'ahead of pace' : 'under pace'}
+                              </span>
+                            ) : null}
                           </span>
                           <span>
                             {cat.remainingCad >= 0 ? (
