@@ -1452,7 +1452,7 @@ export function TransactionsPage() {
                 id="tx-search"
                 type="text"
                 className="input input-sm tx-search-input"
-                placeholder="Merchant, description, or notes…"
+                placeholder="Merchant, description, notes, or amount…"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
               />

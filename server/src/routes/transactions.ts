@@ -132,11 +132,32 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const params: SQLInputValue[] = [workspace];
 
     if (query.search && query.search.trim() !== '') {
-      const term = `%${query.search.trim().toLowerCase()}%`;
-      conditions.push(
-        `(LOWER(description) LIKE ? OR LOWER(merchant) LIKE ? OR LOWER(category) LIKE ? OR LOWER(COALESCE(notes, '')) LIKE ?)`,
-      );
+      const rawSearch = query.search.trim();
+      const term = `%${rawSearch.toLowerCase()}%`;
+      const searchClauses = [
+        `LOWER(description) LIKE ?`,
+        `LOWER(merchant) LIKE ?`,
+        `LOWER(category) LIKE ?`,
+        `LOWER(COALESCE(notes, '')) LIKE ?`,
+      ];
       params.push(term, term, term, term);
+
+      // Allow searching amounts like "109.03", "$109.03", "-109.03", "1,698.64", or "165"
+      const numericCandidate = rawSearch.replace(/[$,\s+]/g, '');
+      if (/^-?\d+(\.\d*)?$/.test(numericCandidate)) {
+        const amtTerm = `%${numericCandidate}%`;
+        const absCandidate = numericCandidate.replace(/^-/, '');
+        const absTerm = `%${absCandidate}%`;
+        searchClauses.push(
+          `printf('%.2f', amount) LIKE ?`,
+          `printf('%.2f', ABS(amount)) LIKE ?`,
+          `printf('%.2f', amount_cad) LIKE ?`,
+          `printf('%.2f', ABS(amount_cad)) LIKE ?`,
+        );
+        params.push(amtTerm, absTerm, amtTerm, absTerm);
+      }
+
+      conditions.push(`(${searchClauses.join(' OR ')})`);
     }
 
     if (query.accountId && query.accountId.trim() !== '') {
