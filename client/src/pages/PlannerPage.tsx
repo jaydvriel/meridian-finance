@@ -52,7 +52,7 @@ const VALUATION_OPTIONS: ReadonlyArray<SegmentedOption<ValuationMode>> = [
 const RETURN_PRESETS = [
   { label: 'Conservative 5%', value: 5.0 },
   { label: 'Balanced 7%', value: 7.0 },
-  { label: 'Growth 9%', value: 9.0 },
+  { label: 'Growth 10%', value: 10.0 },
 ];
 
 const COMPARE_COLORS = ['var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)'];
@@ -171,6 +171,7 @@ export function PlannerPage() {
   const [error, setError] = useState<string | null>(null);
 
   const [inputs, setInputs] = useState<SimulationInputs | null>(null);
+  const [returnDraft, setReturnDraft] = useState<string | null>(null);
   const [valuationMode, setValuationMode] = useState<ValuationMode>('real');
   const [showContributionsLine, setShowContributionsLine] = useState<boolean>(true);
   const [annualRetirementSpending, setAnnualRetirementSpending] = useState<number>(41400);
@@ -1023,61 +1024,95 @@ export function PlannerPage() {
                 </div>
 
                 {/* 4. Expected Annual Return */}
-                <div className="control-block">
-                  <div className="control-header">
-                    <label htmlFor="ctrl-return" className="control-label">
-                      Expected Annual Return
-                    </label>
-                    <div className="input-group control-inline-input control-inline-input--narrow">
+                {(() => {
+                  const sliderMax = Math.max(15, Math.ceil(inputs.expectedReturnPct));
+                  const sliderMid = Math.round(((1 + sliderMax) / 2) * 10) / 10;
+                  return (
+                    <div className="control-block">
+                      <div className="control-header">
+                        <label htmlFor="ctrl-return" className="control-label">
+                          Expected Annual Return
+                        </label>
+                        <div className="input-group control-inline-input control-inline-input--narrow">
+                          <input
+                            id="ctrl-return"
+                            type="number"
+                            min={0}
+                            max={50}
+                            step={0.1}
+                            className="input input-sm"
+                            value={returnDraft ?? inputs.expectedReturnPct}
+                            onFocus={(e) => {
+                              setReturnDraft(String(inputs.expectedReturnPct));
+                              e.target.select();
+                            }}
+                            onChange={(e) => {
+                              const raw = e.target.value;
+                              setReturnDraft(raw);
+                              if (raw.trim() === '') return;
+                              const parsed = Number(raw);
+                              if (Number.isFinite(parsed)) {
+                                updateInput(
+                                  'expectedReturnPct',
+                                  Math.min(50, Math.max(0, parsed)),
+                                );
+                              }
+                            }}
+                            onBlur={() => {
+                              if (returnDraft !== null) {
+                                const parsed = Number(returnDraft);
+                                if (returnDraft.trim() !== '' && Number.isFinite(parsed)) {
+                                  updateInput(
+                                    'expectedReturnPct',
+                                    Math.min(50, Math.max(0, Math.round(parsed * 100) / 100)),
+                                  );
+                                }
+                                setReturnDraft(null);
+                              }
+                            }}
+                          />
+                          <span className="input-group-addon">%</span>
+                        </div>
+                      </div>
+                      <div className="control-presets-row">
+                        {RETURN_PRESETS.map((preset) => {
+                          const active = Math.abs(inputs.expectedReturnPct - preset.value) < 0.05;
+                          return (
+                            <button
+                              key={preset.value}
+                              type="button"
+                              className={`preset-pill-btn ${active ? 'is-active' : ''}`}
+                              onClick={() => {
+                                setReturnDraft(null);
+                                updateInput('expectedReturnPct', preset.value);
+                              }}
+                            >
+                              {preset.label}
+                            </button>
+                          );
+                        })}
+                      </div>
                       <input
-                        id="ctrl-return"
-                        type="number"
+                        type="range"
+                        aria-label="Expected Annual Return slider"
+                        className="planner-range"
                         min={1}
-                        max={12}
+                        max={sliderMax}
                         step={0.1}
-                        className="input input-sm"
-                        value={inputs.expectedReturnPct}
-                        onChange={(e) =>
-                          updateInput(
-                            'expectedReturnPct',
-                            Math.min(12, Math.max(1, Number(e.target.value) || 1)),
-                          )
-                        }
+                        value={Math.min(sliderMax, Math.max(1, inputs.expectedReturnPct))}
+                        onChange={(e) => {
+                          setReturnDraft(null);
+                          updateInput('expectedReturnPct', Number(e.target.value));
+                        }}
                       />
-                      <span className="input-group-addon">%</span>
+                      <div className="control-meta-row">
+                        <span>1%</span>
+                        <span>{sliderMid}%</span>
+                        <span>{sliderMax}%</span>
+                      </div>
                     </div>
-                  </div>
-                  <div className="control-presets-row">
-                    {RETURN_PRESETS.map((preset) => {
-                      const active = Math.abs(inputs.expectedReturnPct - preset.value) < 0.05;
-                      return (
-                        <button
-                          key={preset.value}
-                          type="button"
-                          className={`preset-pill-btn ${active ? 'is-active' : ''}`}
-                          onClick={() => updateInput('expectedReturnPct', preset.value)}
-                        >
-                          {preset.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <input
-                    type="range"
-                    aria-label="Expected Annual Return slider"
-                    className="planner-range"
-                    min={1}
-                    max={12}
-                    step={0.1}
-                    value={inputs.expectedReturnPct}
-                    onChange={(e) => updateInput('expectedReturnPct', Number(e.target.value))}
-                  />
-                  <div className="control-meta-row">
-                    <span>1%</span>
-                    <span>6.5%</span>
-                    <span>12%</span>
-                  </div>
-                </div>
+                  );
+                })()}
 
                 {/* 5. Inflation Rate & Real vs Nominal Toggle */}
                 <div className="control-block">
