@@ -1117,3 +1117,139 @@
   flex-wrap: wrap;
   gap: 6px;
 }
+
+/* Remove / Review hover transaction preview popover */
+.audit-hover-anchor {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.audit-hover-popover {
+  position: absolute;
+  top: calc(100% + 8px);
+  z-index: 70;
+  width: min(330px, calc(100vw - 32px));
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+  pointer-events: auto;
+}
+
+/* Invisible hover bridge so moving mouse slightly from pill to popover doesn't flicker */
+.audit-hover-popover::before {
+  content: '';
+  position: absolute;
+  top: -10px;
+  left: 0;
+  right: 0;
+  height: 10px;
+}
+
+.audit-hover-popover.is-align-left {
+  left: 0;
+}
+
+.audit-hover-popover.is-align-right {
+  right: 0;
+}
+
+.audit-hover-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  background-color: var(--bg-surface);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.audit-hover-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.audit-hover-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.audit-hover-dot.is-remove {
+  background-color: var(--status-negative);
+}
+
+.audit-hover-dot.is-review {
+  background-color: var(--status-warning);
+}
+
+.audit-hover-total {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.audit-hover-body {
+  max-height: 260px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.audit-hover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.audit-hover-row:last-child {
+  border-bottom: 0;
+}
+
+.audit-hover-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.audit-hover-name {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-hover-category {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.audit-hover-amount {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  flex-shrink: 0;
+}
+
+.audit-hover-empty {
+  padding: 12px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  text-align: center;
+}

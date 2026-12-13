@@ -663,6 +663,10 @@ export function BudgetPage() {
   // Audit preview toggles ("What if I hadn't spent Remove / Review?")
   const [excludeRemove, setExcludeRemove] = useState(false);
   const [excludeReview, setExcludeReview] = useState(false);
+  const [auditTxMap, setAuditTxMap] = useState<
+    Record<string, { loading: boolean; error: string | null; items: Transaction[] }>
+  >({});
+  const [hoveredAuditKey, setHoveredAuditKey] = useState<string | null>(null);
   const excludeAuditParam = useMemo(() => {
     const parts: string[] = [];
     if (excludeRemove) parts.push('remove');
@@ -695,10 +699,101 @@ export function BudgetPage() {
     void loadBudgetData(month, overview === null);
   }, [loadBudgetData, month, refreshKey, workspace]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Reset cached category drilldowns when workspace or data refreshes
+  // Reset cached category & audit drilldowns when workspace or data refreshes
   useEffect(() => {
     setCategoryTxMap({});
+    setAuditTxMap({});
   }, [refreshKey, workspace]);
+
+  const fetchAuditTransactions = useCallback(
+    async (tag: 'remove' | 'review', targetPeriod: string) => {
+      const cacheKey = `${targetPeriod}:${tag}`;
+      if (auditTxMap[cacheKey]) return;
+      const { from, to } = getBudgetPeriodBounds(targetPeriod, defaultAsOfDate);
+
+      setAuditTxMap((prev) => ({
+        ...prev,
+        [cacheKey]: { loading: true, error: null, items: [] },
+      }));
+
+      try {
+        const res = await api.transactions.list({
+          auditTag: tag,
+          from,
+          to,
+          includeTransfers: false,
+          limit: 100,
+        });
+        const expenses = res.transactions.filter(
+          (tx) => !tx.isTransfer && tx.bucket !== 'transfer' && tx.amountCad < 0,
+        );
+        setAuditTxMap((prev) => ({
+          ...prev,
+          [cacheKey]: { loading: false, error: null, items: expenses },
+        }));
+      } catch (err) {
+        const msg = err instanceof ApiError ? err.message : 'Unable to load flagged transactions';
+        setAuditTxMap((prev) => ({
+          ...prev,
+          [cacheKey]: { loading: false, error: msg, items: [] },
+        }));
+      }
+    },
+    [auditTxMap, defaultAsOfDate],
+  );
+
+  const renderAuditHoverPopover = (
+    tag: 'remove' | 'review',
+    totalCad: number,
+    count: number,
+    align: 'left' | 'right' = 'left',
+  ) => {
+    const entry = auditTxMap[`${month}:${tag}`];
+    const label = tag === 'remove' ? 'Remove transactions' : 'Review transactions';
+    return (
+      <div
+        className={`audit-hover-popover is-${tag} is-align-${align}`}
+        role="tooltip"
+        aria-label={label}
+      >
+        <div className="audit-hover-header">
+          <span className="audit-hover-title">
+            <span className={`audit-hover-dot is-${tag}`} aria-hidden="true" />
+            <span>
+              {label} ({count})
+            </span>
+          </span>
+          <span className="audit-hover-total tabular-nums">
+            <MoneyText amount={totalCad} />
+          </span>
+        </div>
+
+        <div className="audit-hover-body">
+          {!entry || entry.loading ? (
+            <div className="audit-hover-empty">Loading transactions…</div>
+          ) : entry.error ? (
+            <div className="audit-hover-empty text-negative">{entry.error}</div>
+          ) : entry.items.length === 0 ? (
+            <div className="audit-hover-empty">No {tag} transactions in this period.</div>
+          ) : (
+            entry.items.map((tx) => (
+              <div key={tx.id} className="audit-hover-row">
+                <div className="audit-hover-row-main">
+                  <span className="audit-hover-name">
+                    {tx.merchant || tx.description || 'Untitled'}
+                  </span>
+                  <span className="audit-hover-category">{tx.category || 'Uncategorized'}</span>
+                </div>
+                <span className="audit-hover-amount tabular-nums">
+                  <MoneyText amount={Math.abs(tx.amountCad)} />
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    );
+  };
 
   const fetchCategoryExpenses = useCallback(
     async (cat: { id: string; name: string }, targetPeriod: string) => {
@@ -1856,30 +1951,73 @@ export function BudgetPage() {
                     </div>
 
                     <div className="budget-cuts-chips">
-                      <button
-                        type="button"
-                        className="budget-cut-chip budget-cut-chip--remove"
-                        onClick={() => navigate(buildAuditNavUrl('remove'))}
+                      <div
+                        className="audit-hover-anchor"
+                        onMouseEnter={() => {
+                          setHoveredAuditKey('cuts:remove');
+                          if (removeCount > 0) void fetchAuditTransactions('remove', month);
+                        }}
+                        onMouseLeave={() =>
+                          setHoveredAuditKey((prev) => (prev === 'cuts:remove' ? null : prev))
+                        }
+                        onFocus={() => {
+                          setHoveredAuditKey('cuts:remove');
+                          if (removeCount > 0) void fetchAuditTransactions('remove', month);
+                        }}
+                        onBlur={() =>
+                          setHoveredAuditKey((prev) => (prev === 'cuts:remove' ? null : prev))
+                        }
                       >
-                        <span className="budget-cut-dot" aria-hidden="true" />
-                        <span className="budget-cut-label">Remove</span>
-                        <span className="budget-cut-amount tabular-nums">
-                          <MoneyText amount={removeCad} />
-                        </span>
-                        <span className="budget-cut-count tabular-nums">{removeCount}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="budget-cut-chip budget-cut-chip--review"
-                        onClick={() => navigate(buildAuditNavUrl('review'))}
+                        <button
+                          type="button"
+                          className="budget-cut-chip budget-cut-chip--remove"
+                          onClick={() => navigate(buildAuditNavUrl('remove'))}
+                        >
+                          <span className="budget-cut-dot" aria-hidden="true" />
+                          <span className="budget-cut-label">Remove</span>
+                          <span className="budget-cut-amount tabular-nums">
+                            <MoneyText amount={removeCad} />
+                          </span>
+                          <span className="budget-cut-count tabular-nums">{removeCount}</span>
+                        </button>
+                        {hoveredAuditKey === 'cuts:remove' && removeCount > 0
+                          ? renderAuditHoverPopover('remove', removeCad, removeCount, 'right')
+                          : null}
+                      </div>
+
+                      <div
+                        className="audit-hover-anchor"
+                        onMouseEnter={() => {
+                          setHoveredAuditKey('cuts:review');
+                          if (reviewCount > 0) void fetchAuditTransactions('review', month);
+                        }}
+                        onMouseLeave={() =>
+                          setHoveredAuditKey((prev) => (prev === 'cuts:review' ? null : prev))
+                        }
+                        onFocus={() => {
+                          setHoveredAuditKey('cuts:review');
+                          if (reviewCount > 0) void fetchAuditTransactions('review', month);
+                        }}
+                        onBlur={() =>
+                          setHoveredAuditKey((prev) => (prev === 'cuts:review' ? null : prev))
+                        }
                       >
-                        <span className="budget-cut-dot" aria-hidden="true" />
-                        <span className="budget-cut-label">Review</span>
-                        <span className="budget-cut-amount tabular-nums">
-                          <MoneyText amount={reviewCad} />
-                        </span>
-                        <span className="budget-cut-count tabular-nums">{reviewCount}</span>
-                      </button>
+                        <button
+                          type="button"
+                          className="budget-cut-chip budget-cut-chip--review"
+                          onClick={() => navigate(buildAuditNavUrl('review'))}
+                        >
+                          <span className="budget-cut-dot" aria-hidden="true" />
+                          <span className="budget-cut-label">Review</span>
+                          <span className="budget-cut-amount tabular-nums">
+                            <MoneyText amount={reviewCad} />
+                          </span>
+                          <span className="budget-cut-count tabular-nums">{reviewCount}</span>
+                        </button>
+                        {hoveredAuditKey === 'cuts:review' && reviewCount > 0
+                          ? renderAuditHoverPopover('review', reviewCad, reviewCount, 'right')
+                          : null}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -2238,32 +2376,91 @@ export function BudgetPage() {
               <div className="budget-preview-strip" role="region" aria-label="Audit preview controls">
                 <div className="budget-preview-controls">
                   <span className="budget-preview-label">Preview without:</span>
-                  <button
-                    type="button"
-                    className={`budget-preview-pill is-remove${excludeRemove ? ' is-active' : ''}`}
-                    aria-pressed={excludeRemove}
-                    onClick={() => setExcludeRemove((prev) => !prev)}
-                    disabled={!excludeRemove && (overview.auditSummary?.removeCount ?? 0) === 0}
+                  <div
+                    className="audit-hover-anchor"
+                    onMouseEnter={() => {
+                      const count = overview.auditSummary?.removeCount ?? 0;
+                      setHoveredAuditKey('preview:remove');
+                      if (count > 0) void fetchAuditTransactions('remove', month);
+                    }}
+                    onMouseLeave={() =>
+                      setHoveredAuditKey((prev) => (prev === 'preview:remove' ? null : prev))
+                    }
+                    onFocus={() => {
+                      const count = overview.auditSummary?.removeCount ?? 0;
+                      setHoveredAuditKey('preview:remove');
+                      if (count > 0) void fetchAuditTransactions('remove', month);
+                    }}
+                    onBlur={() =>
+                      setHoveredAuditKey((prev) => (prev === 'preview:remove' ? null : prev))
+                    }
                   >
-                    <span>Remove</span>
-                    <span className="budget-preview-pill-meta tabular-nums">
-                      <MoneyText amount={overview.auditSummary?.removeCad ?? 0} /> (
-                      {overview.auditSummary?.removeCount ?? 0})
-                    </span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`budget-preview-pill is-review${excludeReview ? ' is-active' : ''}`}
-                    aria-pressed={excludeReview}
-                    onClick={() => setExcludeReview((prev) => !prev)}
-                    disabled={!excludeReview && (overview.auditSummary?.reviewCount ?? 0) === 0}
+                    <button
+                      type="button"
+                      className={`budget-preview-pill is-remove${excludeRemove ? ' is-active' : ''}`}
+                      aria-pressed={excludeRemove}
+                      onClick={() => setExcludeRemove((prev) => !prev)}
+                      disabled={!excludeRemove && (overview.auditSummary?.removeCount ?? 0) === 0}
+                    >
+                      <span>Remove</span>
+                      <span className="budget-preview-pill-meta tabular-nums">
+                        <MoneyText amount={overview.auditSummary?.removeCad ?? 0} /> (
+                        {overview.auditSummary?.removeCount ?? 0})
+                      </span>
+                    </button>
+                    {hoveredAuditKey === 'preview:remove' &&
+                    (overview.auditSummary?.removeCount ?? 0) > 0
+                      ? renderAuditHoverPopover(
+                          'remove',
+                          overview.auditSummary?.removeCad ?? 0,
+                          overview.auditSummary?.removeCount ?? 0,
+                          'left',
+                        )
+                      : null}
+                  </div>
+
+                  <div
+                    className="audit-hover-anchor"
+                    onMouseEnter={() => {
+                      const count = overview.auditSummary?.reviewCount ?? 0;
+                      setHoveredAuditKey('preview:review');
+                      if (count > 0) void fetchAuditTransactions('review', month);
+                    }}
+                    onMouseLeave={() =>
+                      setHoveredAuditKey((prev) => (prev === 'preview:review' ? null : prev))
+                    }
+                    onFocus={() => {
+                      const count = overview.auditSummary?.reviewCount ?? 0;
+                      setHoveredAuditKey('preview:review');
+                      if (count > 0) void fetchAuditTransactions('review', month);
+                    }}
+                    onBlur={() =>
+                      setHoveredAuditKey((prev) => (prev === 'preview:review' ? null : prev))
+                    }
                   >
-                    <span>Review</span>
-                    <span className="budget-preview-pill-meta tabular-nums">
-                      <MoneyText amount={overview.auditSummary?.reviewCad ?? 0} /> (
-                      {overview.auditSummary?.reviewCount ?? 0})
-                    </span>
-                  </button>
+                    <button
+                      type="button"
+                      className={`budget-preview-pill is-review${excludeReview ? ' is-active' : ''}`}
+                      aria-pressed={excludeReview}
+                      onClick={() => setExcludeReview((prev) => !prev)}
+                      disabled={!excludeReview && (overview.auditSummary?.reviewCount ?? 0) === 0}
+                    >
+                      <span>Review</span>
+                      <span className="budget-preview-pill-meta tabular-nums">
+                        <MoneyText amount={overview.auditSummary?.reviewCad ?? 0} /> (
+                        {overview.auditSummary?.reviewCount ?? 0})
+                      </span>
+                    </button>
+                    {hoveredAuditKey === 'preview:review' &&
+                    (overview.auditSummary?.reviewCount ?? 0) > 0
+                      ? renderAuditHoverPopover(
+                          'review',
+                          overview.auditSummary?.reviewCad ?? 0,
+                          overview.auditSummary?.reviewCount ?? 0,
+                          'left',
+                        )
+                      : null}
+                  </div>
                 </div>
 
                 {excludeRemove || excludeReview ? (
