@@ -340,13 +340,7 @@
 .budget-progress-wrap {
   position: relative;
   padding: 4px 0;
-  width: 50%;
-}
-
-@media (max-width: 640px) {
-  .budget-progress-wrap {
-    width: 100%;
-  }
+  width: 100%;
 }
 
 .budget-progress-track {
