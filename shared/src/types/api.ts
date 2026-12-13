@@ -476,6 +476,7 @@ export interface UpsertSalaryProfileRequest {
 export interface CreateBudgetCategoryRequest {
   name: string;
   bucket: TransactionBucket;
+  parentId?: string | null;
   monthlyLimit: number;
   color?: string;
   sortOrder?: number;

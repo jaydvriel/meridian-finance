@@ -51,6 +51,7 @@ function mapBudgetCategoryRow(row: Record<string, unknown>): BudgetCategory {
     workspace: row.workspace as Workspace,
     name: String(row.name),
     bucket: row.bucket as TransactionBucket,
+    parentId: row.parent_id ? String(row.parent_id) : null,
     monthlyLimit: Number(row.monthly_limit),
     color: String(row.color),
     sortOrder: Number(row.sort_order),
@@ -208,6 +209,7 @@ const upsertSalarySchema = z.object({
 const createCategorySchema = z.object({
   name: z.string().trim().min(1, 'Category name is required').max(100),
   bucket: bucketSchema,
+  parentId: z.string().min(1).nullable().optional(),
   monthlyLimit: z.number().finite().min(0),
   color: z.string().trim().min(3).max(32).optional().default('#14634B'),
   sortOrder: z.number().int().min(0).max(1000).optional(),
@@ -445,6 +447,25 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       throw new HttpError(409, 'CATEGORY_EXISTS', `Budget category "${body.name}" already exists`);
     }
 
+    const parentId = body.parentId ?? null;
+    if (parentId) {
+      const parentRow = normalizeRow<Record<string, unknown>>(
+        db
+          .prepare(`SELECT * FROM budget_categories WHERE id = ? AND workspace = ?`)
+          .get(parentId, workspace) as Record<string, unknown> | undefined,
+      );
+      if (!parentRow) {
+        throw new HttpError(404, 'PARENT_CATEGORY_NOT_FOUND', 'Parent category not found');
+      }
+      if (parentRow.parent_id) {
+        throw new HttpError(
+          400,
+          'INVALID_PARENT',
+          'Subcategories can only be nested under main categories',
+        );
+      }
+    }
+
     const maxSortRow = normalizeRow<{ max_sort: number | null }>(
       db
         .prepare(`SELECT MAX(sort_order) AS max_sort FROM budget_categories WHERE workspace = ?`)
@@ -457,9 +478,20 @@ export function createBudgetRouter(db: DatabaseSync): Router {
 
     db.prepare(
       `INSERT INTO budget_categories (
-         id, workspace, name, bucket, monthly_limit, color, sort_order, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    ).run(id, workspace, body.name, body.bucket, body.monthlyLimit, body.color, sortOrder, nowIso, nowIso);
+         id, workspace, name, bucket, parent_id, monthly_limit, color, sort_order, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      workspace,
+      body.name,
+      body.bucket,
+      parentId,
+      body.monthlyLimit,
+      body.color,
+      sortOrder,
+      nowIso,
+      nowIso,
+    );
 
     const category = mapBudgetCategoryRow(
       normalizeRow(
@@ -498,14 +530,38 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       }
     }
 
+    const nextParentId =
+      body.parentId !== undefined ? body.parentId : (existing.parentId ?? null);
+    if (nextParentId) {
+      if (nextParentId === id) {
+        throw new HttpError(400, 'INVALID_PARENT', 'A category cannot be its own parent');
+      }
+      const parentRow = normalizeRow<Record<string, unknown>>(
+        db
+          .prepare(`SELECT * FROM budget_categories WHERE id = ? AND workspace = ?`)
+          .get(nextParentId, workspace) as Record<string, unknown> | undefined,
+      );
+      if (!parentRow) {
+        throw new HttpError(404, 'PARENT_CATEGORY_NOT_FOUND', 'Parent category not found');
+      }
+      if (parentRow.parent_id) {
+        throw new HttpError(
+          400,
+          'INVALID_PARENT',
+          'Subcategories can only be nested under main categories',
+        );
+      }
+    }
+
     const nowIso = new Date().toISOString();
     db.prepare(
       `UPDATE budget_categories
-       SET name = ?, bucket = ?, monthly_limit = ?, color = ?, sort_order = ?, updated_at = ?
+       SET name = ?, bucket = ?, parent_id = ?, monthly_limit = ?, color = ?, sort_order = ?, updated_at = ?
        WHERE id = ? AND workspace = ?`,
     ).run(
       body.name ?? existing.name,
       body.bucket ?? existing.bucket,
+      nextParentId,
       body.monthlyLimit ?? existing.monthlyLimit,
       body.color ?? existing.color,
       body.sortOrder ?? existing.sortOrder,
@@ -528,6 +584,10 @@ export function createBudgetRouter(db: DatabaseSync): Router {
   router.delete('/categories/:id', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const { id } = req.params;
+    db.prepare(`DELETE FROM budget_categories WHERE parent_id = ? AND workspace = ?`).run(
+      id,
+      workspace,
+    );
     const result = db
       .prepare(`DELETE FROM budget_categories WHERE id = ? AND workspace = ?`)
       .run(id, workspace);

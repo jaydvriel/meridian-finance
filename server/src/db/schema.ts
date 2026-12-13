@@ -190,6 +190,7 @@ export function initSchema(db: DatabaseSync): void {
       workspace TEXT NOT NULL,
       name TEXT NOT NULL,
       bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
+      parent_id TEXT REFERENCES budget_categories(id) ON DELETE CASCADE,
       monthly_limit REAL NOT NULL,
       color TEXT NOT NULL,
       sort_order INTEGER NOT NULL DEFAULT 0,
@@ -197,6 +198,7 @@ export function initSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_budget_categories_workspace ON budget_categories(workspace);
+    CREATE INDEX IF NOT EXISTS idx_budget_categories_parent_id ON budget_categories(parent_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_budget_categories_workspace_name ON budget_categories(workspace, name);
 
     CREATE TABLE IF NOT EXISTS categorization_rules (
@@ -311,8 +313,18 @@ export function initSchema(db: DatabaseSync): void {
   migrateWorkspaceCheckConstraints(db);
   migrateUsersRecoveryColumns(db);
   migrateTransactionsAuditTagColumn(db);
+  migrateBudgetCategoriesParentId(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
+}
+
+function migrateBudgetCategoriesParentId(db: DatabaseSync): void {
+  const cols = db.prepare(`PRAGMA table_info(budget_categories)`).all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('parent_id')) {
+    db.exec(`ALTER TABLE budget_categories ADD COLUMN parent_id TEXT REFERENCES budget_categories(id) ON DELETE CASCADE;`);
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_budget_categories_parent_id ON budget_categories(parent_id);`);
 }
 
 function migrateTransactionsAuditTagColumn(db: DatabaseSync): void {

@@ -513,6 +513,7 @@ interface SalaryDraft {
 interface CategoryModalState {
   open: boolean;
   editingId: string | null;
+  parentId: string | null;
   name: string;
   bucket: TransactionBucket;
   monthlyLimit: string;
@@ -593,6 +594,7 @@ export function BudgetPage() {
   const [categoryModal, setCategoryModal] = useState<CategoryModalState>({
     open: false,
     editingId: null,
+    parentId: null,
     name: '',
     bucket: 'needs',
     monthlyLimit: '250',
@@ -804,26 +806,54 @@ export function BudgetPage() {
   const budgetUtilizationPct =
     totalBudgeted > 0 ? (totalSpent / totalBudgeted) * 100 : totalSpent > 0 ? 100 : 0;
 
-  // Filtered categories
+  // Filtered categories (main categories followed by their subcategories)
+  const mainCategories = useMemo(() => {
+    if (!overview) return [];
+    return overview.categories.filter((c) => !c.parentId);
+  }, [overview]);
+
   const visibleCategories = useMemo(() => {
     if (!overview) return [];
-    if (categoryFilter === 'all') {
-      return overview.categories.filter(
-        (c) => c.bucket === 'needs' || c.bucket === 'wants' || c.bucket === 'savings',
-      );
+    const base =
+      categoryFilter === 'all'
+        ? overview.categories.filter(
+            (c) => c.bucket === 'needs' || c.bucket === 'wants' || c.bucket === 'savings',
+          )
+        : overview.categories.filter((c) => c.bucket === categoryFilter);
+
+    const byId = new Set(base.map((c) => c.id));
+    const childrenByParent = new Map<string, typeof base>();
+    const roots: typeof base = [];
+    for (const cat of base) {
+      if (cat.parentId && byId.has(cat.parentId)) {
+        const list = childrenByParent.get(cat.parentId) ?? [];
+        list.push(cat);
+        childrenByParent.set(cat.parentId, list);
+      } else {
+        roots.push(cat);
+      }
     }
-    return overview.categories.filter((c) => c.bucket === categoryFilter);
+    const ordered: typeof base = [];
+    for (const root of roots) {
+      ordered.push(root);
+      const children = childrenByParent.get(root.id);
+      if (children) {
+        ordered.push(...children);
+      }
+    }
+    return ordered;
   }, [categoryFilter, overview]);
 
   const filteredCategoryTotals = useMemo(() => {
     const multiplier = getPeriodLimitMultiplier(month, defaultAsOfDate);
+    const topLevel = visibleCategories.filter((c) => !c.parentId);
     const budgeted = round2(
-      visibleCategories.reduce(
+      topLevel.reduce(
         (sum, c) => sum + round2(Math.max(0, c.monthlyLimit) * multiplier),
         0,
       ),
     );
-    const spent = round2(visibleCategories.reduce((sum, c) => sum + c.spentCad, 0));
+    const spent = round2(topLevel.reduce((sum, c) => sum + c.spentCad, 0));
     return { budgeted, spent, remaining: round2(budgeted - spent) };
   }, [defaultAsOfDate, month, visibleCategories]);
 
@@ -1103,6 +1133,7 @@ export function BudgetPage() {
     setCategoryModal({
       open: true,
       editingId: null,
+      parentId: null,
       name: '',
       bucket: categoryFilter === 'all' ? 'needs' : categoryFilter,
       monthlyLimit: '200',
@@ -1110,10 +1141,23 @@ export function BudgetPage() {
     });
   };
 
+  const openCreateSubcategoryModal = (parent: BudgetOverviewResponse['categories'][number]) => {
+    setCategoryModal({
+      open: true,
+      editingId: null,
+      parentId: parent.id,
+      name: '',
+      bucket: parent.bucket,
+      monthlyLimit: '100',
+      color: parent.color || CATEGORY_SWATCHES[0],
+    });
+  };
+
   const openEditCategoryModal = (cat: BudgetOverviewResponse['categories'][number]) => {
     setCategoryModal({
       open: true,
       editingId: cat.id,
+      parentId: cat.parentId ?? null,
       name: cat.name,
       bucket: cat.bucket,
       monthlyLimit: String(cat.monthlyLimit),
@@ -1139,6 +1183,7 @@ export function BudgetPage() {
       const payload: CreateBudgetCategoryRequest = {
         name: trimmed,
         bucket: categoryModal.bucket,
+        parentId: categoryModal.parentId || null,
         monthlyLimit: round2(limitNum),
         color: categoryModal.color,
       };
@@ -2124,10 +2169,12 @@ export function BudgetPage() {
                       : 0;
                     const paceDeltaCad = showPacingTick ? round2(cat.spentCad - expectedPaceCad) : 0;
 
+                    const isSubcategory = Boolean(cat.parentId);
+
                     return (
                       <div
                         key={cat.id}
-                        className={`budget-cat-row${isExpanded ? ' is-expanded' : ''}${statusDisplay.isNoLimit ? ' is-no-limit' : ''}`}
+                        className={`budget-cat-row${isSubcategory ? ' budget-cat-row--sub' : ''}${isExpanded ? ' is-expanded' : ''}${statusDisplay.isNoLimit ? ' is-no-limit' : ''}`}
                       >
                         <div className="budget-cat-top">
                           <button
@@ -2223,6 +2270,17 @@ export function BudgetPage() {
                             </span>
 
                             <div className="row-sm" style={{ gap: 2 }}>
+                              {!isSubcategory ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  onClick={() => openCreateSubcategoryModal(cat)}
+                                  aria-label={`Add subcategory to ${cat.name}`}
+                                  title="Add subcategory"
+                                >
+                                  <Plus size={14} />
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-icon btn-sm"
@@ -3222,8 +3280,20 @@ export function BudgetPage() {
       <Modal
         open={categoryModal.open}
         onClose={() => setCategoryModal((prev) => ({ ...prev, open: false }))}
-        title={categoryModal.editingId ? 'Edit Budget Category' : 'Add Budget Category'}
-        subtitle="Assign the category to a 50/30/20 bucket and set your monthly target limit."
+        title={
+          categoryModal.editingId
+            ? categoryModal.parentId
+              ? 'Edit Subcategory'
+              : 'Edit Budget Category'
+            : categoryModal.parentId
+              ? 'Add Subcategory'
+              : 'Add Budget Category'
+        }
+        subtitle={
+          categoryModal.parentId
+            ? 'Nest this subcategory under a main category. Its spending rolls up automatically.'
+            : 'Assign the category to a 50/30/20 bucket and set your monthly target limit.'
+        }
         size="sm"
         footer={
           <>
@@ -3245,7 +3315,9 @@ export function BudgetPage() {
                 ? 'Saving…'
                 : categoryModal.editingId
                   ? 'Save Category'
-                  : 'Create Category'}
+                  : categoryModal.parentId
+                    ? 'Create Subcategory'
+                    : 'Create Category'}
             </button>
           </>
         }
@@ -3253,17 +3325,53 @@ export function BudgetPage() {
         <form id="budget-category-form" className="stack-md" onSubmit={(e) => void handleSaveCategory(e)}>
           <div className="field">
             <label htmlFor="cat-name" className="field-label">
-              Category Name
+              {categoryModal.parentId ? 'Subcategory Name' : 'Category Name'}
             </label>
             <input
               id="cat-name"
               type="text"
               className="input"
-              placeholder="e.g., Groceries, Child Care, Travel"
+              placeholder={
+                categoryModal.parentId
+                  ? 'e.g., Hydro, Internet, Rent Insurance'
+                  : 'e.g., Groceries, Child Care, Travel'
+              }
               value={categoryModal.name}
               onChange={(e) => setCategoryModal({ ...categoryModal, name: e.target.value })}
               required
             />
+          </div>
+
+          <div className="field">
+            <label htmlFor="cat-parent" className="field-label">
+              Parent Category (optional)
+            </label>
+            <select
+              id="cat-parent"
+              className="select"
+              value={categoryModal.parentId ?? ''}
+              onChange={(e) => {
+                const nextParentId = e.target.value || null;
+                const parent = nextParentId
+                  ? mainCategories.find((c) => c.id === nextParentId)
+                  : undefined;
+                setCategoryModal({
+                  ...categoryModal,
+                  parentId: nextParentId,
+                  bucket: parent ? parent.bucket : categoryModal.bucket,
+                  color: parent?.color || categoryModal.color,
+                });
+              }}
+            >
+              <option value="">None (main category)</option>
+              {mainCategories
+                .filter((c) => c.id !== categoryModal.editingId)
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+            </select>
           </div>
 
           <div className="grid-2">

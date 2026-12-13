@@ -273,10 +273,26 @@ export function computeMonthlyBudgetSummary(
 
   const sortedCategories = [...categories].sort((a, b) => a.sortOrder - b.sortOrder);
 
-  const enrichedCategories: PacingBudgetCategoryStatus[] = sortedCategories.map((cat) => {
+  const directSpentById = new Map<string, number>();
+  const childrenByParentId = new Map<string, BudgetCategory[]>();
+  for (const cat of sortedCategories) {
     const catKey = cat.name.trim().toLowerCase();
+    directSpentById.set(cat.id, Math.max(0, spentByCategoryKey.get(catKey) ?? 0));
+    if (cat.parentId) {
+      const list = childrenByParentId.get(cat.parentId) ?? [];
+      list.push(cat);
+      childrenByParentId.set(cat.parentId, list);
+    }
+  }
+
+  const enrichedCategories: PacingBudgetCategoryStatus[] = sortedCategories.map((cat) => {
+    const children = childrenByParentId.get(cat.id) ?? [];
+    const childSpentSum = children.reduce(
+      (sum, child) => sum + (directSpentById.get(child.id) ?? 0),
+      0,
+    );
     const periodLimit = round2(Math.max(0, cat.monthlyLimit) * limitMultiplier);
-    const spentCad = round2(Math.max(0, spentByCategoryKey.get(catKey) ?? 0));
+    const spentCad = round2((directSpentById.get(cat.id) ?? 0) + childSpentSum);
     const remainingCad = round2(periodLimit - spentCad);
     const utilizationPct =
       periodLimit > 0
@@ -311,23 +327,25 @@ export function computeMonthlyBudgetSummary(
     };
   });
 
+  const topLevelCategories = sortedCategories.filter((c) => !c.parentId);
+
   const totalBudgetedCad = round2(
-    sortedCategories.reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
+    topLevelCategories.reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
   );
 
   const budgetedByBucket = {
     needs: round2(
-      sortedCategories
+      topLevelCategories
         .filter((c) => c.bucket === 'needs')
         .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
     ),
     wants: round2(
-      sortedCategories
+      topLevelCategories
         .filter((c) => c.bucket === 'wants')
         .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
     ),
     savings: round2(
-      sortedCategories
+      topLevelCategories
         .filter((c) => c.bucket === 'savings')
         .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit) * limitMultiplier, 0),
     ),

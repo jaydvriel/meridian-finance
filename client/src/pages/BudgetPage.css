@@ -566,6 +566,20 @@
   }
 }
 
+.budget-cat-row--sub {
+  margin-left: 32px;
+  padding-left: 16px;
+  border-left: 2px solid var(--border-strong);
+  background-color: var(--bg-subtle);
+}
+
+@media (max-width: 780px) {
+  .budget-cat-row--sub {
+    margin-left: 18px;
+    padding-left: 12px;
+  }
+}
+
 /* First-Glance Budget Pace Slider */
 .budget-pace-hero {
   background-color: var(--bg-surface);

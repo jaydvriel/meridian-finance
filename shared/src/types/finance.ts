@@ -207,6 +207,7 @@ export interface BudgetCategory {
   workspace: Workspace;
   name: string;
   bucket: TransactionBucket;
+  parentId?: string | null;
   monthlyLimit: number;
   color: string;
   sortOrder: number;
