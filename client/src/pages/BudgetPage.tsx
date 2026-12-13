@@ -1318,7 +1318,7 @@ export function BudgetPage() {
       {/* Page Header + Period Selector */}
       <div className="page-header">
         <div className="page-header-copy">
-          <h1 className="page-title">Budget &amp; Salary</h1>
+          <h1 className="page-title">Budget</h1>
           <p className="page-subtitle">
             Paycheque deductions, 50/30/20 allocation, category pacing for{' '}
             <span className="font-mono">{formatBudgetPeriodLabel(month)}</span>

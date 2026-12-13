@@ -1245,15 +1245,6 @@ export function TransactionsPage() {
       {/* Summary Strip */}
       <div className="tx-summary-grid">
         <KpiCard
-          label="Filtered Entries"
-          value={<span className="tabular-nums">{formatNumber(totalCount, 0)}</span>}
-          subtitle={
-            totalCount > 0
-              ? `Showing ${startRow}–${endRow}`
-              : 'No matching entries'
-          }
-        />
-        <KpiCard
           label="Total Inflows (CAD)"
           value={<MoneyText amount={totalInflowCad} colorize />}
           subtitle={includeTransfers ? 'Includes transfers' : 'Transfers excluded'}
@@ -1267,6 +1258,15 @@ export function TransactionsPage() {
           label="Net Cash Flow (CAD)"
           value={<MoneyText amount={netCashFlowCad} signed colorize />}
           subtitle="Filtered inflows − outflows"
+        />
+        <KpiCard
+          label="Transactions"
+          value={<span className="tabular-nums">{formatNumber(totalCount, 0)}</span>}
+          subtitle={
+            totalCount > 0
+              ? `Showing ${startRow}–${endRow}`
+              : 'No matching entries'
+          }
         />
       </div>
 

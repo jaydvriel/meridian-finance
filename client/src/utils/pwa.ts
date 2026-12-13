@@ -14,14 +14,72 @@ export interface PwaInstallState {
   promptInstall: () => Promise<boolean>;
 }
 
+export interface PwaUpdateState {
+  updateAvailable: boolean;
+  installingUpdate: boolean;
+  applyUpdate: () => Promise<void>;
+  dismissUpdate: () => void;
+}
+
+const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
+
 let cachedDeferredPrompt: BeforeInstallPromptEvent | null = null;
 let serviceWorkerRegistered = false;
+let activeRegistration: ServiceWorkerRegistration | null = null;
+let waitingWorker: ServiceWorker | null = null;
+let updateDismissed = false;
+let isInstallingUpdate = false;
+let reloadingForUpdate = false;
+let reloadFallbackTimer: number | null = null;
+
 const promptListeners = new Set<() => void>();
+const updateListeners = new Set<() => void>();
 
 function notifyPromptListeners(): void {
   for (const listener of promptListeners) {
     listener();
   }
+}
+
+function notifyUpdateListeners(): void {
+  for (const listener of updateListeners) {
+    listener();
+  }
+}
+
+function setWaitingWorker(worker: ServiceWorker | null): void {
+  const changed = waitingWorker !== worker;
+  waitingWorker = worker;
+  if (worker && changed) {
+    updateDismissed = false;
+  }
+  notifyUpdateListeners();
+}
+
+function triggerReloadOnce(): void {
+  if (reloadingForUpdate) return;
+  reloadingForUpdate = true;
+  if (reloadFallbackTimer !== null) {
+    window.clearTimeout(reloadFallbackTimer);
+    reloadFallbackTimer = null;
+  }
+  window.location.reload();
+}
+
+function watchInstallingWorker(worker: ServiceWorker | null): void {
+  if (!worker) return;
+  worker.addEventListener('statechange', () => {
+    if (worker.state === 'installed' && navigator.serviceWorker.controller) {
+      setWaitingWorker(worker);
+    }
+  });
+}
+
+function checkForServiceWorkerUpdate(): void {
+  if (!activeRegistration) return;
+  activeRegistration.update().catch(() => {
+    // Ignore transient network errors while checking for updates
+  });
 }
 
 if (typeof window !== 'undefined') {
@@ -66,10 +124,43 @@ export function registerServiceWorker(): void {
   }
   serviceWorkerRegistered = true;
 
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (isInstallingUpdate) {
+      triggerReloadOnce();
+    }
+  });
+
   const register = () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {
-      // Ignore registration failures in restricted/insecure contexts
-    });
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/' })
+      .then((registration) => {
+        activeRegistration = registration;
+
+        if (registration.waiting && navigator.serviceWorker.controller) {
+          setWaitingWorker(registration.waiting);
+        }
+
+        if (registration.installing) {
+          watchInstallingWorker(registration.installing);
+        }
+
+        registration.addEventListener('updatefound', () => {
+          watchInstallingWorker(registration.installing);
+        });
+
+        checkForServiceWorkerUpdate();
+
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') {
+            checkForServiceWorkerUpdate();
+          }
+        });
+        window.addEventListener('online', checkForServiceWorkerUpdate);
+        window.setInterval(checkForServiceWorkerUpdate, UPDATE_CHECK_INTERVAL_MS);
+      })
+      .catch(() => {
+        // Ignore registration failures in restricted/insecure contexts
+      });
   };
 
   if (document.readyState === 'complete') {
@@ -77,6 +168,71 @@ export function registerServiceWorker(): void {
   } else {
     window.addEventListener('load', register, { once: true });
   }
+}
+
+async function clearMeridianStaticCaches(): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window)) return;
+  try {
+    const keys = await window.caches.keys();
+    await Promise.all(
+      keys.filter((key) => key.startsWith('meridian-static-')).map((key) => window.caches.delete(key)),
+    );
+  } catch {
+    // Ignore cache clear failures
+  }
+}
+
+export function usePwaUpdate(): PwaUpdateState {
+  const [snapshot, setSnapshot] = useState(() => ({
+    updateAvailable: waitingWorker !== null && !updateDismissed,
+    installingUpdate: isInstallingUpdate,
+  }));
+
+  useEffect(() => {
+    const sync = () => {
+      setSnapshot({
+        updateAvailable: waitingWorker !== null && !updateDismissed,
+        installingUpdate: isInstallingUpdate,
+      });
+    };
+    updateListeners.add(sync);
+    sync();
+    return () => {
+      updateListeners.delete(sync);
+    };
+  }, []);
+
+  const applyUpdate = useCallback(async () => {
+    if (isInstallingUpdate) return;
+    isInstallingUpdate = true;
+    notifyUpdateListeners();
+
+    await clearMeridianStaticCaches();
+
+    const worker = waitingWorker ?? activeRegistration?.waiting ?? null;
+    if (worker) {
+      worker.postMessage({ type: 'SKIP_WAITING' });
+      reloadFallbackTimer = window.setTimeout(() => {
+        triggerReloadOnce();
+      }, 2500);
+      return;
+    }
+
+    triggerReloadOnce();
+  }, []);
+
+  const dismissUpdate = useCallback(() => {
+    if (isInstallingUpdate) return;
+    updateDismissed = true;
+    notifyUpdateListeners();
+  }, []);
+
+  return {
+    updateAvailable: snapshot.updateAvailable,
+    installingUpdate: snapshot.installingUpdate,
+    applyUpdate,
+    dismissUpdate,
+  };
 }
 
 export function usePwaInstall(): PwaInstallState {

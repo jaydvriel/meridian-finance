@@ -28,8 +28,15 @@
 
 @media (max-width: 640px) {
   .scroll-calendar-popover {
-    left: 0;
+    position: fixed;
+    top: 50%;
+    left: 50%;
     right: auto;
+    transform: translate(-50%, -50%);
+    width: min(312px, calc(100vw - 24px));
+    max-height: calc(100dvh - 48px);
+    z-index: 75;
+    animation: none;
   }
 }
 

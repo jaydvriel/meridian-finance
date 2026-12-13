@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom';
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from 'lucide-react';
 import { useApp, type ToastTone } from '../../context/AppContext';
 
@@ -29,6 +30,15 @@ export function ToastHost() {
           <div className="toast-content">
             {toast.title ? <div className="toast-title">{toast.title}</div> : null}
             <div className="toast-message">{toast.message}</div>
+            {toast.actionLabel && toast.actionTo ? (
+              <Link
+                to={toast.actionTo}
+                className="toast-action-link"
+                onClick={() => dismissToast(toast.id)}
+              >
+                {toast.actionLabel}
+              </Link>
+            ) : null}
           </div>
           <button
             type="button"

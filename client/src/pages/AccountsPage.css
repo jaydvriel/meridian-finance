@@ -231,6 +231,11 @@
   border-bottom: 0;
 }
 
+.sync-conn-row--highlight {
+  background-color: var(--accent-primary-soft);
+  box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
 /* Importer Tab */
 .import-dropzone {
   border: 1.5px dashed var(--border-strong);

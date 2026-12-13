@@ -37,7 +37,8 @@ export function buildOverviewRecommendations(
         ? `${brokenConn.lastError} — re-authenticate so balances and transactions stay current.`
         : `Your ${brokenConn.institutionName} link needs attention before your next sync.`,
       actionLabel: 'Fix Connection',
-      onAction: () => callbacks.onNavigate('/accounts'),
+      onAction: () =>
+        callbacks.onNavigate(`/accounts?tab=sync&connectionId=${encodeURIComponent(brokenConn.id)}`),
     });
   }
 

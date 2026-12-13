@@ -20,6 +20,8 @@ export interface ToastItem {
   title?: string;
   message: string;
   tone: ToastTone;
+  actionLabel?: string;
+  actionTo?: string;
 }
 
 export type NotifyInput =
@@ -29,6 +31,8 @@ export type NotifyInput =
       message: string;
       tone?: ToastTone;
       durationMs?: number;
+      actionLabel?: string;
+      actionTo?: string;
     };
 
 export interface AppContextValue {
@@ -146,6 +150,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
               title: input.title,
               message: input.message,
               tone: input.tone ?? fallbackTone,
+              actionLabel: input.actionLabel,
+              actionTo: input.actionTo,
             };
       const durationMs =
         typeof input === 'object' && input.durationMs !== undefined ? input.durationMs : 4200;
@@ -219,7 +225,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [theme, resolvedTheme]);
 
-  // Sync privacy blur class to <html>
+  // Sync privacy blur class to <html> and auto-hide revealed numbers after 6s
   useEffect(() => {
     document.documentElement.classList.toggle('privacy-blur-active', privacyBlur);
     try {
@@ -227,6 +233,51 @@ export function AppProvider({ children }: { children: ReactNode }) {
     } catch {
       // Ignore storage errors
     }
+
+    if (!privacyBlur) {
+      return;
+    }
+
+    const PRIVACY_REVEAL_MS = 6000;
+    const PRIVACY_TARGET_SELECTOR =
+      '.kpi-card, .privacy-tile, .overview-hero-primary, .banking-row-amount-wrap, .banking-row-amount';
+    const revealTimers = new Map<Element, number>();
+
+    const clearRevealed = (el: Element) => {
+      const existing = revealTimers.get(el);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+        revealTimers.delete(el);
+      }
+      el.classList.remove('privacy-revealed');
+    };
+
+    const onDocumentClick = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const card = target.closest(PRIVACY_TARGET_SELECTOR);
+      if (!card) return;
+
+      const existing = revealTimers.get(card);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+      }
+
+      card.classList.add('privacy-revealed');
+      const timer = window.setTimeout(() => {
+        clearRevealed(card);
+      }, PRIVACY_REVEAL_MS);
+      revealTimers.set(card, timer);
+    };
+
+    document.addEventListener('click', onDocumentClick);
+
+    return () => {
+      document.removeEventListener('click', onDocumentClick);
+      for (const el of Array.from(revealTimers.keys())) {
+        clearRevealed(el);
+      }
+    };
   }, [privacyBlur]);
 
   // Subscribe to global 401 PIN_LOCKED API events
@@ -276,16 +327,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
         if (res.syncedConnections > 0 || res.quotesRefreshed) {
           setRefreshKey((k) => k + 1);
         }
-        if (res.needsReauth > 0) {
-          notify(
-            `Auto-sync: ${res.needsReauth} bank connection${res.needsReauth === 1 ? '' : 's'} need 2FA re-auth`,
-            'warning',
+        if (res.needsReauth > 0 || res.failedConnections > 0) {
+          const connList = await api.connections.list().catch(() => null);
+          const brokenConn = connList?.connections.find(
+            (c) => c.status === 'error' || c.status === 'needs_reauth',
           );
-        } else if (res.syncedConnections > 0) {
-          notify(
-            `Auto-synced ${res.syncedConnections} bank connection${res.syncedConnections === 1 ? '' : 's'}`,
-            'success',
-          );
+          const parts: string[] = [];
+          if (res.needsReauth > 0) {
+            parts.push(
+              `${res.needsReauth} connection${res.needsReauth === 1 ? '' : 's'} need 2FA re-auth`,
+            );
+          }
+          if (res.failedConnections > 0) {
+            parts.push(`${res.failedConnections} failed to sync`);
+          }
+          notify({
+            title: brokenConn
+              ? `${brokenConn.institutionName} sync needs attention`
+              : 'Account sync issue',
+            message: parts.join(' · '),
+            tone: res.failedConnections > 0 ? 'error' : 'warning',
+            actionLabel: 'Open Account Sync',
+            actionTo: brokenConn
+              ? `/accounts?tab=sync&connectionId=${encodeURIComponent(brokenConn.id)}`
+              : '/accounts?tab=sync',
+          });
         }
       } catch {
         // Silent background sync failure; user can still inspect status in Accounts & Sync

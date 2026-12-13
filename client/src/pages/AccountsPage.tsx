@@ -232,12 +232,16 @@ export function AccountsPage() {
   const rawTab = searchParams.get('tab');
   const activeTab: AccountsTab =
     rawTab === 'sync' || rawTab === 'import' ? rawTab : 'accounts';
+  const focusedConnectionId = searchParams.get('connectionId');
 
   const handleTabChange = useCallback(
     (nextTab: AccountsTab) => {
       const next = new URLSearchParams(searchParams);
       next.set('tab', nextTab);
       next.delete('add');
+      if (nextTab !== 'sync') {
+        next.delete('connectionId');
+      }
       setSearchParams(next);
     },
     [searchParams, setSearchParams],
@@ -386,11 +390,26 @@ export function AccountsPage() {
       setSelectedUpdateConnId('');
       return;
     }
+    if (focusedConnectionId && plaidConnections.some((c) => c.id === focusedConnectionId)) {
+      if (selectedUpdateConnId !== focusedConnectionId) {
+        setSelectedUpdateConnId(focusedConnectionId);
+      }
+      return;
+    }
     if (!plaidConnections.some((c) => c.id === selectedUpdateConnId)) {
       const needsReauth = plaidConnections.find((c) => c.status === 'needs_reauth');
       setSelectedUpdateConnId((needsReauth ?? plaidConnections[0]).id);
     }
-  }, [plaidConnections, selectedUpdateConnId]);
+  }, [focusedConnectionId, plaidConnections, selectedUpdateConnId]);
+
+  useEffect(() => {
+    if (activeTab !== 'sync' || !focusedConnectionId || loading) return;
+    if (!connections.some((c) => c.id === focusedConnectionId)) return;
+    const rowEl = document.getElementById(`sync-conn-${focusedConnectionId}`);
+    if (rowEl) {
+      rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [activeTab, connections, focusedConnectionId, loading]);
 
   // Default importAccountId if empty
   useEffect(() => {
@@ -763,25 +782,36 @@ export function AccountsPage() {
           try {
             if (activeSession.token.mode === 'update' && activeSession.connectionId) {
               const res = await api.connections.syncPlaid(activeSession.connectionId);
-              notify(
-                `2FA refreshed & synced ${res.accountsSynced} accounts, ${res.transactionsSynced} transactions`,
-                'success',
-              );
+              if (res.connection.status === 'needs_reauth') {
+                notify({
+                  title: `${res.connection.institutionName} sync needs attention`,
+                  message:
+                    '2FA refresh did not complete. Please reconnect in Plaid Update Mode.',
+                  tone: 'warning',
+                  actionLabel: 'Open Account Sync',
+                  actionTo: `/accounts?tab=sync&connectionId=${encodeURIComponent(activeSession.connectionId)}`,
+                });
+              }
             } else {
-              const res = await api.connections.exchangePlaidToken({
+              await api.connections.exchangePlaidToken({
                 publicToken,
                 institutionId: metadata?.institution?.institution_id,
                 institutionName: metadata?.institution?.name || 'National Bank of Canada',
               });
-              notify(
-                `Connected ${res.connection.institutionName}: ${res.accountsSynced} accounts synced`,
-                'success',
-              );
             }
             setPlaidTokenSession(null);
             await refreshAll();
           } catch (err) {
-            notify(err instanceof Error ? err.message : 'Plaid exchange/sync failed', 'error');
+            notify({
+              title: 'Account sync failed',
+              message: err instanceof Error ? err.message : 'Plaid exchange/sync failed',
+              tone: 'error',
+              actionLabel: 'Open Account Sync',
+              actionTo:
+                activeSession.connectionId
+                  ? `/accounts?tab=sync&connectionId=${encodeURIComponent(activeSession.connectionId)}`
+                  : '/accounts?tab=sync',
+            });
           }
         },
         onExit: (err) => {
@@ -836,20 +866,22 @@ export function AccountsPage() {
     }
     setExchangingToken(true);
     try {
-      const res = await api.connections.exchangePlaidToken({
+      await api.connections.exchangePlaidToken({
         publicToken: publicTokenInput.trim(),
         institutionName: exchangeInstName.trim() || 'National Bank of Canada',
         institutionId: exchangeInstId.trim() || undefined,
       });
       setPublicTokenInput('');
       setPlaidTokenSession(null);
-      notify(
-        `Connected ${res.connection.institutionName} (${res.accountsSynced} accounts, ${res.transactionsSynced} txns)`,
-        'success',
-      );
       await refreshAll();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Plaid token exchange failed', 'error');
+      notify({
+        title: 'Account sync failed',
+        message: err instanceof Error ? err.message : 'Plaid token exchange failed',
+        tone: 'error',
+        actionLabel: 'Open Account Sync',
+        actionTo: '/accounts?tab=sync',
+      });
     } finally {
       setExchangingToken(false);
     }
@@ -872,30 +904,32 @@ export function AccountsPage() {
 
   const handleSyncConnection = async (conn: ConnectionItem) => {
     setSyncingConnId(conn.id);
+    const syncLink = `/accounts?tab=sync&connectionId=${encodeURIComponent(conn.id)}`;
     try {
       if (conn.provider === 'plaid') {
         const res = await api.connections.syncPlaid(conn.id);
         if (res.connection.status === 'needs_reauth') {
-          notify(
-            'National Bank 2FA expired: use Reconnect (Plaid Update Mode) to refresh without using another Trial Item.',
-            'warning',
-          );
-        } else {
-          notify(
-            `Synced ${res.connection.institutionName}: ${res.accountsSynced} accounts, ${res.transactionsSynced} transactions`,
-            'success',
-          );
+          notify({
+            title: `${res.connection.institutionName} sync needs attention`,
+            message:
+              'National Bank 2FA expired: use Reconnect (Plaid Update Mode) to refresh without using another Trial Item.',
+            tone: 'warning',
+            actionLabel: 'Open Account Sync',
+            actionTo: syncLink,
+          });
         }
       } else {
-        const res = await api.connections.syncSnapTrade();
-        notify(
-          `Synced NBDB: ${res.accountsSynced} accounts, ${res.holdingsSynced} holdings, ${res.activitiesSynced} activities`,
-          'success',
-        );
+        await api.connections.syncSnapTrade();
       }
       await refreshAll();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Sync failed', 'error');
+      notify({
+        title: `${conn.institutionName} failed to sync`,
+        message: err instanceof Error ? err.message : 'Sync failed',
+        tone: 'error',
+        actionLabel: 'Open Account Sync',
+        actionTo: syncLink,
+      });
     } finally {
       setSyncingConnId(null);
     }
@@ -903,15 +937,21 @@ export function AccountsPage() {
 
   const handleSyncSnapTradeDirect = async () => {
     setSyncingConnId('snaptrade-direct');
+    const snapConn = connections.find((c) => c.provider === 'snaptrade');
+    const syncLink = snapConn
+      ? `/accounts?tab=sync&connectionId=${encodeURIComponent(snapConn.id)}`
+      : '/accounts?tab=sync';
     try {
-      const res = await api.connections.syncSnapTrade();
-      notify(
-        `Synced NBDB: ${res.accountsSynced} accounts, ${res.holdingsSynced} holdings, ${res.activitiesSynced} activities`,
-        'success',
-      );
+      await api.connections.syncSnapTrade();
       await refreshAll();
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'SnapTrade sync failed', 'error');
+      notify({
+        title: 'NBDB failed to sync',
+        message: err instanceof Error ? err.message : 'SnapTrade sync failed',
+        tone: 'error',
+        actionLabel: 'Open Account Sync',
+        actionTo: syncLink,
+      });
     } finally {
       setSyncingConnId(null);
     }
@@ -959,14 +999,39 @@ export function AccountsPage() {
       } else if (res.skipped && res.reason === 'DEMO_WORKSPACE') {
         notify('Switch to My Real Data to sync live bank & brokerage connections.', 'info');
       } else {
-        const parts = [`Synced ${res.syncedConnections} connection(s)`];
-        if (res.needsReauth > 0) parts.push(`${res.needsReauth} need 2FA refresh`);
-        if (res.failedConnections > 0) parts.push(`${res.failedConnections} failed`);
-        notify(parts.join(' · '), res.failedConnections > 0 ? 'warning' : 'success');
         await refreshAll();
+        if (res.failedConnections > 0 || res.needsReauth > 0) {
+          const updatedConns = await api.connections.list().catch(() => null);
+          const brokenConn = updatedConns?.connections.find(
+            (c) => c.status === 'error' || c.status === 'needs_reauth',
+          );
+          if (updatedConns) {
+            setConnections(updatedConns.connections);
+          }
+          const parts: string[] = [];
+          if (res.needsReauth > 0) parts.push(`${res.needsReauth} need 2FA refresh`);
+          if (res.failedConnections > 0) parts.push(`${res.failedConnections} failed`);
+          notify({
+            title: brokenConn
+              ? `${brokenConn.institutionName} failed to sync`
+              : 'Some accounts failed to sync',
+            message: parts.join(' · '),
+            tone: res.failedConnections > 0 ? 'error' : 'warning',
+            actionLabel: 'Open Account Sync',
+            actionTo: brokenConn
+              ? `/accounts?tab=sync&connectionId=${encodeURIComponent(brokenConn.id)}`
+              : '/accounts?tab=sync',
+          });
+        }
       }
     } catch (err) {
-      notify(err instanceof Error ? err.message : 'Sync All failed', 'error');
+      notify({
+        title: 'Account sync failed',
+        message: err instanceof Error ? err.message : 'Sync All failed',
+        tone: 'error',
+        actionLabel: 'Open Account Sync',
+        actionTo: '/accounts?tab=sync',
+      });
     } finally {
       setRunningAutoSync(false);
     }
@@ -1642,8 +1707,13 @@ export function AccountsPage() {
                 connections.map((conn) => {
                   const meta = connectionStatusMeta(conn.status);
                   const isSyncing = syncingConnId === conn.id;
+                  const isHighlighted = focusedConnectionId === conn.id;
                   return (
-                    <div key={conn.id} className="sync-conn-row">
+                    <div
+                      key={conn.id}
+                      id={`sync-conn-${conn.id}`}
+                      className={`sync-conn-row${isHighlighted ? ' sync-conn-row--highlight' : ''}`}
+                    >
                       <div className="stack-xs" style={{ minWidth: 0, flex: 1 }}>
                         <div className="row-sm row-wrap">
                           <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>

@@ -47,7 +47,7 @@
       ]
     },
     {
-      "name": "Budget & Salary",
+      "name": "Budget",
       "short_name": "Budget",
       "description": "Monthly budget, paycheque breakdown, and goals",
       "url": "/budget",

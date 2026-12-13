@@ -21,6 +21,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import { PwaUpdateBanner } from './PwaUpdateBanner';
 
 interface NavEntry {
   to: string;
@@ -33,7 +34,7 @@ interface NavEntry {
 const NAV_ITEMS: NavEntry[] = [
   { to: '/', label: 'Overview', shortLabel: 'Overview', end: true, icon: LayoutDashboard },
   { to: '/banking', label: 'Banking', shortLabel: 'Banking', icon: Landmark },
-  { to: '/budget', label: 'Budget & Salary', shortLabel: 'Budget', icon: PieChart },
+  { to: '/budget', label: 'Budget', shortLabel: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Investments', shortLabel: 'Invest', icon: TrendingUp },
   { to: '/transactions', label: 'Transactions', icon: ArrowLeftRight },
   { to: '/planner', label: 'Planning Lab', shortLabel: 'Planner', icon: Compass },
@@ -43,11 +44,28 @@ const NAV_ITEMS: NavEntry[] = [
 
 const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
-  { to: '/banking', label: 'Banking', icon: Landmark },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Invest', icon: TrendingUp },
   { to: '/transactions', label: 'Ledger', icon: ArrowLeftRight },
 ];
+
+const TAB_SCROLL_TTL_MS = 2 * 60 * 1000;
+const RESTORE_TIMEOUT_MS = 2500;
+
+interface SavedScrollEntry {
+  y: number;
+  savedAt: number;
+}
+
+const tabScrollMemory = new Map<string, SavedScrollEntry>();
+
+function saveTabScroll(pathname: string): void {
+  if (typeof window === 'undefined') return;
+  tabScrollMemory.set(pathname, {
+    y: window.scrollY,
+    savedAt: Date.now(),
+  });
+}
 
 export function Layout({ children }: { children: ReactNode }) {
   const {
@@ -68,6 +86,88 @@ export function Layout({ children }: { children: ReactNode }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const location = useLocation();
   const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
+
+  // Save current tab scroll position continuously while scrolling
+  useEffect(() => {
+    const pathname = location.pathname;
+    let isRestoring = false;
+
+    const saved = tabScrollMemory.get(pathname);
+    const shouldRestore =
+      saved !== undefined && saved.y > 0 && Date.now() - saved.savedAt <= TAB_SCROLL_TTL_MS;
+
+    let observer: ResizeObserver | null = null;
+    let timeoutId: number | null = null;
+
+    const stopRestoring = () => {
+      if (!isRestoring) return;
+      isRestoring = false;
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+      window.removeEventListener('wheel', stopRestoring);
+      window.removeEventListener('touchstart', stopRestoring);
+      window.removeEventListener('pointerdown', stopRestoring);
+      window.removeEventListener('keydown', stopRestoring);
+    };
+
+    if (shouldRestore && saved) {
+      isRestoring = true;
+      const targetY = saved.y;
+
+      const tryScroll = () => {
+        window.scrollTo({ top: targetY, behavior: 'instant' });
+        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+        if (maxScroll >= targetY - 2) {
+          stopRestoring();
+        }
+      };
+
+      // Try immediately on mount, and retry as async content expands page height
+      tryScroll();
+
+      if (isRestoring && typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(() => {
+          if (isRestoring) {
+            tryScroll();
+          }
+        });
+        observer.observe(document.documentElement);
+      }
+
+      window.addEventListener('wheel', stopRestoring, { passive: true });
+      window.addEventListener('touchstart', stopRestoring, { passive: true });
+      window.addEventListener('pointerdown', stopRestoring, { passive: true });
+      window.addEventListener('keydown', stopRestoring);
+      timeoutId = window.setTimeout(stopRestoring, RESTORE_TIMEOUT_MS);
+    } else {
+      if (saved) {
+        tabScrollMemory.delete(pathname);
+      }
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    }
+
+    const onScroll = () => {
+      if (isRestoring) return;
+      saveTabScroll(pathname);
+    };
+
+    window.addEventListener('scroll', onScroll, { passive: true });
+
+    return () => {
+      // Refresh timestamp on exit if we already recorded a position for this tab
+      if (!isRestoring) {
+        saveTabScroll(pathname);
+      }
+      stopRestoring();
+      window.removeEventListener('scroll', onScroll);
+    };
+  }, [location.pathname]);
 
   // Close mobile drawer on route navigation
   useEffect(() => {
@@ -305,6 +405,8 @@ export function Layout({ children }: { children: ReactNode }) {
 
         <main className="app-content">{children}</main>
       </div>
+
+      <PwaUpdateBanner />
 
       <nav className="mobile-bottom-nav" aria-label="Mobile quick navigation">
         {MOBILE_BOTTOM_TABS.map((tab) => {

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'meridian-static-v2';
+const CACHE_NAME = 'meridian-static-v3';
 const APP_SHELL_URLS = [
   '/',
   '/icons/meridian-icon.svg',
@@ -78,9 +78,14 @@ self.addEventListener('install', (event) => {
             cache.add(new Request(url, { cache: 'reload' })).catch(() => undefined),
           ),
         ),
-      )
-      .then(() => self.skipWaiting()),
+      ),
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

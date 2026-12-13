@@ -703,11 +703,7 @@ export function InvestmentsPage() {
   const handleRefreshQuotes = async () => {
     setRefreshingQuotes(true);
     try {
-      const res = await api.investments.refreshQuotes();
-      notify(
-        `Refreshed ${res.updatedQuotes.length} market quotes (1 USD = ${res.fxRate.toFixed(4)} CAD)`,
-        'success',
-      );
+      await api.investments.refreshQuotes();
       await loadOverview(range, false);
       await refreshAll();
     } catch (err) {

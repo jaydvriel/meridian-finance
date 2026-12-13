@@ -145,7 +145,10 @@ input[type='date'] {
 }
 
 .privacy-blur-active .kpi-card-value .money-value,
-.privacy-blur-active .privacy-headline .money-value {
+.privacy-blur-active .privacy-headline .money-value,
+.privacy-blur-active .overview-hero-amount .money-value,
+.privacy-blur-active .banking-row-amount .money-value,
+.privacy-blur-active .banking-row-subamount .money-value {
   filter: blur(8px);
   -webkit-user-select: none;
   user-select: none;
@@ -153,13 +156,32 @@ input[type='date'] {
   transition: filter var(--transition-fast);
 }
 
-.privacy-blur-active .kpi-card:hover .kpi-card-value .money-value,
-.privacy-blur-active .kpi-card:focus-within .kpi-card-value .money-value,
-.privacy-blur-active .privacy-tile:hover .privacy-headline .money-value {
+.privacy-blur-active .kpi-card.privacy-revealed .kpi-card-value .money-value,
+.privacy-blur-active .privacy-tile.privacy-revealed .privacy-headline .money-value,
+.privacy-blur-active .overview-hero-primary.privacy-revealed .overview-hero-amount .money-value,
+.privacy-blur-active .banking-row-amount-wrap.privacy-revealed .money-value,
+.privacy-blur-active .banking-row-amount.privacy-revealed .money-value {
   filter: blur(0);
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .privacy-blur-active .kpi-card:hover .kpi-card-value .money-value,
+  .privacy-blur-active .kpi-card:focus-within .kpi-card-value .money-value,
+  .privacy-blur-active .privacy-tile:hover .privacy-headline .money-value,
+  .privacy-blur-active .overview-hero-primary:hover .overview-hero-amount .money-value,
+  .privacy-blur-active .overview-hero-primary:focus-within .overview-hero-amount .money-value,
+  .privacy-blur-active .banking-row-amount-wrap:hover .money-value,
+  .privacy-blur-active .banking-row-amount-wrap:focus-within .money-value,
+  .privacy-blur-active .banking-row-amount:hover .money-value,
+  .privacy-blur-active .banking-row-amount:focus-within .money-value {
+    filter: blur(0);
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
 }
 
 /* Page Headers */
