@@ -58,6 +58,13 @@ import {
   getPayFrequencyLabel,
 } from '../utils/format';
 import { buildBudgetRecommendations } from '../utils/recommendations';
+import {
+  DEFAULT_BUDGET_SPLIT,
+  formatSplitLabel,
+  getBucketTargetPct,
+  isValidBudgetSplit,
+  useBudgetSplit,
+} from '../utils/budgetSplit';
 import './BudgetPage.css';
 
 const DEMO_DEFAULT_MONTH = '2026-12';
@@ -581,6 +588,13 @@ export function BudgetPage() {
   const [inlineLimitId, setInlineLimitId] = useState<string | null>(null);
   const [inlineLimitValue, setInlineLimitValue] = useState<string>('');
   const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
+  const [budgetSplit, setBudgetSplit] = useBudgetSplit(workspace);
+  const [editingSplit, setEditingSplit] = useState(false);
+  const [splitDraft, setSplitDraft] = useState<{ needs: string; wants: string; savings: string }>({
+    needs: String(budgetSplit.needs),
+    wants: String(budgetSplit.wants),
+    savings: String(budgetSplit.savings),
+  });
 
   // Recurring auto-detect state
   const [autoDetecting, setAutoDetecting] = useState<boolean>(false);
@@ -1438,7 +1452,7 @@ export function BudgetPage() {
         <div className="page-header-copy">
           <h1 className="page-title">Budget</h1>
           <p className="page-subtitle">
-            Paycheque deductions, 50/30/20 allocation, category pacing for{' '}
+            Paycheque deductions, {formatSplitLabel(budgetSplit).replace(/ \/ /g, '/')} allocation, category pacing for{' '}
             <span className="font-mono">{formatBudgetPeriodLabel(month)}</span>
             , recurring bills, and savings goals.
           </p>
@@ -1901,119 +1915,281 @@ export function BudgetPage() {
             )}
           />
 
-          {/* Needs / Wants / Savings (50 / 30 / 20) Split Bar */}
-          <section className="card" aria-labelledby="split-heading">
-            <div className="card-header">
-              <div>
-                <h2 id="split-heading" className="card-title title-with-info">
-                  <span>50 / 30 / 20 Allocation Split</span>
-                  <InfoTooltip
-                    ariaLabel="Explain 50/30/20 allocation buckets"
-                    title="50 / 30 / 20 Buckets"
-                    items={BUCKET_TOOLTIP_ITEMS}
-                  />
-                </h2>
-                <p className="card-subtitle">
-                  Actual {formatDate(month, 'long')} cash flow allocation against the 50% Needs, 30% Wants, 20% Savings benchmark.
-                </p>
-              </div>
-              {actualIncome > 0 ? (
-                <StatusBadge
-                  tone={savingsRatePct >= 20 ? 'positive' : 'neutral'}
-                  label={`${formatPct(savingsRatePct, false, 1)} saved this month`}
-                />
-              ) : null}
-            </div>
+          {/* Needs / Wants / Savings Allocation Split Bar */}
+          {(() => {
+            const splitLabel = formatSplitLabel(budgetSplit);
+            const draftNeeds = Number(splitDraft.needs);
+            const draftWants = Number(splitDraft.wants);
+            const draftSavings = Number(splitDraft.savings);
+            const draftTotal =
+              (Number.isFinite(draftNeeds) ? draftNeeds : 0) +
+              (Number.isFinite(draftWants) ? draftWants : 0) +
+              (Number.isFinite(draftSavings) ? draftSavings : 0);
+            const draftValid =
+              splitDraft.needs.trim() !== '' &&
+              splitDraft.wants.trim() !== '' &&
+              splitDraft.savings.trim() !== '' &&
+              isValidBudgetSplit({ needs: draftNeeds, wants: draftWants, savings: draftSavings });
 
-            <div className="card-body">
-              <div className="split-tracks">
-                <div className="split-track-row">
-                  <span className="split-track-label">Actual Split</span>
-                  <div className="split-bar" aria-label="Actual 50 30 20 split bar">
-                    {splitVisualPcts.hasData ? (
-                      <>
-                        <div
-                          className="split-segment split-segment--needs"
-                          style={{ width: `${splitVisualPcts.needsW}%` }}
-                          title={`Needs: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'needs')?.actualPct ?? 0, false, 1)}`}
-                        />
-                        <div
-                          className="split-segment split-segment--wants"
-                          style={{ width: `${splitVisualPcts.wantsW}%` }}
-                          title={`Wants: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'wants')?.actualPct ?? 0, false, 1)}`}
-                        />
-                        <div
-                          className="split-segment split-segment--savings"
-                          style={{ width: `${splitVisualPcts.savingsW}%` }}
-                          title={`Savings: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'savings')?.actualPct ?? 0, false, 1)}`}
-                        />
-                      </>
+            const openSplitEditor = () => {
+              setSplitDraft({
+                needs: String(budgetSplit.needs),
+                wants: String(budgetSplit.wants),
+                savings: String(budgetSplit.savings),
+              });
+              setEditingSplit(true);
+            };
+
+            const saveSplitEditor = () => {
+              if (!draftValid) return;
+              setBudgetSplit({
+                needs: Math.round(draftNeeds * 10) / 10,
+                wants: Math.round(draftWants * 10) / 10,
+                savings: Math.round(draftSavings * 10) / 10,
+              });
+              setEditingSplit(false);
+              notify(
+                `Updated allocation target to ${Math.round(draftNeeds * 10) / 10} / ${Math.round(draftWants * 10) / 10} / ${Math.round(draftSavings * 10) / 10}.`,
+                'success',
+              );
+            };
+
+            return (
+              <section className="card" aria-labelledby="split-heading">
+                <div className="card-header">
+                  <div>
+                    <h2 id="split-heading" className="card-title title-with-info">
+                      <span>{splitLabel} Allocation Split</span>
+                      <InfoTooltip
+                        ariaLabel="Explain allocation buckets"
+                        title={`${splitLabel} Buckets`}
+                        items={BUCKET_TOOLTIP_ITEMS}
+                      />
+                    </h2>
+                    <p className="card-subtitle">
+                      Actual {formatBudgetPeriodLabel(month)} cash flow allocation against the{' '}
+                      {budgetSplit.needs}% Needs, {budgetSplit.wants}% Wants, {budgetSplit.savings}%
+                      Savings target.
+                    </p>
+                  </div>
+                  <div className="row-sm row-wrap">
+                    {actualIncome > 0 ? (
+                      <StatusBadge
+                        tone={savingsRatePct >= budgetSplit.savings ? 'positive' : 'neutral'}
+                        label={`${formatPct(savingsRatePct, false, 1)} saved this month`}
+                      />
+                    ) : null}
+                    {!editingSplit ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={openSplitEditor}
+                      >
+                        <Pencil size={13} />
+                        <span>Edit Split</span>
+                      </button>
                     ) : null}
                   </div>
                 </div>
 
-                <div className="split-track-row">
-                  <span className="split-track-label">50 / 30 / 20 Target</span>
-                  <div className="split-bar split-bar--benchmark" aria-label="Target 50 30 20 benchmark">
-                    <div className="split-segment split-segment--needs" style={{ width: '50%' }} />
-                    <div className="split-segment split-segment--wants" style={{ width: '30%' }} />
-                    <div className="split-segment split-segment--savings" style={{ width: '20%' }} />
-                  </div>
-                </div>
-              </div>
-
-              <div className="split-cards-grid">
-                {overview.bucketBreakdown.map((b) => {
-                  const delta = b.actualPct - b.targetPct;
-                  const isSavings = b.bucket === 'savings';
-                  const onBenchmark = isSavings ? b.actualPct >= b.targetPct : b.actualPct <= b.targetPct;
-                  const tone: StatusTone = !splitVisualPcts.hasData
-                    ? 'neutral'
-                    : onBenchmark
-                      ? 'positive'
-                      : Math.abs(delta) <= 8
-                        ? 'warning'
-                        : 'negative';
-
-                  return (
-                    <div key={b.bucket} className="split-bucket-box">
-                      <div className="row-between">
-                        <StatusBadge tone={getBucketTone(b.bucket)} label={getBucketLabel(b.bucket)} dot />
-                        <span className="micro-label">Target {b.targetPct}%</span>
+                <div className="card-body">
+                  {editingSplit ? (
+                    <div className="split-editor-bar" role="group" aria-label="Edit target split">
+                      <div className="split-editor-fields">
+                        <label className="split-editor-field">
+                          <span className="micro-label">Needs %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            className="input input-sm tabular-nums"
+                            value={splitDraft.needs}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) =>
+                              setSplitDraft((prev) => ({ ...prev, needs: e.target.value }))
+                            }
+                          />
+                        </label>
+                        <label className="split-editor-field">
+                          <span className="micro-label">Wants %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            className="input input-sm tabular-nums"
+                            value={splitDraft.wants}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) =>
+                              setSplitDraft((prev) => ({ ...prev, wants: e.target.value }))
+                            }
+                          />
+                        </label>
+                        <label className="split-editor-field">
+                          <span className="micro-label">Savings %</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={100}
+                            step={1}
+                            className="input input-sm tabular-nums"
+                            value={splitDraft.savings}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) =>
+                              setSplitDraft((prev) => ({ ...prev, savings: e.target.value }))
+                            }
+                          />
+                        </label>
+                        <span
+                          className={`split-editor-total tabular-nums ${draftValid ? 'is-valid' : 'is-invalid'}`}
+                        >
+                          Total: {Math.round(draftTotal * 10) / 10}%
+                        </span>
                       </div>
 
-                      <div className="row-between">
-                        <span className="split-bucket-pct">
-                          {formatPct(b.actualPct, false, 1)}
-                        </span>
-                        <StatusBadge
-                          tone={tone}
-                          label={
-                            !splitVisualPcts.hasData
-                              ? 'No data'
-                              : onBenchmark
-                                ? isSavings
-                                  ? 'At / above target'
-                                  : 'Within target'
-                                : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}% vs target`
+                      <div className="split-editor-actions">
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() =>
+                            setSplitDraft({
+                              needs: String(DEFAULT_BUDGET_SPLIT.needs),
+                              wants: String(DEFAULT_BUDGET_SPLIT.wants),
+                              savings: String(DEFAULT_BUDGET_SPLIT.savings),
+                            })
                           }
-                        />
-                      </div>
-
-                      <div className="row-between" style={{ fontSize: '0.8125rem' }}>
-                        <span className="text-secondary">
-                          Actual: <MoneyText amount={b.spentCad} />
-                        </span>
-                        <span className="text-muted">
-                          Budgeted: <MoneyText amount={b.budgetedCad} />
-                        </span>
+                        >
+                          Reset 50/30/20
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => setEditingSplit(false)}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-primary btn-sm"
+                          disabled={!draftValid}
+                          onClick={saveSplitEditor}
+                        >
+                          Save Split
+                        </button>
                       </div>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
+                  ) : null}
+
+                  <div className="split-tracks">
+                    <div className="split-track-row">
+                      <span className="split-track-label">Actual Split</span>
+                      <div className="split-bar" aria-label={`Actual ${splitLabel} split bar`}>
+                        {splitVisualPcts.hasData ? (
+                          <>
+                            <div
+                              className="split-segment split-segment--needs"
+                              style={{ width: `${splitVisualPcts.needsW}%` }}
+                              title={`Needs: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'needs')?.actualPct ?? 0, false, 1)}`}
+                            />
+                            <div
+                              className="split-segment split-segment--wants"
+                              style={{ width: `${splitVisualPcts.wantsW}%` }}
+                              title={`Wants: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'wants')?.actualPct ?? 0, false, 1)}`}
+                            />
+                            <div
+                              className="split-segment split-segment--savings"
+                              style={{ width: `${splitVisualPcts.savingsW}%` }}
+                              title={`Savings: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'savings')?.actualPct ?? 0, false, 1)}`}
+                            />
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="split-track-row">
+                      <span className="split-track-label">{splitLabel} Target</span>
+                      <div
+                        className="split-bar split-bar--benchmark"
+                        aria-label={`Target ${splitLabel} benchmark`}
+                      >
+                        <div
+                          className="split-segment split-segment--needs"
+                          style={{ width: `${budgetSplit.needs}%` }}
+                        />
+                        <div
+                          className="split-segment split-segment--wants"
+                          style={{ width: `${budgetSplit.wants}%` }}
+                        />
+                        <div
+                          className="split-segment split-segment--savings"
+                          style={{ width: `${budgetSplit.savings}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="split-cards-grid">
+                    {overview.bucketBreakdown.map((b) => {
+                      const targetPct = getBucketTargetPct(budgetSplit, b.bucket);
+                      const delta = b.actualPct - targetPct;
+                      const isSavings = b.bucket === 'savings';
+                      const onBenchmark = isSavings
+                        ? b.actualPct >= targetPct
+                        : b.actualPct <= targetPct;
+                      const tone: StatusTone = !splitVisualPcts.hasData
+                        ? 'neutral'
+                        : onBenchmark
+                          ? 'positive'
+                          : Math.abs(delta) <= 8
+                            ? 'warning'
+                            : 'negative';
+
+                      return (
+                        <div key={b.bucket} className="split-bucket-box">
+                          <div className="row-between">
+                            <StatusBadge
+                              tone={getBucketTone(b.bucket)}
+                              label={getBucketLabel(b.bucket)}
+                              dot
+                            />
+                            <span className="micro-label">Target {targetPct}%</span>
+                          </div>
+
+                          <div className="row-between">
+                            <span className="split-bucket-pct">
+                              {formatPct(b.actualPct, false, 1)}
+                            </span>
+                            <StatusBadge
+                              tone={tone}
+                              label={
+                                !splitVisualPcts.hasData
+                                  ? 'No data'
+                                  : onBenchmark
+                                    ? isSavings
+                                      ? 'At / above target'
+                                      : 'Within target'
+                                    : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}% vs target`
+                              }
+                            />
+                          </div>
+
+                          <div className="row-between" style={{ fontSize: '0.8125rem' }}>
+                            <span className="text-secondary">
+                              Actual: <MoneyText amount={b.spentCad} />
+                            </span>
+                            <span className="text-muted">
+                              Budgeted: <MoneyText amount={b.budgetedCad} />
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            );
+          })()}
 
           {/* Monthly Category Budgets */}
           <section className="card" aria-labelledby="categories-heading">

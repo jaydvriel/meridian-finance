@@ -1068,3 +1068,52 @@
   gap: 6px;
   flex-wrap: wrap;
 }
+
+/* Custom Allocation Split inline editor */
+.split-editor-bar {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding: 12px 14px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.split-editor-fields {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.split-editor-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 82px;
+}
+
+.split-editor-total {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding-bottom: 7px;
+}
+
+.split-editor-total.is-valid {
+  color: var(--status-positive);
+}
+
+.split-editor-total.is-invalid {
+  color: var(--status-negative);
+}
+
+.split-editor-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}

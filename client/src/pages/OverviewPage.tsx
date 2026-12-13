@@ -44,6 +44,7 @@ import {
 } from '../utils/format';
 import { buildTransactionHref } from '../utils/navigation';
 import { buildOverviewRecommendations } from '../utils/recommendations';
+import { formatSplitLabel, getBucketTargetPct, useBudgetSplit } from '../utils/budgetSplit';
 import './OverviewPage.css';
 
 interface ChartTooltipEntry {
@@ -185,6 +186,7 @@ function OverviewSkeleton() {
 
 export function OverviewPage() {
   const { workspace, refreshKey, fxRate, fhsaEligible, refreshAll, notify } = useApp();
+  const [budgetSplit] = useBudgetSplit(workspace);
   const navigate = useNavigate();
   const gradientPrefix = useId().replace(/:/g, '');
 
@@ -950,9 +952,9 @@ export function OverviewPage() {
               <div className="card-header">
                 <div>
                   <h2 className="card-title title-with-info">
-                    <span>Cash Flow &amp; 50/30/20</span>
+                    <span>Cash Flow &amp; {formatSplitLabel(budgetSplit).replace(/ \/ /g, '/')}</span>
                     <InfoTooltip
-                      ariaLabel="Explain 50/30/20 buckets"
+                      ariaLabel="Explain allocation buckets"
                       title="Cash Flow Buckets"
                       items={BUCKET_TOOLTIP_ITEMS.slice(0, 3)}
                       align="center"
@@ -1001,11 +1003,12 @@ export function OverviewPage() {
 
                 <div className="stack-sm">
                   {data.budgetSummary.buckets.map((bucket) => {
+                    const targetPct = getBucketTargetPct(budgetSplit, bucket.bucket);
                     const isSavings = bucket.bucket === 'savings';
                     const barWidth = Math.min(100, Math.max(0, bucket.actualPct));
-                    const isOver = !isSavings && bucket.actualPct > bucket.targetPct + 2;
+                    const isOver = !isSavings && bucket.actualPct > targetPct + 2;
                     const fillClass = isSavings
-                      ? bucket.actualPct >= bucket.targetPct
+                      ? bucket.actualPct >= targetPct
                         ? 'is-positive'
                         : 'is-benchmark'
                       : isOver
@@ -1018,7 +1021,7 @@ export function OverviewPage() {
                           <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>
                             {getBucketLabel(bucket.bucket)}{' '}
                             <span className="text-muted" style={{ fontWeight: 400 }}>
-                              (target {bucket.targetPct}%)
+                              (target {targetPct}%)
                             </span>
                           </span>
 
