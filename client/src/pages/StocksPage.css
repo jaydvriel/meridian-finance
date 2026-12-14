@@ -558,14 +558,31 @@
   font-size: 0.75rem;
   font-weight: 600;
   cursor: pointer;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  opacity: 0.68;
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast), opacity var(--transition-fast);
   white-space: nowrap;
 }
 
 .stocks-avg-toggle.is-active {
-  background-color: var(--accent-primary-soft);
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
+  opacity: 1;
+}
+
+.stocks-avg-toggle.is-above {
+  background-color: var(--positive-soft);
+  border-color: var(--positive);
+  color: var(--positive);
+}
+
+.stocks-avg-toggle.is-below {
+  background-color: var(--negative-soft);
+  border-color: var(--negative);
+  color: var(--negative);
+}
+
+.stocks-avg-toggle.is-even {
+  background-color: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-secondary);
 }
 
 /* Section Headers */
@@ -621,6 +638,14 @@
   font-size: 1.05rem;
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.stocks-stat-value.text-positive {
+  color: var(--positive);
+}
+
+.stocks-stat-value.text-negative {
+  color: var(--negative);
 }
 
 /* Key Stats & Fundamentals */

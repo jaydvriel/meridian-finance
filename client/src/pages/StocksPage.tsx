@@ -1370,7 +1370,13 @@ export function StocksPage() {
                       </span>
                       <button
                         type="button"
-                        className={`stocks-avg-toggle${showAvgCostLine ? ' is-active' : ''}`}
+                        className={`stocks-avg-toggle${showAvgCostLine ? ' is-active' : ''} ${
+                          Math.abs(quote.price - ownedPosition.avgCost) < 0.005
+                            ? 'is-even'
+                            : quote.price > ownedPosition.avgCost
+                              ? 'is-above'
+                              : 'is-below'
+                        }`}
                         onClick={() => setShowAvgCostLine((prev) => !prev)}
                         aria-pressed={showAvgCostLine}
                       >
