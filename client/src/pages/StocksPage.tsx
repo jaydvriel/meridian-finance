@@ -404,6 +404,129 @@ export function StocksPage() {
     });
   };
 
+  // Drag-and-slide reorder state for watchlist pills
+  const watchlistStripRef = useRef<HTMLDivElement | null>(null);
+  const watchlistSuppressClickRef = useRef(false);
+  const watchlistCardRectsRef = useRef<Array<{ symbol: string; left: number; width: number; center: number }>>([]);
+  const [watchDrag, setWatchDrag] = useState<{
+    symbol: string;
+    startIndex: number;
+    targetIndex: number;
+    startX: number;
+    dx: number;
+    active: boolean;
+  } | null>(null);
+  const watchDragRef = useRef(watchDrag);
+  watchDragRef.current = watchDrag;
+
+  const startWatchlistDrag = (e: React.PointerEvent<HTMLDivElement>, sym: string, idx: number) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    if ((e.target as HTMLElement).closest('.stocks-watchlist-remove')) return;
+    if (watchlist.length < 2) return;
+
+    const strip = watchlistStripRef.current;
+    if (strip) {
+      const cardEls = Array.from(strip.querySelectorAll<HTMLElement>('.stocks-watchlist-card'));
+      watchlistCardRectsRef.current = cardEls.map((el, i) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          symbol: watchlist[i] ?? '',
+          left: rect.left,
+          width: rect.width,
+          center: rect.left + rect.width / 2,
+        };
+      });
+    }
+
+    watchlistSuppressClickRef.current = false;
+    setWatchDrag({
+      symbol: sym,
+      startIndex: idx,
+      targetIndex: idx,
+      startX: e.clientX,
+      dx: 0,
+      active: false,
+    });
+  };
+
+  const isWatchDragging = watchDrag !== null;
+  useEffect(() => {
+    if (!isWatchDragging) return;
+
+    const onPointerMove = (e: PointerEvent) => {
+      const cur = watchDragRef.current;
+      if (!cur) return;
+      const dx = e.clientX - cur.startX;
+      const activated = cur.active || Math.abs(dx) > 6;
+      if (!activated) return;
+
+      if (!cur.active) {
+        watchlistSuppressClickRef.current = true;
+      }
+
+      const rects = watchlistCardRectsRef.current;
+      let targetIndex = cur.startIndex;
+      if (rects.length === watchlist.length && rects[cur.startIndex]) {
+        const draggedCenter = rects[cur.startIndex].center + dx;
+        for (let i = 0; i < rects.length; i += 1) {
+          if (i === cur.startIndex) continue;
+          if (cur.startIndex < i && draggedCenter > rects[i].center) {
+            targetIndex = Math.max(targetIndex, i);
+          } else if (cur.startIndex > i && draggedCenter < rects[i].center) {
+            targetIndex = Math.min(targetIndex, i);
+          }
+        }
+      }
+
+      setWatchDrag((prev) =>
+        prev
+          ? {
+              ...prev,
+              dx,
+              active: true,
+              targetIndex,
+            }
+          : null,
+      );
+    };
+
+    const finishDrag = () => {
+      const cur = watchDragRef.current;
+      if (cur && cur.active && cur.targetIndex !== cur.startIndex) {
+        setWatchlist((prev) => {
+          if (
+            cur.startIndex < 0 ||
+            cur.startIndex >= prev.length ||
+            cur.targetIndex < 0 ||
+            cur.targetIndex >= prev.length
+          ) {
+            return prev;
+          }
+          const next = [...prev];
+          const [moved] = next.splice(cur.startIndex, 1);
+          next.splice(cur.targetIndex, 0, moved);
+          saveWatchlist(workspace, next);
+          return next;
+        });
+      }
+      setWatchDrag(null);
+      if (cur?.active) {
+        window.setTimeout(() => {
+          watchlistSuppressClickRef.current = false;
+        }, 60);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', finishDrag);
+    window.addEventListener('pointercancel', finishDrag);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finishDrag);
+      window.removeEventListener('pointercancel', finishDrag);
+    };
+  }, [isWatchDragging, watchlist.length, workspace]);
+
   const recommendedWatchlist = useMemo(() => {
     if (!investmentsData || investmentsData.holdings.length === 0) {
       return [] as Array<{ symbol: string; reason: string }>;
@@ -937,55 +1060,93 @@ export function StocksPage() {
           {watchlist.length > 0 ? (
             <div className="stocks-watchlist-row">
               <span className="stocks-watchlist-label">Watchlist</span>
-              <div className="stocks-watchlist-strip" role="list" aria-label="Saved watchlist">
-                {watchlist.map((sym) => {
+              <div
+                ref={watchlistStripRef}
+                className={`stocks-watchlist-strip${watchDrag?.active ? ' is-reordering' : ''}`}
+                role="list"
+                aria-label="Saved watchlist"
+              >
+                {watchlist.map((sym, idx) => {
                   const snap = watchlistQuotes[sym.toUpperCase()];
                   const isActive = sym === activeSymbol;
                   const isGain = snap ? snap.change >= 0 : true;
+                  const isDraggingThis = Boolean(watchDrag?.active && watchDrag.startIndex === idx);
+                  let shiftX = 0;
+                  if (watchDrag?.active && !isDraggingThis) {
+                    const draggedWidth = watchlistCardRectsRef.current[watchDrag.startIndex]?.width ?? 132;
+                    const slotStep = draggedWidth + 8;
+                    if (
+                      watchDrag.startIndex < watchDrag.targetIndex &&
+                      idx > watchDrag.startIndex &&
+                      idx <= watchDrag.targetIndex
+                    ) {
+                      shiftX = -slotStep;
+                    } else if (
+                      watchDrag.startIndex > watchDrag.targetIndex &&
+                      idx >= watchDrag.targetIndex &&
+                      idx < watchDrag.startIndex
+                    ) {
+                      shiftX = slotStep;
+                    }
+                  }
+                  const cardStyle: React.CSSProperties | undefined = isDraggingThis
+                    ? { transform: `translate3d(${watchDrag!.dx}px, 0, 0) scale(1.04)` }
+                    : shiftX !== 0
+                      ? { transform: `translate3d(${shiftX}px, 0, 0)` }
+                      : undefined;
                   return (
                     <div
                       key={sym}
                       role="listitem"
-                      className={`stocks-watchlist-card${isActive ? ' is-active' : ''}`}
+                      style={cardStyle}
+                      onPointerDown={(e) => startWatchlistDrag(e, sym, idx)}
+                      className={`stocks-watchlist-card${isActive ? ' is-active' : ''}${
+                        isDraggingThis ? ' is-dragging' : ''
+                      }${watchDrag?.active && !isDraggingThis ? ' is-shaking' : ''}`}
                     >
-                      <button
-                        type="button"
-                        className="stocks-watchlist-card-btn"
-                        onClick={() => selectSymbol(sym)}
-                        aria-current={isActive ? 'true' : undefined}
-                      >
-                        <div className="stocks-watchlist-card-top">
-                          <span className="stocks-watchlist-symbol">{sym}</span>
+                      <div className="stocks-watchlist-card-inner">
+                        <button
+                          type="button"
+                          className="stocks-watchlist-card-btn"
+                          onClick={() => {
+                            if (watchlistSuppressClickRef.current) return;
+                            selectSymbol(sym);
+                          }}
+                          aria-current={isActive ? 'true' : undefined}
+                        >
+                          <div className="stocks-watchlist-card-top">
+                            <span className="stocks-watchlist-symbol">{sym}</span>
+                            {snap ? (
+                              <span
+                                className={`stocks-watchlist-pct tabular-nums ${
+                                  isGain ? 'is-gain' : 'is-loss'
+                                }`}
+                              >
+                                {formatPct(snap.changePct, true, 2)}
+                              </span>
+                            ) : null}
+                          </div>
                           {snap ? (
-                            <span
-                              className={`stocks-watchlist-pct tabular-nums ${
-                                isGain ? 'is-gain' : 'is-loss'
-                              }`}
-                            >
-                              {formatPct(snap.changePct, true, 2)}
+                            <span className="stocks-watchlist-price tabular-nums">
+                              {formatPriceWithCurrency(snap.price, snap.currency)}
                             </span>
-                          ) : null}
-                        </div>
-                        {snap ? (
-                          <span className="stocks-watchlist-price tabular-nums">
-                            {formatPriceWithCurrency(snap.price, snap.currency)}
-                          </span>
-                        ) : (
-                          <span className="stocks-watchlist-price text-muted">—</span>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        className="stocks-watchlist-remove"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeFromWatchlist(sym);
-                        }}
-                        aria-label={`Remove ${sym} from watchlist`}
-                        title={`Remove ${sym}`}
-                      >
-                        <X size={12} />
-                      </button>
+                          ) : (
+                            <span className="stocks-watchlist-price text-muted">—</span>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          className="stocks-watchlist-remove"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            removeFromWatchlist(sym);
+                          }}
+                          aria-label={`Remove ${sym} from watchlist`}
+                          title={`Remove ${sym}`}
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
                     </div>
                   );
                 })}

@@ -273,14 +273,33 @@
   gap: 8px;
   overflow-x: auto;
   overflow-y: hidden;
-  padding-bottom: 2px;
+  padding: 5px 4px;
+  margin: -5px -4px;
   scrollbar-width: none;
   flex: 1 1 auto;
   min-width: 0;
 }
 
+.stocks-watchlist-strip.is-reordering {
+  overflow-x: visible;
+  cursor: grabbing;
+  user-select: none;
+}
+
 .stocks-watchlist-strip::-webkit-scrollbar {
   display: none;
+}
+
+@keyframes stocks-pill-wiggle {
+  0% {
+    transform: rotate(-1.1deg);
+  }
+  50% {
+    transform: rotate(1.1deg);
+  }
+  100% {
+    transform: rotate(-1.1deg);
+  }
 }
 
 .stocks-watchlist-card {
@@ -292,9 +311,47 @@
   border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
   background-color: var(--bg-surface);
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  transition:
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
+}
+
+.stocks-watchlist-card-inner {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  border-radius: inherit;
+}
+
+.stocks-watchlist-card.is-shaking .stocks-watchlist-card-inner {
+  animation: stocks-pill-wiggle 0.28s ease-in-out infinite;
+}
+
+.stocks-watchlist-card.is-shaking:nth-child(2n) .stocks-watchlist-card-inner {
+  animation-delay: -0.09s;
+  animation-duration: 0.31s;
+}
+
+.stocks-watchlist-card.is-shaking:nth-child(3n) .stocks-watchlist-card-inner {
+  animation-delay: -0.17s;
+  animation-duration: 0.26s;
+}
+
+.stocks-watchlist-card.is-dragging {
+  z-index: 20;
+  cursor: grabbing;
+  box-shadow: var(--shadow-lg);
+  border-color: var(--accent-primary);
   transition:
     background-color var(--transition-fast),
-    border-color var(--transition-fast);
+    border-color var(--transition-fast),
+    box-shadow var(--transition-fast);
 }
 
 .stocks-watchlist-card:hover {
