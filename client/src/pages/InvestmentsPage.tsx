@@ -2448,7 +2448,7 @@ export function InvestmentsPage() {
                     <button
                       type="button"
                       className="btn btn-primary btn-sm"
-                      disabled={calculatingTrades}
+                      disabled={!isTargetSumValid || calculatingTrades}
                       onClick={() => {
                         void handleCalculateTrades();
                       }}
@@ -2530,21 +2530,25 @@ export function InvestmentsPage() {
                                 </div>
                               </div>
                             </td>
-                            <td className={`num tabular-nums ${driftClass}`}>
-                              {formatPct(s.driftPct, true, 1)}
+                            <td className={`num tabular-nums ${isTargetSumValid ? driftClass : 'text-muted'}`}>
+                              {isTargetSumValid ? formatPct(s.driftPct, true, 1) : '—'}
                             </td>
                             <td>
-                              <StatusBadge tone={badgeTone} label={s.action.toUpperCase()} />
+                              {isTargetSumValid ? (
+                                <StatusBadge tone={badgeTone} label={s.action.toUpperCase()} />
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
                             </td>
                             <td className="num">
-                              {s.action === 'hold' ? (
+                              {!isTargetSumValid || s.action === 'hold' ? (
                                 <span className="text-muted">—</span>
                               ) : (
                                 <MoneyText amount={s.amountCad} currency="CAD" />
                               )}
                             </td>
                             <td className="num tabular-nums">
-                              {s.action === 'hold' ? (
+                              {!isTargetSumValid || s.action === 'hold' ? (
                                 <span className="text-muted">—</span>
                               ) : (
                                 `${formatNumber(s.estimatedShares, 2)} sh`
@@ -2570,30 +2574,42 @@ export function InvestmentsPage() {
                     </span>
                     <span className="rebalance-summary-item">
                       <span className="text-secondary">Total Buys:</span>
-                      <strong className="text-positive">
-                        <MoneyText
-                          amount={liveRebalancePlan.suggestions
-                            .filter((s) => s.action === 'buy')
-                            .reduce((sum, s) => sum + s.amountCad, 0)}
-                          currency="CAD"
-                        />
+                      <strong className={isTargetSumValid ? 'text-positive' : 'text-muted'}>
+                        {isTargetSumValid ? (
+                          <MoneyText
+                            amount={liveRebalancePlan.suggestions
+                              .filter((s) => s.action === 'buy')
+                              .reduce((sum, s) => sum + s.amountCad, 0)}
+                            currency="CAD"
+                          />
+                        ) : (
+                          '—'
+                        )}
                       </strong>
                     </span>
                     {rebalanceMode === 'full' ? (
                       <span className="rebalance-summary-item">
                         <span className="text-secondary">Total Sells:</span>
-                        <strong className="text-negative">
-                          <MoneyText
-                            amount={liveRebalancePlan.suggestions
-                              .filter((s) => s.action === 'sell')
-                              .reduce((sum, s) => sum + s.amountCad, 0)}
-                            currency="CAD"
-                          />
+                        <strong className={isTargetSumValid ? 'text-negative' : 'text-muted'}>
+                          {isTargetSumValid ? (
+                            <MoneyText
+                              amount={liveRebalancePlan.suggestions
+                                .filter((s) => s.action === 'sell')
+                                .reduce((sum, s) => sum + s.amountCad, 0)}
+                              currency="CAD"
+                            />
+                          ) : (
+                            '—'
+                          )}
                         </strong>
                       </span>
                     ) : null}
                   </div>
-                  {weightsDirty ? (
+                  {!isTargetSumValid ? (
+                    <span className="text-warning" style={{ fontSize: '0.78125rem' }}>
+                      Target weights must equal 100% (currently {targetWeightSum.toFixed(1)}%) to calculate rebalance trades.
+                    </span>
+                  ) : weightsDirty ? (
                     <span className="text-warning" style={{ fontSize: '0.78125rem' }}>
                       Unsaved target weight edits, previewing live via shared rebalance engine.
                     </span>
