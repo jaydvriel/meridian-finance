@@ -133,6 +133,41 @@ export interface StockQuoteResponse {
   fetchedAt: string;
 }
 
+export interface StockBatchQuote {
+  symbol: string;
+  name: string;
+  currency: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePct: number;
+}
+
+export interface StockDetailsResponse {
+  symbol: string;
+  marketCap: number | null;
+  trailingPE: number | null;
+  forwardPE: number | null;
+  eps: number | null;
+  dividendYield: number | null;
+  dividendRate: number | null;
+  exDividendDate: string | null;
+  beta: number | null;
+  fiftyDayAverage: number | null;
+  twoHundredDayAverage: number | null;
+  averageVolume: number | null;
+  sector: string | null;
+  industry: string | null;
+  fetchedAt: string;
+}
+
+export interface StockNewsItem {
+  title: string;
+  publisher: string;
+  link: string;
+  publishedAt: string | null;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -531,6 +566,14 @@ export const api = {
           to: customRange?.to || undefined,
         })}`,
       ),
+    batch: (symbols: string[]) =>
+      request<{ quotes: StockBatchQuote[] }>(
+        `/api/stocks/batch${buildQuery({ symbols: symbols.join(',') })}`,
+      ),
+    details: (symbol: string) =>
+      request<StockDetailsResponse>(`/api/stocks/details/${encodeURIComponent(symbol)}`),
+    news: (symbol: string) =>
+      request<{ items: StockNewsItem[] }>(`/api/stocks/news/${encodeURIComponent(symbol)}`),
   },
 
   planner: {

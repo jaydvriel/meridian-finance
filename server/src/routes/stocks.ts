@@ -44,12 +44,52 @@ export interface StockQuoteResponse {
   fetchedAt: string;
 }
 
+export interface StockBatchQuote {
+  symbol: string;
+  name: string;
+  currency: string;
+  price: number;
+  previousClose: number;
+  change: number;
+  changePct: number;
+}
+
+export interface StockDetailsResponse {
+  symbol: string;
+  marketCap: number | null;
+  trailingPE: number | null;
+  forwardPE: number | null;
+  eps: number | null;
+  dividendYield: number | null;
+  dividendRate: number | null;
+  exDividendDate: string | null;
+  beta: number | null;
+  fiftyDayAverage: number | null;
+  twoHundredDayAverage: number | null;
+  averageVolume: number | null;
+  sector: string | null;
+  industry: string | null;
+  fetchedAt: string;
+}
+
+export interface StockNewsItem {
+  title: string;
+  publisher: string;
+  link: string;
+  publishedAt: string | null;
+}
+
 const REQUEST_TIMEOUT_MS = 6000;
 const SEARCH_CACHE_TTL_MS = 60 * 1000;
 const QUOTE_CACHE_TTL_MS = 30 * 1000;
+const DETAILS_CACHE_TTL_MS = 5 * 60 * 1000;
+const NEWS_CACHE_TTL_MS = 5 * 60 * 1000;
 
 const searchCache = new Map<string, { expiresAt: number; results: StockSearchResult[] }>();
 const quoteCache = new Map<string, { expiresAt: number; data: StockQuoteResponse }>();
+const dailySnapshotCache = new Map<string, { expiresAt: number; data: StockBatchQuote }>();
+const detailsCache = new Map<string, { expiresAt: number; data: StockDetailsResponse }>();
+const newsCache = new Map<string, { expiresAt: number; items: StockNewsItem[] }>();
 
 const regionSchema = z.enum(['all', 'ca', 'us', 'intl']).default('all');
 const rangeSchema = z.enum(['15M', '1H', '1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
@@ -143,6 +183,17 @@ interface YahooSearchResponse {
     sector?: string;
     industry?: string;
   }>;
+  news?: Array<{
+    title?: string;
+    publisher?: string;
+    link?: string;
+    providerPublishTime?: number;
+  }>;
+}
+
+interface YahooChartDividendEvent {
+  amount?: number;
+  date?: number;
 }
 
 interface YahooChartResponse {
@@ -172,9 +223,180 @@ interface YahooChartResponse {
           volume?: Array<number | null>;
         }>;
       };
+      events?: {
+        dividends?: Record<string, YahooChartDividendEvent>;
+      };
     }>;
     error?: { code?: string; description?: string } | null;
   };
+}
+
+interface YahooRawField {
+  raw?: number;
+  fmt?: string;
+}
+
+interface YahooQuoteSummaryResponse {
+  quoteSummary?: {
+    result?: Array<{
+      summaryDetail?: {
+        marketCap?: YahooRawField;
+        trailingPE?: YahooRawField;
+        forwardPE?: YahooRawField;
+        dividendYield?: YahooRawField;
+        dividendRate?: YahooRawField;
+        exDividendDate?: YahooRawField;
+        beta?: YahooRawField;
+        fiftyDayAverage?: YahooRawField;
+        twoHundredDayAverage?: YahooRawField;
+        averageVolume?: YahooRawField;
+      };
+      defaultKeyStatistics?: {
+        trailingEps?: YahooRawField;
+        forwardPE?: YahooRawField;
+        beta?: YahooRawField;
+      };
+      financialData?: {
+        targetMeanPrice?: YahooRawField;
+      };
+    }>;
+  };
+}
+
+function yahooRawNum(v: YahooRawField | undefined): number | null {
+  return finiteOrNull(v?.raw);
+}
+
+export function resolvePreviousCloseFromBars(
+  meta: {
+    regularMarketPreviousClose?: number;
+    previousClose?: number;
+    chartPreviousClose?: number;
+  },
+  barCloses: number[],
+  allowChartPreviousClose: boolean,
+): number | null {
+  const direct = finiteOrNull(meta.regularMarketPreviousClose) ?? finiteOrNull(meta.previousClose);
+  if (direct !== null && direct > 0) return round2(direct);
+  if (allowChartPreviousClose) {
+    const chartPrev = finiteOrNull(meta.chartPreviousClose);
+    if (chartPrev !== null && chartPrev > 0) return round2(chartPrev);
+  }
+  if (barCloses.length >= 2) {
+    return round2(barCloses[barCloses.length - 2]);
+  }
+  if (barCloses.length === 1) {
+    return round2(barCloses[0]);
+  }
+  return null;
+}
+
+export function computeRollingAverage(values: number[], window: number, minSamples: number): number | null {
+  const valid = values.filter((v) => Number.isFinite(v) && v >= 0);
+  if (valid.length < minSamples) return null;
+  const slice = valid.slice(-window);
+  const sum = slice.reduce((acc, v) => acc + v, 0);
+  return round2(sum / slice.length);
+}
+
+export function computeDividendStats(
+  dividends: Record<string, YahooChartDividendEvent> | undefined,
+  currentPrice: number | null,
+  nowSec: number = Math.floor(Date.now() / 1000),
+): { dividendRate: number | null; dividendYield: number | null; exDividendDate: string | null } {
+  if (!dividends) {
+    return { dividendRate: null, dividendYield: null, exDividendDate: null };
+  }
+  const oneYearAgo = nowSec - 365 * 86400;
+  let annualTotal = 0;
+  let hasRecent = false;
+  let latestDateSec: number | null = null;
+
+  for (const ev of Object.values(dividends)) {
+    const amount = finiteOrNull(ev?.amount);
+    const dateSec = finiteOrNull(ev?.date);
+    if (dateSec !== null && (latestDateSec === null || dateSec > latestDateSec)) {
+      latestDateSec = dateSec;
+    }
+    if (amount !== null && amount > 0 && dateSec !== null && dateSec >= oneYearAgo && dateSec <= nowSec + 86400) {
+      annualTotal += amount;
+      hasRecent = true;
+    }
+  }
+
+  const dividendRate = hasRecent ? round2(annualTotal) : null;
+  const dividendYield =
+    dividendRate !== null && currentPrice !== null && currentPrice > 0
+      ? round2((dividendRate / currentPrice) * 100)
+      : null;
+  const exDividendDate = latestDateSec !== null ? new Date(latestDateSec * 1000).toISOString().slice(0, 10) : null;
+
+  return { dividendRate, dividendYield, exDividendDate };
+}
+
+export function normalizeNewsItems(
+  rawNews: YahooSearchResponse['news'],
+  limit: number = 5,
+): StockNewsItem[] {
+  if (!Array.isArray(rawNews)) return [];
+  const items: StockNewsItem[] = [];
+  for (const item of rawNews) {
+    const title = typeof item?.title === 'string' ? item.title.trim() : '';
+    const link = typeof item?.link === 'string' ? item.link.trim() : '';
+    if (!title || !link || !/^https?:\/\//i.test(link)) continue;
+    const publisher = typeof item?.publisher === 'string' && item.publisher.trim() ? item.publisher.trim() : 'News';
+    const ts = finiteOrNull(item?.providerPublishTime);
+    items.push({
+      title,
+      publisher,
+      link,
+      publishedAt: ts !== null && ts > 0 ? new Date(ts * 1000).toISOString() : null,
+    });
+    if (items.length >= limit) break;
+  }
+  return items;
+}
+
+async function fetchDailySnapshot(symbol: string): Promise<StockBatchQuote> {
+  const cached = dailySnapshotCache.get(symbol);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.data;
+  }
+
+  const encoded = encodeURIComponent(symbol);
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=5d&interval=1d`;
+  const data = await fetchYahooJson<YahooChartResponse>(url);
+  const result = data.chart?.result?.[0];
+  if (!result) {
+    throw new HttpError(404, 'SYMBOL_NOT_FOUND', `No data found for "${symbol}".`);
+  }
+
+  const meta = result.meta ?? {};
+  const closes = (result.indicators?.quote?.[0]?.close ?? []).filter(
+    (c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0,
+  );
+  const rawPrice = finiteOrNull(meta.regularMarketPrice) ?? (closes.length > 0 ? closes[closes.length - 1] : null);
+  if (rawPrice === null || rawPrice <= 0) {
+    throw new HttpError(404, 'NO_PRICE_DATA', `No price data available for "${symbol}".`);
+  }
+
+  const price = round2(rawPrice);
+  const prevClose = resolvePreviousCloseFromBars(meta, closes, false) ?? price;
+  const change = round2(price - prevClose);
+  const changePct = prevClose > 0 ? round2((change / prevClose) * 100) : 0;
+
+  const snapshot: StockBatchQuote = {
+    symbol: meta.symbol || symbol,
+    name: meta.longName || meta.shortName || symbol,
+    currency: meta.currency || 'USD',
+    price,
+    previousClose: prevClose,
+    change,
+    changePct,
+  };
+
+  dailySnapshotCache.set(symbol, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, data: snapshot });
+  return snapshot;
 }
 
 function buildYahooChartUrl(
@@ -377,13 +599,22 @@ export function createStocksRouter(): Router {
       }
 
       const price = round2(rawPrice);
+      const isSingleDayView = !from && !to && (range === '15M' || range === '1H' || range === '1D');
+      let resolvedPrev = resolvePreviousCloseFromBars(
+        meta,
+        isSingleDayView ? [] : trimmedPoints.map((p) => p.close),
+        isSingleDayView,
+      );
+      if (!isSingleDayView && (finiteOrNull(meta.regularMarketPreviousClose) === null && finiteOrNull(meta.previousClose) === null)) {
+        try {
+          const snap = await fetchDailySnapshot(symbol);
+          resolvedPrev = snap.previousClose;
+        } catch {
+          // Keep bar-based fallback if daily snapshot request fails
+        }
+      }
       const firstClose = trimmedPoints.length > 0 ? trimmedPoints[0].close : price;
-      const rawPrev =
-        finiteOrNull(meta.regularMarketPreviousClose) ??
-        finiteOrNull(meta.previousClose) ??
-        finiteOrNull(meta.chartPreviousClose) ??
-        firstClose;
-      const previousClose = round2(rawPrev);
+      const previousClose = round2(resolvedPrev ?? firstClose);
       const change = round2(price - previousClose);
       const changePct = previousClose > 0 ? round2((change / previousClose) * 100) : 0;
 
@@ -410,6 +641,185 @@ export function createStocksRouter(): Router {
 
       quoteCache.set(cacheKey, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, data: payload });
       res.json(payload);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/batch', async (req, res, next) => {
+    try {
+      const raw = typeof req.query.symbols === 'string' ? req.query.symbols : '';
+      const symbols = Array.from(
+        new Set(
+          raw
+            .split(',')
+            .map((s) => s.trim().toUpperCase())
+            .filter((s) => Boolean(s) && /^[A-Z0-9._^=-]{1,20}$/.test(s)),
+        ),
+      ).slice(0, 15);
+
+      if (symbols.length === 0) {
+        res.json({ quotes: [] as StockBatchQuote[] });
+        return;
+      }
+
+      const settled = await Promise.allSettled(symbols.map((sym) => fetchDailySnapshot(sym)));
+      const quotes: StockBatchQuote[] = [];
+      for (const item of settled) {
+        if (item.status === 'fulfilled') {
+          quotes.push(item.value);
+        }
+      }
+
+      res.json({ quotes });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/details/:symbol', async (req, res, next) => {
+    try {
+      const symbol = req.params.symbol.trim().toUpperCase();
+      if (!symbol || !/^[A-Z0-9._^=-]{1,20}$/.test(symbol)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide a valid ticker symbol.');
+      }
+
+      const cached = detailsCache.get(symbol);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json(cached.data);
+        return;
+      }
+
+      const encoded = encodeURIComponent(symbol);
+      const chartUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1y&interval=1d&events=div,split`;
+      const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encoded}&quotesCount=5&newsCount=0`;
+      const summaryUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encoded}?modules=summaryDetail,defaultKeyStatistics,financialData`;
+
+      const [chartRes, searchRes, summaryRes] = await Promise.allSettled([
+        fetchYahooJson<YahooChartResponse>(chartUrl),
+        fetchYahooJson<YahooSearchResponse>(searchUrl),
+        fetchYahooJson<YahooQuoteSummaryResponse>(summaryUrl),
+      ]);
+
+      let fiftyDayAverage: number | null = null;
+      let twoHundredDayAverage: number | null = null;
+      let averageVolume: number | null = null;
+      let dividendRate: number | null = null;
+      let dividendYield: number | null = null;
+      let exDividendDate: string | null = null;
+
+      if (chartRes.status === 'fulfilled') {
+        const result = chartRes.value.chart?.result?.[0];
+        if (result) {
+          const quoteInd = result.indicators?.quote?.[0];
+          const closes = (quoteInd?.close ?? []).filter(
+            (c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0,
+          );
+          const volumes = (quoteInd?.volume ?? []).filter(
+            (v): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0,
+          );
+          fiftyDayAverage = computeRollingAverage(closes, 50, 10);
+          twoHundredDayAverage = computeRollingAverage(closes, 200, 50);
+          const avgVolRaw = computeRollingAverage(volumes, 63, 5);
+          averageVolume = avgVolRaw !== null ? Math.round(avgVolRaw) : null;
+
+          const currentPrice =
+            finiteOrNull(result.meta?.regularMarketPrice) ??
+            (closes.length > 0 ? closes[closes.length - 1] : null);
+          const divStats = computeDividendStats(result.events?.dividends, currentPrice);
+          dividendRate = divStats.dividendRate;
+          dividendYield = divStats.dividendYield;
+          exDividendDate = divStats.exDividendDate;
+        }
+      }
+
+      let sector: string | null = null;
+      let industry: string | null = null;
+      if (searchRes.status === 'fulfilled') {
+        const exact = (searchRes.value.quotes ?? []).find(
+          (q) => q.symbol?.toUpperCase() === symbol,
+        );
+        if (exact) {
+          sector = exact.sector?.trim() || null;
+          industry = exact.industry?.trim() || null;
+        }
+      }
+
+      let marketCap: number | null = null;
+      let trailingPE: number | null = null;
+      let forwardPE: number | null = null;
+      let eps: number | null = null;
+      let beta: number | null = null;
+
+      if (summaryRes.status === 'fulfilled') {
+        const s = summaryRes.value.quoteSummary?.result?.[0];
+        const sd = s?.summaryDetail;
+        const ks = s?.defaultKeyStatistics;
+        marketCap = yahooRawNum(sd?.marketCap);
+        trailingPE = yahooRawNum(sd?.trailingPE);
+        forwardPE = yahooRawNum(sd?.forwardPE) ?? yahooRawNum(ks?.forwardPE);
+        eps = yahooRawNum(ks?.trailingEps);
+        beta = yahooRawNum(sd?.beta) ?? yahooRawNum(ks?.beta);
+        const summaryDivYield = yahooRawNum(sd?.dividendYield);
+        if (summaryDivYield !== null) dividendYield = round2(summaryDivYield * 100);
+        const summaryDivRate = yahooRawNum(sd?.dividendRate);
+        if (summaryDivRate !== null) dividendRate = round2(summaryDivRate);
+        const summaryExDiv = yahooRawNum(sd?.exDividendDate);
+        if (summaryExDiv !== null && summaryExDiv > 0) {
+          exDividendDate = new Date(summaryExDiv * 1000).toISOString().slice(0, 10);
+        }
+        const summary50 = yahooRawNum(sd?.fiftyDayAverage);
+        if (summary50 !== null) fiftyDayAverage = round2(summary50);
+        const summary200 = yahooRawNum(sd?.twoHundredDayAverage);
+        if (summary200 !== null) twoHundredDayAverage = round2(summary200);
+        const summaryAvgVol = yahooRawNum(sd?.averageVolume);
+        if (summaryAvgVol !== null) averageVolume = Math.round(summaryAvgVol);
+      }
+
+      const payload: StockDetailsResponse = {
+        symbol,
+        marketCap,
+        trailingPE: trailingPE !== null ? round2(trailingPE) : null,
+        forwardPE: forwardPE !== null ? round2(forwardPE) : null,
+        eps: eps !== null ? round2(eps) : null,
+        dividendYield,
+        dividendRate,
+        exDividendDate,
+        beta: beta !== null ? round2(beta) : null,
+        fiftyDayAverage,
+        twoHundredDayAverage,
+        averageVolume,
+        sector,
+        industry,
+        fetchedAt: new Date().toISOString(),
+      };
+
+      detailsCache.set(symbol, { expiresAt: Date.now() + DETAILS_CACHE_TTL_MS, data: payload });
+      res.json(payload);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/news/:symbol', async (req, res, next) => {
+    try {
+      const symbol = req.params.symbol.trim().toUpperCase();
+      if (!symbol || !/^[A-Z0-9._^=-]{1,20}$/.test(symbol)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide a valid ticker symbol.');
+      }
+
+      const cached = newsCache.get(symbol);
+      if (cached && cached.expiresAt > Date.now()) {
+        res.json({ items: cached.items });
+        return;
+      }
+
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=0&newsCount=8`;
+      const data = await fetchYahooJson<YahooSearchResponse>(url);
+      const items = normalizeNewsItems(data.news, 5);
+
+      newsCache.set(symbol, { expiresAt: Date.now() + NEWS_CACHE_TTL_MS, items });
+      res.json({ items });
     } catch (err) {
       next(err);
     }

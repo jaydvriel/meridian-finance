@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Area,
   Bar,
@@ -7,22 +7,26 @@ import {
   Cell,
   ComposedChart,
   ReferenceArea,
+  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts';
-import { RefreshCw, Search, Star, X } from 'lucide-react';
+import { Briefcase, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import {
   ApiError,
   api,
+  type StockBatchQuote,
   type StockChartPoint,
   type StockChartRange,
+  type StockDetailsResponse,
+  type StockNewsItem,
   type StockQuoteResponse,
   type StockRegion,
   type StockSearchResult,
 } from '../api/client';
-import type { DashboardAccountSummary } from '@shared/types/api';
+import type { DashboardAccountSummary, InvestmentsOverviewResponse } from '@shared/types/api';
 import {
   DateRangePopover,
   EmptyState,
@@ -234,10 +238,39 @@ function StockTooltip({
   );
 }
 
+function formatMarketCap(val: number | null): string {
+  if (val === null || !Number.isFinite(val) || val <= 0) return '—';
+  if (val >= 1e12) return `${(val / 1e12).toFixed(2)}T`;
+  if (val >= 1e9) return `${(val / 1e9).toFixed(2)}B`;
+  if (val >= 1e6) return `${(val / 1e6).toFixed(1)}M`;
+  return formatNumber(val, 0);
+}
+
+function formatRelativeTime(iso: string | null): string {
+  if (!iso) return '';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return 'just now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 30) return `${diffDay}d ago`;
+  return formatDate(iso.slice(0, 10));
+}
+
+function computeRangePct(value: number, low: number | null, high: number | null): number | null {
+  if (low === null || high === null || high <= low || !Number.isFinite(value)) return null;
+  return Math.max(0, Math.min(100, ((value - low) / (high - low)) * 100));
+}
+
 export function StocksPage() {
   const { workspace, refreshKey, notify } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [investmentAccounts, setInvestmentAccounts] = useState<DashboardAccountSummary[]>([]);
+  const [investmentsData, setInvestmentsData] = useState<InvestmentsOverviewResponse | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -252,6 +285,21 @@ export function StocksPage() {
       })
       .catch(() => {
         // Non-critical shortcut link; ignore quietly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace, refreshKey]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.investments
+      .overview('1Y')
+      .then((res) => {
+        if (!cancelled) setInvestmentsData(res);
+      })
+      .catch(() => {
+        // Non-critical portfolio context; ignore quietly
       });
     return () => {
       cancelled = true;
@@ -283,12 +331,40 @@ export function StocksPage() {
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
+  const [showAvgCostLine, setShowAvgCostLine] = useState<boolean>(true);
 
-  // Watchlist
+  // Fundamentals & News state
+  const [details, setDetails] = useState<StockDetailsResponse | null>(null);
+  const [news, setNews] = useState<StockNewsItem[]>([]);
+  const [newsLoading, setNewsLoading] = useState<boolean>(false);
+
+  // Watchlist & live batch quotes
   const [watchlist, setWatchlist] = useState<string[]>(() => loadWatchlist(workspace));
+  const [watchlistQuotes, setWatchlistQuotes] = useState<Record<string, StockBatchQuote>>({});
   useEffect(() => {
     setWatchlist(loadWatchlist(workspace));
   }, [workspace]);
+
+  const loadWatchlistQuotes = useCallback(async (symbols: string[]) => {
+    if (symbols.length === 0) {
+      setWatchlistQuotes({});
+      return;
+    }
+    try {
+      const res = await api.stocks.batch(symbols);
+      const map: Record<string, StockBatchQuote> = {};
+      for (const q of res.quotes) {
+        map[q.symbol.toUpperCase()] = q;
+      }
+      setWatchlistQuotes(map);
+    } catch {
+      // Keep previous quotes silently
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadWatchlistQuotes(watchlist);
+  }, [watchlist, loadWatchlistQuotes]);
 
   const isWatched = watchlist.includes(activeSymbol);
   const toggleWatchlist = () => {
@@ -303,6 +379,15 @@ export function StocksPage() {
           : `Added ${activeSymbol} to Watchlist.`,
         'info',
       );
+      return next;
+    });
+  };
+
+  const removeFromWatchlist = (sym: string) => {
+    setWatchlist((prev) => {
+      const next = prev.filter((s) => s !== sym);
+      saveWatchlist(workspace, next);
+      notify(`Removed ${sym} from Watchlist.`, 'info');
       return next;
     });
   };
@@ -422,6 +507,72 @@ export function StocksPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSymbol, range, customFrom, customTo]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setDetails(null);
+    setNews([]);
+    setNewsLoading(true);
+    api.stocks
+      .details(activeSymbol)
+      .then((res) => {
+        if (!cancelled) setDetails(res);
+      })
+      .catch(() => {
+        // Non-critical fundamentals
+      });
+    api.stocks
+      .news(activeSymbol)
+      .then((res) => {
+        if (!cancelled) setNews(res.items);
+      })
+      .catch(() => {
+        if (!cancelled) setNews([]);
+      })
+      .finally(() => {
+        if (!cancelled) setNewsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSymbol]);
+
+  const ownedPosition = useMemo(() => {
+    if (!investmentsData) return null;
+    const matches = investmentsData.holdings.filter(
+      (h) => h.symbol.trim().toUpperCase() === activeSymbol.trim().toUpperCase(),
+    );
+    if (matches.length === 0) return null;
+    const totalShares = matches.reduce((sum, h) => sum + h.quantity, 0);
+    if (totalShares <= 0) return null;
+    const totalCostBasis = matches.reduce((sum, h) => sum + h.costBasis, 0);
+    const avgCost = totalCostBasis / totalShares;
+    const marketValue = matches.reduce((sum, h) => sum + h.marketValue, 0);
+    const marketValueCad = matches.reduce((sum, h) => sum + h.marketValueCad, 0);
+    const unrealizedGain = matches.reduce((sum, h) => sum + h.unrealizedGain, 0);
+    const unrealizedGainPct = totalCostBasis > 0 ? (unrealizedGain / totalCostBasis) * 100 : 0;
+    const weightPct =
+      investmentsData.totalPortfolioCad > 0
+        ? (marketValueCad / investmentsData.totalPortfolioCad) * 100
+        : 0;
+    const accounts = Array.from(new Set(matches.map((h) => h.accountName)));
+    return {
+      currency: matches[0].currency,
+      totalShares,
+      avgCost,
+      marketValue,
+      unrealizedGain,
+      unrealizedGainPct,
+      weightPct,
+      accounts,
+    };
+  }, [investmentsData, activeSymbol]);
+
+  const avgCostLineValue = useMemo(() => {
+    if (!ownedPosition || !quote || !showAvgCostLine) return null;
+    if (ownedPosition.currency !== quote.currency) return null;
+    return ownedPosition.avgCost > 0 ? ownedPosition.avgCost : null;
+  }, [ownedPosition, quote, showAvgCostLine]);
+
   const selectSymbol = (symbol: string) => {
     const clean = symbol.trim().toUpperCase();
     if (!clean) return;
@@ -508,8 +659,78 @@ export function StocksPage() {
 
   const yAxis = useMemo(() => {
     if (!quote) return { domain: [0, 100] as [number, number], ticks: [0, 25, 50, 75, 100] };
-    return computeNiceYAxis(quote.points.map((p) => p.close));
-  }, [quote]);
+    const values = quote.points.map((p) => p.close);
+    if (avgCostLineValue !== null) {
+      values.push(avgCostLineValue);
+    }
+    return computeNiceYAxis(values);
+  }, [quote, avgCostLineValue]);
+
+  const fundamentalItems = useMemo(() => {
+    if (!quote) return [] as Array<{ label: string; value: string }>;
+    const items: Array<{ label: string; value: string }> = [
+      {
+        label: 'Previous Close',
+        value: formatPriceWithCurrency(quote.previousClose, quote.currency),
+      },
+      {
+        label: 'Volume',
+        value: formatVolume(quote.volume),
+      },
+    ];
+    if (details?.averageVolume !== null && details?.averageVolume !== undefined) {
+      items.push({ label: 'Avg Volume (3M)', value: formatVolume(details.averageVolume) });
+    }
+    if (details?.fiftyDayAverage !== null && details?.fiftyDayAverage !== undefined) {
+      items.push({
+        label: '50-Day Avg',
+        value: formatPriceWithCurrency(details.fiftyDayAverage, quote.currency),
+      });
+    }
+    if (details?.twoHundredDayAverage !== null && details?.twoHundredDayAverage !== undefined) {
+      items.push({
+        label: '200-Day Avg',
+        value: formatPriceWithCurrency(details.twoHundredDayAverage, quote.currency),
+      });
+    }
+    if (details?.marketCap !== null && details?.marketCap !== undefined) {
+      items.push({ label: 'Market Cap', value: formatMarketCap(details.marketCap) });
+    }
+    if (details?.trailingPE !== null && details?.trailingPE !== undefined) {
+      items.push({ label: 'Trailing P/E', value: formatNumber(details.trailingPE, 2) });
+    }
+    if (details?.forwardPE !== null && details?.forwardPE !== undefined) {
+      items.push({ label: 'Forward P/E', value: formatNumber(details.forwardPE, 2) });
+    }
+    if (details?.eps !== null && details?.eps !== undefined) {
+      items.push({
+        label: 'EPS (TTM)',
+        value: formatPriceWithCurrency(details.eps, quote.currency),
+      });
+    }
+    if (details?.dividendYield !== null && details?.dividendYield !== undefined) {
+      items.push({ label: 'Dividend Yield', value: `${details.dividendYield.toFixed(2)}%` });
+    }
+    if (details?.dividendRate !== null && details?.dividendRate !== undefined) {
+      items.push({
+        label: 'Annual Dividend',
+        value: formatPriceWithCurrency(details.dividendRate, quote.currency),
+      });
+    }
+    if (details?.exDividendDate) {
+      items.push({ label: 'Ex-Dividend Date', value: formatDate(details.exDividendDate) });
+    }
+    if (details?.beta !== null && details?.beta !== undefined) {
+      items.push({ label: 'Beta', value: formatNumber(details.beta, 2) });
+    }
+    if (details?.sector) {
+      items.push({
+        label: 'Sector',
+        value: details.industry ? `${details.sector} · ${details.industry}` : details.sector,
+      });
+    }
+    return items;
+  }, [quote, details]);
 
   const { chartPoints, maxVolume, hasVolumeBars } = useMemo(() => {
     if (!quote) return { chartPoints: [] as Array<StockChartPoint & { isUp: boolean }>, maxVolume: 0, hasVolumeBars: false };
@@ -554,6 +775,7 @@ export function StocksPage() {
             onClick={() => {
               const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
               void loadQuote(activeSymbol, range, customRange, true);
+              void loadWatchlistQuotes(watchlist);
             }}
           >
             <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
@@ -637,22 +859,65 @@ export function StocksPage() {
             />
           </div>
 
-          {/* Watchlist Pills */}
-          <div className="stocks-watchlist-row">
-            <span className="stocks-watchlist-label">Watchlist:</span>
-            <div className="stocks-watchlist-pills">
-              {watchlist.map((sym) => (
-                <button
-                  key={sym}
-                  type="button"
-                  className={`stocks-watch-pill ${sym === activeSymbol ? 'is-active' : ''}`}
-                  onClick={() => selectSymbol(sym)}
-                >
-                  {sym}
-                </button>
-              ))}
+          {/* Live Watchlist Mini-Cards */}
+          {watchlist.length > 0 ? (
+            <div className="stocks-watchlist-row">
+              <span className="stocks-watchlist-label">Watchlist</span>
+              <div className="stocks-watchlist-strip" role="list" aria-label="Saved watchlist">
+                {watchlist.map((sym) => {
+                  const snap = watchlistQuotes[sym.toUpperCase()];
+                  const isActive = sym === activeSymbol;
+                  const isGain = snap ? snap.change >= 0 : true;
+                  return (
+                    <div
+                      key={sym}
+                      role="listitem"
+                      className={`stocks-watchlist-card${isActive ? ' is-active' : ''}`}
+                    >
+                      <button
+                        type="button"
+                        className="stocks-watchlist-card-btn"
+                        onClick={() => selectSymbol(sym)}
+                        aria-current={isActive ? 'true' : undefined}
+                      >
+                        <div className="stocks-watchlist-card-top">
+                          <span className="stocks-watchlist-symbol">{sym}</span>
+                          {snap ? (
+                            <span
+                              className={`stocks-watchlist-pct tabular-nums ${
+                                isGain ? 'is-gain' : 'is-loss'
+                              }`}
+                            >
+                              {formatPct(snap.changePct, true, 2)}
+                            </span>
+                          ) : null}
+                        </div>
+                        {snap ? (
+                          <span className="stocks-watchlist-price tabular-nums">
+                            {formatPriceWithCurrency(snap.price, snap.currency)}
+                          </span>
+                        ) : (
+                          <span className="stocks-watchlist-price text-muted">—</span>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        className="stocks-watchlist-remove"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          removeFromWatchlist(sym);
+                        }}
+                        aria-label={`Remove ${sym} from watchlist`}
+                        title={`Remove ${sym}`}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          ) : null}
         </div>
       </section>
 
@@ -683,6 +948,14 @@ export function StocksPage() {
                 <Star size={15} fill={isWatched ? 'currentColor' : 'none'} />
                 <span>{isWatched ? 'Watching' : 'Watch'}</span>
               </button>
+              <Link
+                to="/investments"
+                className="btn btn-ghost btn-sm stocks-add-holding-btn"
+                title={`Manage or add ${activeSymbol} in Investments`}
+              >
+                <Plus size={14} />
+                <span>Add Holding</span>
+              </Link>
             </div>
             <p className="card-subtitle">
               {quote?.name ?? 'Loading security details from Yahoo Finance…'}
@@ -771,12 +1044,24 @@ export function StocksPage() {
                 <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
                   Click and drag on the chart to measure gain or loss over any window
                 </span>
-                <InfoTooltip
-                  ariaLabel="About Stock Chart"
-                  title="Interactive Yahoo Finance Chart"
-                  description="Data is fetched live from Yahoo Finance. Click and drag across any portion of the chart to inspect price change, percentage return, and elapsed time. Green indicates a gain; red indicates a loss."
-                  align="right"
-                />
+                <div className="stocks-chart-hint-actions">
+                  {ownedPosition && ownedPosition.currency === quote.currency ? (
+                    <button
+                      type="button"
+                      className={`stocks-avg-toggle${showAvgCostLine ? ' is-active' : ''}`}
+                      onClick={() => setShowAvgCostLine((prev) => !prev)}
+                      aria-pressed={showAvgCostLine}
+                    >
+                      Avg Cost: {formatPriceWithCurrency(ownedPosition.avgCost, ownedPosition.currency)}
+                    </button>
+                  ) : null}
+                  <InfoTooltip
+                    ariaLabel="About Stock Chart"
+                    title="Interactive Yahoo Finance Chart"
+                    description="Data is fetched live from Yahoo Finance. Click and drag across any portion of the chart to inspect price change, percentage return, and elapsed time. Green indicates a gain; red indicates a loss."
+                    align="right"
+                  />
+                </div>
               </div>
 
               <div
@@ -966,6 +1251,22 @@ export function StocksPage() {
                       }}
                       isAnimationActive={false}
                     />
+                    {avgCostLineValue !== null ? (
+                      <ReferenceLine
+                        yAxisId="price"
+                        y={avgCostLineValue}
+                        stroke="var(--accent-primary)"
+                        strokeDasharray="5 4"
+                        strokeWidth={1.5}
+                        label={{
+                          value: `Avg Cost ${formatPriceWithCurrency(avgCostLineValue, quote.currency)}`,
+                          position: 'insideTopRight',
+                          fill: 'var(--accent-primary)',
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      />
+                    ) : null}
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
@@ -974,52 +1275,211 @@ export function StocksPage() {
         </div>
       </section>
 
-      {/* Key Quote Stats */}
-      {quote ? (
-        <section className="kpi-grid" aria-label="Security statistics">
-          <div className="card kpi-card">
-            <div className="card-body">
-              <div className="kpi-label">Previous Close</div>
-              <div className="kpi-value tabular-nums">
-                {quote.currency === 'CAD' || quote.currency === 'USD' ? (
-                  <MoneyText amount={quote.previousClose} currency={quote.currency} />
-                ) : (
-                  formatPriceWithCurrency(quote.previousClose, quote.currency)
-                )}
+      {/* Portfolio Position Card (only when owned) */}
+      {ownedPosition ? (
+        <section className="card stocks-position-card" aria-label="Your portfolio position">
+          <div className="card-header stocks-section-header">
+            <div className="stocks-section-title-row">
+              <Briefcase size={16} className="stocks-section-icon" aria-hidden="true" />
+              <h2 className="card-title">Your Position</h2>
+              <div className="stocks-position-accounts">
+                {ownedPosition.accounts.map((acc) => (
+                  <StatusBadge key={acc} tone="neutral" label={acc} />
+                ))}
               </div>
             </div>
+            <Link to="/investments" className="btn btn-secondary btn-sm">
+              Manage in Investments
+            </Link>
           </div>
-
-          <div className="card kpi-card">
-            <div className="card-body">
-              <div className="kpi-label">Day Range</div>
-              <div className="kpi-value stocks-range-kpi tabular-nums">
-                {quote.dayLow !== null && quote.dayHigh !== null
-                  ? `${formatPriceWithCurrency(quote.dayLow, quote.currency)} – ${formatPriceWithCurrency(quote.dayHigh, quote.currency)}`
-                  : '—'}
+          <div className="card-body">
+            <div className="stocks-position-grid">
+              <div className="stocks-stat-cell">
+                <span className="stocks-stat-label">Shares</span>
+                <span className="stocks-stat-value tabular-nums">
+                  {formatNumber(ownedPosition.totalShares, ownedPosition.totalShares % 1 === 0 ? 0 : 4)}
+                </span>
               </div>
-            </div>
-          </div>
-
-          <div className="card kpi-card">
-            <div className="card-body">
-              <div className="kpi-label">52-Week Range</div>
-              <div className="kpi-value stocks-range-kpi tabular-nums">
-                {quote.fiftyTwoWeekLow !== null && quote.fiftyTwoWeekHigh !== null
-                  ? `${formatPriceWithCurrency(quote.fiftyTwoWeekLow, quote.currency)} – ${formatPriceWithCurrency(quote.fiftyTwoWeekHigh, quote.currency)}`
-                  : '—'}
+              <div className="stocks-stat-cell">
+                <span className="stocks-stat-label">Avg Cost</span>
+                <span className="stocks-stat-value tabular-nums">
+                  {ownedPosition.currency === 'CAD' || ownedPosition.currency === 'USD' ? (
+                    <MoneyText amount={ownedPosition.avgCost} currency={ownedPosition.currency} />
+                  ) : (
+                    formatPriceWithCurrency(ownedPosition.avgCost, ownedPosition.currency)
+                  )}
+                </span>
               </div>
-            </div>
-          </div>
-
-          <div className="card kpi-card">
-            <div className="card-body">
-              <div className="kpi-label">Volume</div>
-              <div className="kpi-value tabular-nums">{formatVolume(quote.volume)}</div>
+              <div className="stocks-stat-cell">
+                <span className="stocks-stat-label">Market Value</span>
+                <span className="stocks-stat-value tabular-nums">
+                  {ownedPosition.currency === 'CAD' || ownedPosition.currency === 'USD' ? (
+                    <MoneyText amount={ownedPosition.marketValue} currency={ownedPosition.currency} />
+                  ) : (
+                    formatPriceWithCurrency(ownedPosition.marketValue, ownedPosition.currency)
+                  )}
+                </span>
+              </div>
+              <div className="stocks-stat-cell">
+                <span className="stocks-stat-label">Unrealized G/L</span>
+                <span
+                  className={`stocks-stat-value tabular-nums ${
+                    ownedPosition.unrealizedGain >= 0 ? 'text-positive' : 'text-negative'
+                  }`}
+                >
+                  {ownedPosition.unrealizedGain >= 0 ? '+' : ''}
+                  {formatPriceWithCurrency(ownedPosition.unrealizedGain, ownedPosition.currency)} (
+                  {formatPct(ownedPosition.unrealizedGainPct, true, 2)})
+                </span>
+              </div>
+              <div className="stocks-stat-cell">
+                <span className="stocks-stat-label">Portfolio Weight</span>
+                <span className="stocks-stat-value tabular-nums">
+                  {ownedPosition.weightPct.toFixed(1)}%
+                </span>
+              </div>
             </div>
           </div>
         </section>
       ) : null}
+
+      {/* Key Stats & Fundamentals */}
+      {quote ? (
+        <section className="card" aria-label="Key stats and fundamentals">
+          <div className="card-header stocks-section-header">
+            <div>
+              <h2 className="card-title">Key Stats &amp; Fundamentals</h2>
+              <p className="card-subtitle">Daily ranges, moving averages, and available valuation metrics.</p>
+            </div>
+          </div>
+          <div className="card-body stocks-stats-body">
+            {/* Visual Day & 52-Week Range Slider Bars */}
+            <div className="stocks-range-bars">
+              {(() => {
+                const dayPct = computeRangePct(quote.price, quote.dayLow, quote.dayHigh);
+                const week52Pct = computeRangePct(
+                  quote.price,
+                  quote.fiftyTwoWeekLow,
+                  quote.fiftyTwoWeekHigh,
+                );
+                const pctFromHigh =
+                  quote.fiftyTwoWeekHigh && quote.fiftyTwoWeekHigh > 0
+                    ? ((quote.price - quote.fiftyTwoWeekHigh) / quote.fiftyTwoWeekHigh) * 100
+                    : null;
+                return (
+                  <>
+                    <div className="stocks-range-bar-card">
+                      <div className="stocks-range-bar-header">
+                        <span className="stocks-stat-label">Day Range</span>
+                        <span className="stocks-range-bar-meta tabular-nums">
+                          {quote.dayLow !== null && quote.dayHigh !== null
+                            ? `${formatPriceWithCurrency(quote.dayLow, quote.currency)} – ${formatPriceWithCurrency(quote.dayHigh, quote.currency)}`
+                            : '—'}
+                        </span>
+                      </div>
+                      <div className="stocks-range-track">
+                        <div
+                          className="stocks-range-fill"
+                          style={{ width: `${dayPct ?? 0}%` }}
+                        />
+                        {dayPct !== null ? (
+                          <span
+                            className="stocks-range-marker"
+                            style={{ left: `${dayPct}%` }}
+                            title={`Current: ${formatPriceWithCurrency(quote.price, quote.currency)}`}
+                          />
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="stocks-range-bar-card">
+                      <div className="stocks-range-bar-header">
+                        <span className="stocks-stat-label">52-Week Range</span>
+                        <span className="stocks-range-bar-meta tabular-nums">
+                          {quote.fiftyTwoWeekLow !== null && quote.fiftyTwoWeekHigh !== null
+                            ? `${formatPriceWithCurrency(quote.fiftyTwoWeekLow, quote.currency)} – ${formatPriceWithCurrency(quote.fiftyTwoWeekHigh, quote.currency)}`
+                            : '—'}
+                          {pctFromHigh !== null ? (
+                            <span className="text-muted"> ({pctFromHigh.toFixed(1)}% vs high)</span>
+                          ) : null}
+                        </span>
+                      </div>
+                      <div className="stocks-range-track">
+                        <div
+                          className="stocks-range-fill"
+                          style={{ width: `${week52Pct ?? 0}%` }}
+                        />
+                        {week52Pct !== null ? (
+                          <span
+                            className="stocks-range-marker"
+                            style={{ left: `${week52Pct}%` }}
+                            title={`Current: ${formatPriceWithCurrency(quote.price, quote.currency)}`}
+                          />
+                        ) : null}
+                      </div>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Clean 2-Column Fundamentals Grid */}
+            <div className="stocks-fundamentals-grid">
+              {fundamentalItems.map((item) => (
+                <div key={item.label} className="stocks-fundamental-row">
+                  <span className="stocks-fundamental-label">{item.label}</span>
+                  <span className="stocks-fundamental-value tabular-nums">{item.value}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+      ) : null}
+
+      {/* Latest News Headlines */}
+      <section className="card" aria-label="Latest news">
+        <div className="card-header stocks-section-header">
+          <div className="stocks-section-title-row">
+            <Newspaper size={16} className="stocks-section-icon" aria-hidden="true" />
+            <h2 className="card-title">Latest News</h2>
+          </div>
+        </div>
+        <div className="card-body">
+          {newsLoading ? (
+            <div className="text-muted" style={{ fontSize: 'var(--text-sm)' }}>
+              Loading headlines for {activeSymbol}…
+            </div>
+          ) : news.length === 0 ? (
+            <EmptyState
+              compact
+              title="No recent headlines"
+              description={`No recent Yahoo Finance news stories found for ${activeSymbol}.`}
+            />
+          ) : (
+            <ul className="stocks-news-list">
+              {news.map((item) => (
+                <li key={item.link} className="stocks-news-item">
+                  <a
+                    href={item.link}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="stocks-news-link"
+                  >
+                    <div className="stocks-news-content">
+                      <span className="stocks-news-title">{item.title}</span>
+                      <span className="stocks-news-meta">
+                        <span>{item.publisher}</span>
+                        {item.publishedAt ? <span>· {formatRelativeTime(item.publishedAt)}</span> : null}
+                      </span>
+                    </div>
+                    <ExternalLink size={14} className="stocks-news-ext" aria-hidden="true" />
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
