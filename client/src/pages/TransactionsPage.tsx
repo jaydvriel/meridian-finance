@@ -235,12 +235,11 @@ export function TransactionsPage() {
   const [toDate, setToDate] = useState<string>(() =>
     hasDateParams ? (searchParams.get('to') ?? '') : defaultMonthRange.to,
   );
-  const [includeTransfers, setIncludeTransfers] = useState<boolean>(
-    () =>
-      searchParams.get('bucket') === 'transfer' ||
-      searchParams.get('includeTransfers') === '1' ||
-      searchParams.get('includeTransfers') === 'true',
-  );
+  const [includeTransfers, setIncludeTransfers] = useState<boolean>(() => {
+    const param = searchParams.get('includeTransfers');
+    if (param === '0' || param === 'false') return false;
+    return true;
+  });
   const targetTxId = searchParams.get('txId');
   const [highlightedTxId, setHighlightedTxId] = useState<string | null>(() => targetTxId);
   const scrolledTxIdRef = useRef<string | null>(null);
@@ -695,7 +694,7 @@ export function TransactionsPage() {
     auditFilter !== 'all' ||
     fromDate !== defaultMonthRange.from ||
     toDate !== defaultMonthRange.to ||
-    includeTransfers;
+    !includeTransfers;
 
   const resetFilters = () => {
     setSearchInput('');
@@ -706,7 +705,7 @@ export function TransactionsPage() {
     setAuditFilter('all');
     setFromDate(defaultMonthRange.from);
     setToDate(defaultMonthRange.to);
-    setIncludeTransfers(false);
+    setIncludeTransfers(true);
   };
 
   // Selection helpers
