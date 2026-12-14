@@ -1504,7 +1504,7 @@ export function PlannerPage() {
                             <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0.01} />
                           </linearGradient>
                         </defs>
-                        <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                        <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
                         <XAxis
                           dataKey="calendarYear"
                           stroke="var(--text-muted)"

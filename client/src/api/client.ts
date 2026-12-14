@@ -107,6 +107,7 @@ export interface StockChartPoint {
   timestamp: number;
   date: string;
   close: number;
+  volume?: number | null;
 }
 
 export interface StockQuoteResponse {

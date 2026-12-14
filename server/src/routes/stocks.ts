@@ -20,6 +20,7 @@ export interface StockChartPoint {
   timestamp: number;
   date: string; // YYYY-MM-DD (or YYYY-MM-DDTHH:mmZ for intraday)
   close: number;
+  volume?: number | null;
 }
 
 export interface StockQuoteResponse {
@@ -168,6 +169,7 @@ interface YahooChartResponse {
       indicators?: {
         quote?: Array<{
           close?: Array<number | null>;
+          volume?: Array<number | null>;
         }>;
       };
     }>;
@@ -329,7 +331,9 @@ export function createStocksRouter(): Router {
 
       const meta = result.meta ?? {};
       const timestamps = result.timestamp ?? [];
-      const closes = result.indicators?.quote?.[0]?.close ?? [];
+      const quoteIndicators = result.indicators?.quote?.[0];
+      const closes = quoteIndicators?.close ?? [];
+      const volumes = quoteIndicators?.volume ?? [];
 
       const points: StockChartPoint[] = [];
       for (let i = 0; i < Math.min(timestamps.length, closes.length); i += 1) {
@@ -339,10 +343,12 @@ export function createStocksRouter(): Router {
           continue;
         }
         const iso = new Date(ts * 1000).toISOString();
+        const rawVol = finiteOrNull(volumes[i]);
         points.push({
           timestamp: ts,
           date: isIntraday ? iso.slice(0, 16) + 'Z' : iso.slice(0, 10),
           close: round2(c),
+          volume: rawVol !== null && rawVol >= 0 ? Math.round(rawVol) : null,
         });
       }
 

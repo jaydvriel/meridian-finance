@@ -2,8 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   Area,
-  AreaChart,
+  Bar,
   CartesianGrid,
+  Cell,
+  ComposedChart,
   ReferenceArea,
   ResponsiveContainer,
   Tooltip,
@@ -216,6 +218,12 @@ function StockTooltip({
             {formatPriceWithCurrency(pt.close, currency)}
           </span>
         </div>
+        {pt.volume != null && Number.isFinite(pt.volume) ? (
+          <div className="chart-tooltip-row">
+            <span className="chart-tooltip-name">Volume</span>
+            <span className="chart-tooltip-val tabular-nums">{formatVolume(pt.volume)}</span>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -467,6 +475,22 @@ export function StocksPage() {
   const yAxis = useMemo(() => {
     if (!quote) return { domain: [0, 100] as [number, number], ticks: [0, 25, 50, 75, 100] };
     return computeNiceYAxis(quote.points.map((p) => p.close));
+  }, [quote]);
+
+  const { chartPoints, maxVolume, hasVolumeBars } = useMemo(() => {
+    if (!quote) return { chartPoints: [] as Array<StockChartPoint & { isUp: boolean }>, maxVolume: 0, hasVolumeBars: false };
+    let maxV = 0;
+    const pts = quote.points.map((pt, idx) => {
+      const prevClose = idx > 0 ? quote.points[idx - 1].close : quote.previousClose || pt.close;
+      const vol = pt.volume ?? 0;
+      if (vol > maxV) maxV = vol;
+      return {
+        ...pt,
+        volume: pt.volume ?? null,
+        isUp: pt.close >= prevClose,
+      };
+    });
+    return { chartPoints: pts, maxVolume: maxV, hasVolumeBars: maxV > 0 };
   }, [quote]);
 
   // Color switches green/red dynamically based on gain or loss!
@@ -782,8 +806,8 @@ export function StocksPage() {
                 ) : null}
 
                 <ResponsiveContainer width="100%" height="100%">
-                  <AreaChart
-                    data={quote.points}
+                  <ComposedChart
+                    data={chartPoints}
                     margin={{ top: 10, right: 8, left: 0, bottom: 2 }}
                     onMouseDown={(state) => {
                       if (!state?.activeLabel) return;
@@ -809,7 +833,12 @@ export function StocksPage() {
                         <stop offset="100%" stopColor={chartColor} stopOpacity={0.01} />
                       </linearGradient>
                     </defs>
-                    <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                    <CartesianGrid
+                      stroke="var(--chart-grid)"
+                      vertical={true}
+                      syncWithTicks={true}
+                      strokeDasharray="3 4"
+                    />
                     <XAxis
                       dataKey="date"
                       tickFormatter={(val: string) => formatAxisLabel(val, quote.isIntraday)}
@@ -820,6 +849,7 @@ export function StocksPage() {
                       minTickGap={34}
                     />
                     <YAxis
+                      yAxisId="price"
                       tickFormatter={(val: number) => formatCompactPrice(val, quote.currency)}
                       stroke="var(--text-muted)"
                       tick={{
@@ -833,6 +863,14 @@ export function StocksPage() {
                       domain={yAxis.domain}
                       ticks={yAxis.ticks}
                     />
+                    {hasVolumeBars ? (
+                      <YAxis
+                        yAxisId="volume"
+                        orientation="right"
+                        hide
+                        domain={[0, maxVolume * 4.5]}
+                      />
+                    ) : null}
                     {!dragState?.active ? (
                       <Tooltip
                         active={touchTooltipHidden ? false : undefined}
@@ -843,6 +881,7 @@ export function StocksPage() {
                     ) : null}
                     {dragSummary ? (
                       <ReferenceArea
+                        yAxisId="price"
                         x1={dragSummary.fromDate}
                         x2={dragSummary.toDate}
                         fill={dragSummary.isGain ? 'var(--positive)' : 'var(--negative)'}
@@ -851,7 +890,25 @@ export function StocksPage() {
                         strokeOpacity={0.4}
                       />
                     ) : null}
+                    {hasVolumeBars ? (
+                      <Bar
+                        yAxisId="volume"
+                        dataKey="volume"
+                        name="Volume"
+                        isAnimationActive={false}
+                        maxBarSize={14}
+                      >
+                        {chartPoints.map((pt) => (
+                          <Cell
+                            key={`vol-${pt.timestamp}`}
+                            fill={pt.isUp ? 'var(--positive)' : 'var(--negative)'}
+                            fillOpacity={0.28}
+                          />
+                        ))}
+                      </Bar>
+                    ) : null}
                     <Area
+                      yAxisId="price"
                       type="monotone"
                       dataKey="close"
                       name={quote.symbol}
@@ -867,7 +924,7 @@ export function StocksPage() {
                       }}
                       isAnimationActive={false}
                     />
-                  </AreaChart>
+                  </ComposedChart>
                 </ResponsiveContainer>
               </div>
             </>

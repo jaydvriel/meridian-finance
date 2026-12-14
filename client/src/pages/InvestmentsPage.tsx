@@ -1477,7 +1477,7 @@ export function InvestmentsPage() {
                                 <stop offset="100%" stopColor="var(--chart-1)" stopOpacity={0.01} />
                               </linearGradient>
                             </defs>
-                            <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                            <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
                             <XAxis
                               dataKey="date"
                               tickFormatter={(val: string) => formatDate(val, 'short')}
@@ -1573,7 +1573,7 @@ export function InvestmentsPage() {
                             }}
                             onMouseUp={() => setDragState(null)}
                           >
-                            <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                            <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
                             <ReferenceLine
                               y={0}
                               stroke="var(--border-strong)"
@@ -2709,7 +2709,7 @@ export function InvestmentsPage() {
                           data={dividendSummary.monthlyDividends}
                           margin={{ top: 8, right: 8, left: 0, bottom: 2 }}
                         >
-                          <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                          <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
                           <XAxis
                             dataKey="month"
                             tickFormatter={(val: string) => formatDate(val, 'short')}

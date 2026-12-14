@@ -858,7 +858,7 @@ export function OverviewPage() {
                           </linearGradient>
                         </defs>
 
-                        <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                        <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
 
                         <XAxis
                           dataKey="date"
