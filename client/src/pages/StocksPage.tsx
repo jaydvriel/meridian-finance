@@ -725,6 +725,7 @@ export function StocksPage() {
                 }}
               />
               <DateRangePopover
+                variant="primary"
                 fromDate={customFrom}
                 toDate={customTo}
                 ariaLabel="Custom stock date range"

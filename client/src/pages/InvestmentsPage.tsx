@@ -1189,6 +1189,7 @@ export function InvestmentsPage() {
                       }}
                     />
                     <DateRangePopover
+                      variant="primary"
                       fromDate={customFrom}
                       toDate={customTo}
                       ariaLabel="Custom portfolio date range"
