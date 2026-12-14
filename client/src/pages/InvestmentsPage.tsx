@@ -1939,7 +1939,7 @@ export function InvestmentsPage() {
                           ? 'text-positive'
                           : h.dayChangePct < 0
                             ? 'text-negative'
-                            : 'text-muted';
+                            : 'is-zero';
                       const glTone =
                         h.unrealizedGainCad > 0
                           ? 'text-positive'

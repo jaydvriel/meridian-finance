@@ -449,6 +449,18 @@
   white-space: nowrap;
 }
 
+.holding-sub-num.text-positive {
+  color: var(--positive);
+}
+
+.holding-sub-num.text-negative {
+  color: var(--negative);
+}
+
+.holding-sub-num.is-zero {
+  color: var(--text-primary);
+}
+
 .table-row-actions {
   display: inline-flex;
   align-items: center;
