@@ -515,12 +515,38 @@
   color: var(--accent-contrast);
 }
 
-/* Avg Cost toggle */
+/* Avg Cost toggle & holding pills */
 .stocks-chart-hint-actions {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.stocks-holding-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stocks-holding-pill.is-gain {
+  background-color: var(--positive-soft);
+  border-color: var(--positive);
+  color: var(--positive);
+}
+
+.stocks-holding-pill.is-loss {
+  background-color: var(--negative-soft);
+  border-color: var(--negative);
+  color: var(--negative);
 }
 
 .stocks-avg-toggle {

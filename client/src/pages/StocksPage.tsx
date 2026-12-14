@@ -787,6 +787,7 @@ export function StocksPage() {
     return {
       currency: matches[0].currency,
       totalShares,
+      totalCostBasis,
       avgCost,
       marketValue,
       unrealizedGain,
@@ -1347,14 +1348,35 @@ export function StocksPage() {
                 </span>
                 <div className="stocks-chart-hint-actions">
                   {ownedPosition && ownedPosition.currency === quote.currency ? (
-                    <button
-                      type="button"
-                      className={`stocks-avg-toggle${showAvgCostLine ? ' is-active' : ''}`}
-                      onClick={() => setShowAvgCostLine((prev) => !prev)}
-                      aria-pressed={showAvgCostLine}
-                    >
-                      Avg Cost: {formatPriceWithCurrency(ownedPosition.avgCost, ownedPosition.currency)}
-                    </button>
+                    <>
+                      <span className="stocks-holding-pill tabular-nums">
+                        Shares: {formatNumber(ownedPosition.totalShares, ownedPosition.totalShares % 1 === 0 ? 0 : 4)}
+                      </span>
+                      <span className="stocks-holding-pill tabular-nums">
+                        Invested: {formatPriceWithCurrency(ownedPosition.totalCostBasis, ownedPosition.currency)}
+                      </span>
+                      <span
+                        className={`stocks-holding-pill tabular-nums ${
+                          ownedPosition.unrealizedGain > 0
+                            ? 'is-gain'
+                            : ownedPosition.unrealizedGain < 0
+                              ? 'is-loss'
+                              : ''
+                        }`}
+                      >
+                        P/L: {ownedPosition.unrealizedGain > 0 ? '+' : ''}
+                        {formatPriceWithCurrency(ownedPosition.unrealizedGain, ownedPosition.currency)} (
+                        {formatPct(ownedPosition.unrealizedGainPct, true, 2)})
+                      </span>
+                      <button
+                        type="button"
+                        className={`stocks-avg-toggle${showAvgCostLine ? ' is-active' : ''}`}
+                        onClick={() => setShowAvgCostLine((prev) => !prev)}
+                        aria-pressed={showAvgCostLine}
+                      >
+                        Avg Cost: {formatPriceWithCurrency(ownedPosition.avgCost, ownedPosition.currency)}
+                      </button>
+                    </>
                   ) : null}
                   <InfoTooltip
                     ariaLabel="About Stock Chart"
