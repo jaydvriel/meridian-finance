@@ -401,21 +401,21 @@ export function StocksPage() {
   }, [watchlist, loadWatchlistQuotes]);
 
   const isWatched = watchlist.includes(activeSymbol);
-  const toggleWatchlist = () => {
+  const toggleWatchlistSymbol = (sym: string) => {
+    const clean = sym.trim().toUpperCase();
+    if (!clean) return;
     setWatchlist((prev) => {
-      const next = prev.includes(activeSymbol)
-        ? prev.filter((s) => s !== activeSymbol)
-        : [activeSymbol, ...prev];
+      const exists = prev.includes(clean);
+      const next = exists ? prev.filter((s) => s !== clean) : [clean, ...prev];
       persistWatchlist(workspace, next);
       notify(
-        prev.includes(activeSymbol)
-          ? `Removed ${activeSymbol} from Watchlist.`
-          : `Added ${activeSymbol} to Watchlist.`,
+        exists ? `Removed ${clean} from Watchlist.` : `Added ${clean} to Watchlist.`,
         'info',
       );
       return next;
     });
   };
+  const toggleWatchlist = () => toggleWatchlistSymbol(activeSymbol);
 
   const removeFromWatchlist = (sym: string) => {
     setWatchlist((prev) => {
@@ -1117,26 +1117,52 @@ export function StocksPage() {
                   ) : searchError ? (
                     <div className="stocks-search-empty text-negative">{searchError}</div>
                   ) : (
-                    searchResults.map((item) => (
-                      <button
-                        key={`${item.symbol}-${item.exchange}`}
-                        type="button"
-                        className="stocks-search-option"
-                        onClick={() => selectSymbol(item.symbol)}
-                      >
-                        <div className="stocks-search-option-left">
-                          <span className="stocks-search-symbol">{item.symbol}</span>
-                          <span className="stocks-search-name">{item.name}</span>
+                    searchResults.map((item) => {
+                      const watched = watchlist.includes(item.symbol.toUpperCase());
+                      return (
+                        <div
+                          key={`${item.symbol}-${item.exchange}`}
+                          className="stocks-search-option"
+                          role="option"
+                          aria-selected={item.symbol.toUpperCase() === activeSymbol}
+                        >
+                          <button
+                            type="button"
+                            className="stocks-search-option-main"
+                            onClick={() => selectSymbol(item.symbol)}
+                          >
+                            <div className="stocks-search-option-left">
+                              <span className="stocks-search-symbol">{item.symbol}</span>
+                              <span className="stocks-search-name">{item.name}</span>
+                            </div>
+                            <div className="stocks-search-option-right">
+                              <StatusBadge
+                                tone={item.quoteType === 'ETF' ? 'benchmark' : 'neutral'}
+                                label={item.quoteType === 'ETF' ? 'ETF' : 'Stock'}
+                              />
+                              <span className="stocks-search-exch">{item.exchangeDisplay}</span>
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            className={`stocks-search-star${watched ? ' is-watched' : ''}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleWatchlistSymbol(item.symbol);
+                            }}
+                            aria-label={
+                              watched
+                                ? `Remove ${item.symbol} from watchlist`
+                                : `Add ${item.symbol} to watchlist`
+                            }
+                            aria-pressed={watched}
+                            title={watched ? 'Remove from watchlist' : 'Add to watchlist'}
+                          >
+                            <Star size={15} fill={watched ? 'currentColor' : 'none'} />
+                          </button>
                         </div>
-                        <div className="stocks-search-option-right">
-                          <StatusBadge
-                            tone={item.quoteType === 'ETF' ? 'benchmark' : 'neutral'}
-                            label={item.quoteType === 'ETF' ? 'ETF' : 'Stock'}
-                          />
-                          <span className="stocks-search-exch">{item.exchangeDisplay}</span>
-                        </div>
-                      </button>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               ) : null}

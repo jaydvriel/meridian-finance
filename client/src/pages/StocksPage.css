@@ -83,20 +83,37 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-1);
+  padding: 2px 4px 2px 2px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  transition: background-color var(--transition-fast);
+}
+
+.stocks-search-option:hover,
+.stocks-search-option:focus-within {
+  background-color: var(--bg-hover);
+}
+
+.stocks-search-option-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--space-3);
-  padding: 9px 10px;
+  padding: 7px 8px;
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: inherit;
   text-align: left;
   cursor: pointer;
-  transition: background-color var(--transition-fast);
 }
 
-.stocks-search-option:hover,
-.stocks-search-option:focus-visible {
-  background-color: var(--bg-hover);
+.stocks-search-option-main:focus-visible {
   outline: none;
 }
 
@@ -132,6 +149,36 @@
   font-size: 0.75rem;
   color: var(--text-muted);
   white-space: nowrap;
+}
+
+.stocks-search-star {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.stocks-search-star:hover {
+  background-color: var(--bg-subtle);
+  color: var(--text-primary);
+}
+
+.stocks-search-star.is-watched {
+  color: var(--warning);
+}
+
+.stocks-search-star.is-watched:hover {
+  color: var(--warning);
+  background-color: var(--bg-subtle);
 }
 
 /* My Stocks Dropdown */
