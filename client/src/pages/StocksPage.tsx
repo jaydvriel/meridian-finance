@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Briefcase, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
+import { Briefcase, Check, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import {
   ApiError,
   api,
@@ -391,6 +391,80 @@ export function StocksPage() {
       return next;
     });
   };
+
+  const addToWatchlist = (sym: string) => {
+    const clean = sym.trim().toUpperCase();
+    if (!clean) return;
+    setWatchlist((prev) => {
+      if (prev.includes(clean)) return prev;
+      const next = [clean, ...prev];
+      saveWatchlist(workspace, next);
+      notify(`Added ${clean} to Watchlist.`, 'info');
+      return next;
+    });
+  };
+
+  const recommendedWatchlist = useMemo(() => {
+    if (!investmentsData || investmentsData.holdings.length === 0) {
+      return [] as Array<{ symbol: string; reason: string }>;
+    }
+    const watchedSet = new Set(watchlist.map((s) => s.toUpperCase()));
+    const seen = new Set<string>();
+    const recs: Array<{ symbol: string; reason: string }> = [];
+
+    const pushRec = (symbol: string, reason: string) => {
+      const clean = symbol.trim().toUpperCase();
+      if (!clean || watchedSet.has(clean) || seen.has(clean)) return;
+      seen.add(clean);
+      recs.push({ symbol: clean, reason });
+    };
+
+    const sortedHoldings = [...investmentsData.holdings].sort(
+      (a, b) => b.marketValueCad - a.marketValueCad,
+    );
+
+    // 1. Direct portfolio holdings not yet watched (largest positions first)
+    for (const h of sortedHoldings) {
+      pushRec(h.symbol, `In your portfolio (${h.accountName})`);
+      if (recs.length >= 6) return recs;
+    }
+
+    // 2. Curated peer tickers related to holdings
+    const PEER_GROUPS: Array<{ symbols: RegExp; peers: string[] }> = [
+      { symbols: /^(XIU|XIC|VCN|ZCN|XEQT|VEQT|ZEQT)\.TO$/, peers: ['XEQT.TO', 'VFV.TO', 'XIU.TO', 'VDY.TO', 'XEI.TO'] },
+      { symbols: /^(XGD|ZGD|AEM|ABX|FNV|WPM)\.TO$|^GLD$|^GDX$|^NEM$/, peers: ['GLD', 'XGD.TO', 'FNV.TO', 'AEM.TO', 'WPM.TO'] },
+      { symbols: /^(PSA|CASH|CSAV|CBIL|HISA)\.TO$/, peers: ['CASH.TO', 'CBIL.TO', 'ZAG.TO', 'XBB.TO'] },
+      { symbols: /^BWET$|^(XEG|CNQ|SU|ENB)\.TO$|^USO$|^XLE$/, peers: ['XEG.TO', 'ENB.TO', 'CNQ.TO', 'XLE'] },
+      { symbols: /^(VFV|VOO|SPY|ZSP|IVV|QQQ|AAPL|MSFT|NVDA|GOOGL|AMZN|META|AMD|TSLA)(\.TO)?$/, peers: ['VFV.TO', 'QQQ', 'MSFT', 'AAPL', 'NVDA'] },
+      { symbols: /^(RY|TD|BNS|BMO|CM|NA|ZEB)\.TO$/, peers: ['ZEB.TO', 'VDY.TO', 'RY.TO', 'TD.TO'] },
+    ];
+
+    for (const h of sortedHoldings) {
+      const upper = h.symbol.trim().toUpperCase();
+      for (const group of PEER_GROUPS) {
+        if (group.symbols.test(upper)) {
+          for (const peer of group.peers) {
+            pushRec(peer, `Related to ${upper}`);
+            if (recs.length >= 6) return recs;
+          }
+        }
+      }
+    }
+
+    // 3. Sector / geography fallback
+    for (const h of sortedHoldings) {
+      const sec = (h.sector || '').toLowerCase();
+      if (sec.includes('tech')) pushRec('QQQ', `Related to ${h.sector}`);
+      else if (sec.includes('energy')) pushRec('XLE', `Related to ${h.sector}`);
+      else if (sec.includes('material') || sec.includes('gold')) pushRec('GLD', `Related to ${h.sector}`);
+      else if (sec.includes('financ')) pushRec('ZEB.TO', `Related to ${h.sector}`);
+      else if (h.geography === 'Canada') pushRec('XIU.TO', 'Canadian market benchmark');
+      else if (h.geography === 'US') pushRec('SPY', 'US market benchmark');
+      if (recs.length >= 6) return recs;
+    }
+
+    return recs;
+  }, [investmentsData, watchlist]);
 
   // Drag-select state (matching Investments graph)
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
@@ -915,6 +989,40 @@ export function StocksPage() {
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          ) : null}
+
+          {/* Recommended Watchlist Pills (based on portfolio) */}
+          {recommendedWatchlist.length > 0 ? (
+            <div className="stocks-watchlist-row stocks-rec-row">
+              <span className="stocks-watchlist-label">Suggested</span>
+              <div className="stocks-rec-pills" role="list" aria-label="Recommended stocks for watchlist">
+                {recommendedWatchlist.map((rec) => (
+                  <div
+                    key={rec.symbol}
+                    role="listitem"
+                    className="stocks-rec-pill"
+                    title={rec.reason}
+                  >
+                    <button
+                      type="button"
+                      className="stocks-rec-pill-label"
+                      onClick={() => selectSymbol(rec.symbol)}
+                    >
+                      Add {rec.symbol}
+                    </button>
+                    <button
+                      type="button"
+                      className="stocks-rec-pill-check"
+                      onClick={() => addToWatchlist(rec.symbol)}
+                      aria-label={`Add ${rec.symbol} to watchlist`}
+                      title={`Add ${rec.symbol} to watchlist`}
+                    >
+                      <Check size={12} strokeWidth={2.5} />
+                    </button>
+                  </div>
+                ))}
               </div>
             </div>
           ) : null}
