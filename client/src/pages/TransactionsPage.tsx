@@ -1343,12 +1343,22 @@ export function TransactionsPage() {
           </button>
           <button
             type="button"
-            className="btn btn-primary"
+            className="btn btn-secondary"
             onClick={openCreateTxModal}
           >
             <Plus size={15} />
             <span>Add Transaction</span>
           </button>
+          <DateRangePopover
+            variant="primary"
+            fromDate={fromDate}
+            toDate={toDate}
+            onChangeRange={(nextFrom, nextTo) => {
+              setFromDate(nextFrom);
+              setToDate(nextTo);
+            }}
+            ariaLabel="Filter by month or custom date range"
+          />
         </div>
       </div>
 
@@ -1559,19 +1569,6 @@ export function TransactionsPage() {
               placeholder="All Categories"
               searchPlaceholder="Search categories…"
               ariaLabel="Filter by category"
-            />
-          </div>
-
-          <div className="field">
-            <span className="field-label">Date Range</span>
-            <DateRangePopover
-              fromDate={fromDate}
-              toDate={toDate}
-              onChangeRange={(nextFrom, nextTo) => {
-                setFromDate(nextFrom);
-                setToDate(nextTo);
-              }}
-              ariaLabel="Filter by month or custom date range"
             />
           </div>
         </div>

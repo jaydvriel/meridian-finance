@@ -8,6 +8,7 @@ export interface DateRangePopoverProps {
   onChangeRange: (fromDate: string, toDate: string) => void;
   defaultYear?: number;
   ariaLabel?: string;
+  variant?: 'default' | 'primary';
 }
 
 type PopoverTab = 'months' | 'year' | 'range';
@@ -122,6 +123,7 @@ export function DateRangePopover({
   onChangeRange,
   defaultYear,
   ariaLabel = 'Select date range',
+  variant = 'default',
 }: DateRangePopoverProps) {
   const todayIso = useMemo(() => getTodayIso(), []);
   const currentYear = defaultYear ?? Number(todayIso.slice(0, 4));
@@ -286,10 +288,17 @@ export function DateRangePopover({
   const hasValue = Boolean(fromDate || toDate);
 
   return (
-    <div className="date-range-anchor" ref={anchorRef}>
+    <div
+      className={`date-range-anchor${variant === 'primary' ? ' is-primary' : ''}`}
+      ref={anchorRef}
+    >
       <button
         type="button"
-        className={`input input-sm date-range-trigger${open ? ' is-open' : ''}${hasValue ? ' has-value' : ''}`}
+        className={
+          variant === 'primary'
+            ? `btn btn-primary date-range-trigger date-range-trigger--primary${open ? ' is-open' : ''}${hasValue ? ' has-value' : ''}`
+            : `input input-sm date-range-trigger${open ? ' is-open' : ''}${hasValue ? ' has-value' : ''}`
+        }
         onClick={() => setOpen((prev) => !prev)}
         aria-label={ariaLabel}
         aria-expanded={open}

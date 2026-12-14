@@ -61,6 +61,36 @@
   color: var(--text-primary);
 }
 
+.date-range-anchor.is-primary {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.date-range-trigger--primary {
+  width: auto;
+  min-width: 150px;
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.date-range-trigger--primary.has-value {
+  color: var(--accent-contrast);
+  padding-right: 32px;
+}
+
+.date-range-trigger--primary .date-range-trigger-icon {
+  color: var(--accent-contrast);
+}
+
+.date-range-anchor.is-primary .date-range-clear-chip {
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.date-range-anchor.is-primary .date-range-clear-chip:hover {
+  background-color: rgba(255, 255, 255, 0.18);
+  color: #fff;
+}
+
 .date-range-popover {
   position: absolute;
   top: calc(100% + 8px);
