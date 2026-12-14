@@ -2582,7 +2582,7 @@ export function BudgetPage() {
                               <div className="budget-inline-edit">
                                 <input
                                   type="number"
-                                  step="10"
+                                  step="0.01"
                                   min="0"
                                   className="input input-sm budget-inline-input"
                                   value={inlineLimitValue}
@@ -3785,7 +3785,7 @@ export function BudgetPage() {
                 <input
                   id="cat-limit"
                   type="number"
-                  step="10"
+                  step="0.01"
                   min="0"
                   className="input tabular-nums"
                   value={categoryModal.monthlyLimit}
@@ -4125,7 +4125,7 @@ export function BudgetPage() {
                 <input
                   id="goal-current"
                   type="number"
-                  step="10"
+                  step="0.01"
                   min="0"
                   className="input tabular-nums"
                   value={goalModal.currentAmount}
@@ -4146,7 +4146,7 @@ export function BudgetPage() {
                 <input
                   id="goal-target"
                   type="number"
-                  step="10"
+                  step="0.01"
                   min="1"
                   className="input tabular-nums"
                   value={goalModal.targetAmount}
@@ -4167,7 +4167,7 @@ export function BudgetPage() {
                 <input
                   id="goal-monthly"
                   type="number"
-                  step="10"
+                  step="0.01"
                   min="0"
                   className="input tabular-nums"
                   value={goalModal.monthlyContribution}
