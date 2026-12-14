@@ -897,9 +897,17 @@ export function OverviewPage() {
                           <ReferenceArea
                             x1={nwDragSummary.fromIso}
                             x2={nwDragSummary.toIso}
-                            fill="var(--accent-primary)"
+                            fill={
+                              nwDragSummary.diffPct < 0 || nwDragSummary.diffVal < 0
+                                ? 'var(--negative)'
+                                : 'var(--accent-primary)'
+                            }
                             fillOpacity={0.14}
-                            stroke="var(--accent-primary)"
+                            stroke={
+                              nwDragSummary.diffPct < 0 || nwDragSummary.diffVal < 0
+                                ? 'var(--negative)'
+                                : 'var(--accent-primary)'
+                            }
                             strokeOpacity={0.35}
                           />
                         ) : null}
