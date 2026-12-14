@@ -1026,4 +1026,15 @@
   .stocks-watchlist-strip {
     width: 100%;
   }
+
+  .stocks-my-dropdown {
+    position: fixed;
+    top: 50%;
+    left: 12px;
+    right: 12px;
+    transform: translateY(-50%);
+    width: auto;
+    max-height: calc(100dvh - 140px);
+    z-index: 75;
+  }
 }
