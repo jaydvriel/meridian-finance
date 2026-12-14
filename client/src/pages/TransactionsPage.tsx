@@ -405,12 +405,12 @@ export function TransactionsPage() {
   }, []);
 
   const loadTransactions = useCallback(
-    async (showSpinner = false, preserveLoadedCount = false) => {
+    async (showSpinner = false, preserveLoadedCount = true) => {
       const seq = ++txFetchSeqRef.current;
       if (showSpinner) setLoading(true);
       setError(null);
       const fetchLimit = preserveLoadedCount
-        ? Math.max(PAGE_SIZE, loadedCountRef.current)
+        ? Math.min(500, Math.max(PAGE_SIZE, loadedCountRef.current))
         : PAGE_SIZE;
       try {
         const res = await api.transactions.list({
