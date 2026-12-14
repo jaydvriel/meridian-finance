@@ -13,7 +13,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { Briefcase, Check, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
+import { Briefcase, Check, ChevronDown, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import {
   ApiError,
   api,
@@ -337,6 +337,8 @@ export function StocksPage() {
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
+  const [myStocksOpen, setMyStocksOpen] = useState<boolean>(false);
+  const myStocksRef = useRef<HTMLDivElement | null>(null);
 
   // Quote & chart state
   const [quote, setQuote] = useState<StockQuoteResponse | null>(null);
@@ -656,15 +658,28 @@ export function StocksPage() {
     };
   }, [dragState?.active]);
 
-  // Close search dropdown on outside click
+  // Close search and My Stocks dropdowns on outside click or Escape
   useEffect(() => {
     const onClickOutside = (e: MouseEvent) => {
       if (searchBoxRef.current && !searchBoxRef.current.contains(e.target as Node)) {
         setSearchOpen(false);
       }
+      if (myStocksRef.current && !myStocksRef.current.contains(e.target as Node)) {
+        setMyStocksOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setSearchOpen(false);
+        setMyStocksOpen(false);
+      }
     };
     document.addEventListener('mousedown', onClickOutside);
-    return () => document.removeEventListener('mousedown', onClickOutside);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onClickOutside);
+      document.removeEventListener('keydown', onKeyDown);
+    };
   }, []);
 
   // Debounced Yahoo Finance search
@@ -764,6 +779,53 @@ export function StocksPage() {
       cancelled = true;
     };
   }, [activeSymbol]);
+
+  const myHoldingsList = useMemo(() => {
+    if (!investmentsData || investmentsData.holdings.length === 0) return [];
+    const grouped = new Map<
+      string,
+      {
+        symbol: string;
+        name: string;
+        currency: string;
+        totalShares: number;
+        totalCostBasis: number;
+        marketValue: number;
+        marketValueCad: number;
+        unrealizedGain: number;
+      }
+    >();
+    for (const h of investmentsData.holdings) {
+      const sym = h.symbol.trim().toUpperCase();
+      if (!sym || h.quantity <= 0) continue;
+      const existing = grouped.get(sym);
+      if (existing) {
+        existing.totalShares += h.quantity;
+        existing.totalCostBasis += h.costBasis;
+        existing.marketValue += h.marketValue;
+        existing.marketValueCad += h.marketValueCad;
+        existing.unrealizedGain += h.unrealizedGain;
+      } else {
+        grouped.set(sym, {
+          symbol: sym,
+          name: h.name || sym,
+          currency: h.currency,
+          totalShares: h.quantity,
+          totalCostBasis: h.costBasis,
+          marketValue: h.marketValue,
+          marketValueCad: h.marketValueCad,
+          unrealizedGain: h.unrealizedGain,
+        });
+      }
+    }
+    return Array.from(grouped.values())
+      .map((item) => ({
+        ...item,
+        unrealizedGainPct:
+          item.totalCostBasis > 0 ? (item.unrealizedGain / item.totalCostBasis) * 100 : 0,
+      }))
+      .sort((a, b) => b.marketValueCad - a.marketValueCad);
+  }, [investmentsData]);
 
   const ownedPosition = useMemo(() => {
     if (!investmentsData) return null;
@@ -1079,6 +1141,74 @@ export function StocksPage() {
                 </div>
               ) : null}
             </div>
+
+            {myHoldingsList.length > 0 ? (
+              <div className="stocks-my-wrap" ref={myStocksRef}>
+                <button
+                  type="button"
+                  className={`btn btn-secondary btn-sm stocks-my-trigger${
+                    myStocksOpen ? ' is-open' : ''
+                  }${ownedPosition ? ' has-active' : ''}`}
+                  onClick={() => setMyStocksOpen((prev) => !prev)}
+                  aria-haspopup="listbox"
+                  aria-expanded={myStocksOpen}
+                  aria-label="My Stocks dropdown"
+                >
+                  <Briefcase size={14} aria-hidden="true" />
+                  <span>My Stocks</span>
+                  <span className="stocks-my-count tabular-nums">{myHoldingsList.length}</span>
+                  <ChevronDown
+                    size={14}
+                    className={`stocks-my-chevron${myStocksOpen ? ' is-open' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {myStocksOpen ? (
+                  <div className="stocks-my-dropdown" role="listbox" aria-label="My current holdings">
+                    {myHoldingsList.map((item) => {
+                      const isActive = item.symbol === activeSymbol;
+                      const isGain = item.unrealizedGain > 0;
+                      const isLoss = item.unrealizedGain < 0;
+                      return (
+                        <button
+                          key={item.symbol}
+                          type="button"
+                          role="option"
+                          aria-selected={isActive}
+                          className={`stocks-my-option${isActive ? ' is-active' : ''}`}
+                          onClick={() => {
+                            selectSymbol(item.symbol);
+                            setMyStocksOpen(false);
+                          }}
+                        >
+                          <div className="stocks-my-option-left">
+                            <div className="stocks-my-symbol-line">
+                              <span className="stocks-my-symbol">{item.symbol}</span>
+                              <span className="stocks-my-shares tabular-nums">
+                                {formatNumber(item.totalShares, item.totalShares % 1 === 0 ? 0 : 4)} sh
+                              </span>
+                            </div>
+                            <span className="stocks-my-name">{item.name}</span>
+                          </div>
+                          <div className="stocks-my-option-right">
+                            <span className="stocks-my-value tabular-nums">
+                              {formatPriceWithCurrency(item.marketValue, item.currency)}
+                            </span>
+                            <span
+                              className={`stocks-my-pct tabular-nums ${
+                                isGain ? 'is-gain' : isLoss ? 'is-loss' : 'text-muted'
+                              }`}
+                            >
+                              {formatPct(item.unrealizedGainPct, true, 2)}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
 
             <SegmentedControl
               size="sm"

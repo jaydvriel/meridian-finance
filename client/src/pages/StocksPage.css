@@ -134,6 +134,165 @@
   white-space: nowrap;
 }
 
+/* My Stocks Dropdown */
+.stocks-my-wrap {
+  position: relative;
+  flex-shrink: 0;
+}
+
+.stocks-my-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.stocks-my-trigger.is-open,
+.stocks-my-trigger.has-active {
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
+  background-color: var(--accent-primary-soft);
+}
+
+.stocks-my-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.stocks-my-trigger.is-open .stocks-my-count,
+.stocks-my-trigger.has-active .stocks-my-count {
+  background-color: var(--bg-surface);
+  color: var(--accent-primary);
+}
+
+.stocks-my-chevron {
+  transition: transform var(--transition-fast);
+  flex-shrink: 0;
+}
+
+.stocks-my-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.stocks-my-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 45;
+  width: min(340px, calc(100vw - 32px));
+  max-height: 360px;
+  overflow-y: auto;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  padding: 4px;
+}
+
+.stocks-my-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+}
+
+.stocks-my-option:hover,
+.stocks-my-option:focus-visible {
+  background-color: var(--bg-hover);
+  outline: none;
+}
+
+.stocks-my-option.is-active {
+  background-color: var(--accent-primary-soft);
+}
+
+.stocks-my-option-left {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.stocks-my-symbol-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.stocks-my-symbol {
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.stocks-my-option.is-active .stocks-my-symbol {
+  color: var(--accent-primary);
+}
+
+.stocks-my-shares {
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.stocks-my-name {
+  font-size: 0.75rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stocks-my-option-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1px;
+  flex-shrink: 0;
+}
+
+.stocks-my-value {
+  font-family: var(--font-numeric);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.stocks-my-pct {
+  font-family: var(--font-numeric);
+  font-size: 0.72rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.stocks-my-pct.is-gain {
+  color: var(--positive);
+}
+
+.stocks-my-pct.is-loss {
+  color: var(--negative);
+}
+
 .stocks-watchlist-row {
   display: flex;
   align-items: center;
