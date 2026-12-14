@@ -1,6 +1,7 @@
 import { Router } from 'express';
+import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
-import { HttpError } from './system.js';
+import { HttpError, readSetting, resolveWorkspace, upsertSetting } from './system.js';
 
 export type StockRegion = 'all' | 'ca' | 'us' | 'intl';
 export type StockRange = '15M' | '1H' | '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
@@ -471,8 +472,61 @@ function buildYahooChartUrl(
   }
 }
 
-export function createStocksRouter(): Router {
+const WATCHLIST_SYMBOL_RE = /^[A-Z0-9._^=-]{1,20}$/;
+const watchlistBodySchema = z.object({
+  symbols: z.array(z.string().trim().min(1).max(20)).max(50),
+});
+
+function watchlistSettingKey(workspace: string): string {
+  return `stock_watchlist_${workspace}`;
+}
+
+function normalizeWatchlistSymbols(input: unknown): string[] {
+  if (!Array.isArray(input)) return [];
+  const cleaned = input
+    .map((s) => (typeof s === 'string' ? s.trim().toUpperCase() : ''))
+    .filter((s) => Boolean(s) && WATCHLIST_SYMBOL_RE.test(s));
+  return Array.from(new Set(cleaned)).slice(0, 50);
+}
+
+export function createStocksRouter(db: DatabaseSync): Router {
   const router = Router();
+
+  router.get('/watchlist', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const raw = readSetting(db, watchlistSettingKey(workspace));
+      if (!raw) {
+        res.json({ symbols: null, configured: false });
+        return;
+      }
+      let parsed: unknown = null;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = null;
+      }
+      if (!Array.isArray(parsed)) {
+        res.json({ symbols: null, configured: false });
+        return;
+      }
+      res.json({ symbols: normalizeWatchlistSymbols(parsed), configured: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/watchlist', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const body = watchlistBodySchema.parse(req.body);
+      const symbols = normalizeWatchlistSymbols(body.symbols);
+      upsertSetting(db, watchlistSettingKey(workspace), JSON.stringify(symbols));
+      res.json({ symbols, configured: true });
+    } catch (err) {
+      next(err);
+    }
+  });
 
   router.get('/search', async (req, res, next) => {
     try {

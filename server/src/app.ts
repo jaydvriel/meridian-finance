@@ -99,7 +99,7 @@ export function createApp(db: DatabaseSync): express.Express {
   app.use('/api/transactions', createTransactionsRouter(db));
   app.use('/api/budget', createBudgetRouter(db));
   app.use('/api/investments', createInvestmentsRouter(db));
-  app.use('/api/stocks', createStocksRouter());
+  app.use('/api/stocks', createStocksRouter(db));
   app.use('/api/planner', createPlannerRouter(db));
   app.use('/api/connections', createConnectionsRouter(db));
 

@@ -168,6 +168,11 @@ export interface StockNewsItem {
   publishedAt: string | null;
 }
 
+export interface StockWatchlistResponse {
+  symbols: string[] | null;
+  configured: boolean;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;
@@ -574,6 +579,12 @@ export const api = {
       request<StockDetailsResponse>(`/api/stocks/details/${encodeURIComponent(symbol)}`),
     news: (symbol: string) =>
       request<{ items: StockNewsItem[] }>(`/api/stocks/news/${encodeURIComponent(symbol)}`),
+    getWatchlist: () => request<StockWatchlistResponse>('/api/stocks/watchlist'),
+    saveWatchlist: (symbols: string[]) =>
+      request<StockWatchlistResponse>('/api/stocks/watchlist', {
+        method: 'PUT',
+        body: JSON.stringify({ symbols }),
+      }),
   },
 
   planner: {

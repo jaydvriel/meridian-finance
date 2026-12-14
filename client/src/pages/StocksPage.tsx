@@ -65,19 +65,24 @@ const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<StockChartRange>> = [
 const DEFAULT_WATCHLIST = ['AAPL', 'XEQT.TO', 'VFV.TO', 'MSFT', 'NVDA'];
 const WATCHLIST_STORAGE_PREFIX = 'meridian_stock_watchlist_v1_';
 
-function loadWatchlist(workspace: string): string[] {
+function readRawLocalWatchlist(workspace: string): string[] | null {
   try {
     const raw = window.localStorage.getItem(`${WATCHLIST_STORAGE_PREFIX}${workspace}`);
-    if (!raw) return DEFAULT_WATCHLIST;
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return DEFAULT_WATCHLIST;
+    if (!Array.isArray(parsed)) return null;
     const cleaned = parsed
       .map((s) => (typeof s === 'string' ? s.trim().toUpperCase() : ''))
       .filter(Boolean);
-    return cleaned.length > 0 ? Array.from(new Set(cleaned)) : DEFAULT_WATCHLIST;
+    return Array.from(new Set(cleaned));
   } catch {
-    return DEFAULT_WATCHLIST;
+    return null;
   }
+}
+
+function loadWatchlist(workspace: string): string[] {
+  const local = readRawLocalWatchlist(workspace);
+  return local && local.length > 0 ? local : DEFAULT_WATCHLIST;
 }
 
 function saveWatchlist(workspace: string, items: string[]): void {
@@ -86,6 +91,13 @@ function saveWatchlist(workspace: string, items: string[]): void {
   } catch {
     // Ignore storage quota errors
   }
+}
+
+function persistWatchlist(workspace: string, items: string[]): void {
+  saveWatchlist(workspace, items);
+  void api.stocks.saveWatchlist(items).catch(() => {
+    // Keep local cache if server sync transiently fails
+  });
 }
 
 function formatAxisLabel(val: string, isIntraday: boolean): string {
@@ -338,12 +350,32 @@ export function StocksPage() {
   const [news, setNews] = useState<StockNewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState<boolean>(false);
 
-  // Watchlist & live batch quotes
+  // Watchlist & live batch quotes (synced per profile/workspace via server)
   const [watchlist, setWatchlist] = useState<string[]>(() => loadWatchlist(workspace));
   const [watchlistQuotes, setWatchlistQuotes] = useState<Record<string, StockBatchQuote>>({});
   useEffect(() => {
-    setWatchlist(loadWatchlist(workspace));
-  }, [workspace]);
+    const localRaw = readRawLocalWatchlist(workspace);
+    setWatchlist(localRaw && localRaw.length > 0 ? localRaw : DEFAULT_WATCHLIST);
+    let cancelled = false;
+    api.stocks
+      .getWatchlist()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.configured && Array.isArray(res.symbols)) {
+          setWatchlist(res.symbols);
+          saveWatchlist(workspace, res.symbols);
+        } else if (localRaw) {
+          // Seed server once from this device's existing local watchlist
+          void api.stocks.saveWatchlist(localRaw).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Keep local cache if server fetch fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace, refreshKey]);
 
   const loadWatchlistQuotes = useCallback(async (symbols: string[]) => {
     if (symbols.length === 0) {
@@ -372,7 +404,7 @@ export function StocksPage() {
       const next = prev.includes(activeSymbol)
         ? prev.filter((s) => s !== activeSymbol)
         : [activeSymbol, ...prev];
-      saveWatchlist(workspace, next);
+      persistWatchlist(workspace, next);
       notify(
         prev.includes(activeSymbol)
           ? `Removed ${activeSymbol} from Watchlist.`
@@ -386,7 +418,7 @@ export function StocksPage() {
   const removeFromWatchlist = (sym: string) => {
     setWatchlist((prev) => {
       const next = prev.filter((s) => s !== sym);
-      saveWatchlist(workspace, next);
+      persistWatchlist(workspace, next);
       notify(`Removed ${sym} from Watchlist.`, 'info');
       return next;
     });
@@ -398,7 +430,7 @@ export function StocksPage() {
     setWatchlist((prev) => {
       if (prev.includes(clean)) return prev;
       const next = [clean, ...prev];
-      saveWatchlist(workspace, next);
+      persistWatchlist(workspace, next);
       notify(`Added ${clean} to Watchlist.`, 'info');
       return next;
     });
@@ -505,7 +537,7 @@ export function StocksPage() {
           const next = [...prev];
           const [moved] = next.splice(cur.startIndex, 1);
           next.splice(cur.targetIndex, 0, moved);
-          saveWatchlist(workspace, next);
+          persistWatchlist(workspace, next);
           return next;
         });
       }
