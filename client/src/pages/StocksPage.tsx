@@ -22,10 +22,12 @@ import {
   type StockRegion,
   type StockSearchResult,
 } from '../api/client';
+import type { DashboardAccountSummary } from '@shared/types/api';
 import {
   DateRangePopover,
   EmptyState,
   InfoTooltip,
+  InstitutionLinkButton,
   MoneyText,
   SegmentedControl,
   StatusBadge,
@@ -33,6 +35,7 @@ import {
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { formatCurrency, formatDate, formatNumber, formatPct } from '../utils/format';
+import { resolveInstitutionLinks } from '../utils/institutions';
 import './StocksPage.css';
 
 const REGION_OPTIONS: ReadonlyArray<SegmentedOption<StockRegion>> = [
@@ -232,8 +235,33 @@ function StockTooltip({
 }
 
 export function StocksPage() {
-  const { workspace, notify } = useApp();
+  const { workspace, refreshKey, notify } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [investmentAccounts, setInvestmentAccounts] = useState<DashboardAccountSummary[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.accounts
+      .list(workspace)
+      .then((res) => {
+        if (!cancelled) {
+          setInvestmentAccounts(
+            res.accounts.filter((a) => !a.isHidden && a.accountClass === 'investment'),
+          );
+        }
+      })
+      .catch(() => {
+        // Non-critical shortcut link; ignore quietly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace, refreshKey]);
+
+  const brokerageLinks = useMemo(
+    () => resolveInstitutionLinks(investmentAccounts, 'brokerage'),
+    [investmentAccounts],
+  );
 
   const initialSymbol = (searchParams.get('symbol') || 'AAPL').trim().toUpperCase();
   const [activeSymbol, setActiveSymbol] = useState<string>(initialSymbol);
@@ -513,18 +541,25 @@ export function StocksPage() {
             Search any stock or ETF via Yahoo Finance with interactive range charts.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn-secondary btn-sm"
-          disabled={refreshing}
-          onClick={() => {
-            const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
-            void loadQuote(activeSymbol, range, customRange, true);
-          }}
-        >
-          <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
-          <span>{refreshing ? 'Refreshing…' : 'Refresh Quote'}</span>
-        </button>
+        <div className="page-actions">
+          <InstitutionLinkButton
+            size="sm"
+            links={brokerageLinks}
+            fallbackLabel="Open Brokerage"
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={refreshing}
+            onClick={() => {
+              const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
+              void loadQuote(activeSymbol, range, customRange, true);
+            }}
+          >
+            <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
+            <span>{refreshing ? 'Refreshing…' : 'Refresh Quote'}</span>
+          </button>
+        </div>
       </div>
 
       {/* Search & Region Filter */}
