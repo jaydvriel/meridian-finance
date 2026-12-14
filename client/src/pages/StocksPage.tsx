@@ -379,7 +379,7 @@ export function StocksPage() {
     };
   }, [workspace, refreshKey]);
 
-  const loadWatchlistQuotes = useCallback(async (symbols: string[]) => {
+  const loadWatchlistQuotes = useCallback(async (symbols: string[], allowRetry = true) => {
     if (symbols.length === 0) {
       setWatchlistQuotes({});
       return;
@@ -390,15 +390,29 @@ export function StocksPage() {
       for (const q of res.quotes) {
         map[q.symbol.toUpperCase()] = q;
       }
-      setWatchlistQuotes(map);
+      if (Object.keys(map).length > 0) {
+        setWatchlistQuotes((prev) => ({ ...prev, ...map }));
+      }
+      if (allowRetry) {
+        const missing = symbols.filter((s) => !map[s.toUpperCase()]);
+        if (missing.length > 0) {
+          window.setTimeout(() => {
+            void loadWatchlistQuotes(missing, false);
+          }, 1200);
+        }
+      }
     } catch {
-      // Keep previous quotes silently
+      if (allowRetry) {
+        window.setTimeout(() => {
+          void loadWatchlistQuotes(symbols, false);
+        }, 1200);
+      }
     }
   }, []);
 
   useEffect(() => {
     void loadWatchlistQuotes(watchlist);
-  }, [watchlist, loadWatchlistQuotes]);
+  }, [watchlist, refreshKey, loadWatchlistQuotes]);
 
   const isWatched = watchlist.includes(activeSymbol);
   const toggleWatchlistSymbol = (sym: string) => {
@@ -1256,7 +1270,27 @@ export function StocksPage() {
                 aria-label="Saved watchlist"
               >
                 {watchlist.map((sym, idx) => {
-                  const snap = watchlistQuotes[sym.toUpperCase()];
+                  const upperSym = sym.toUpperCase();
+                  const heldMatch = investmentsData?.holdings.find(
+                    (h) => h.symbol.trim().toUpperCase() === upperSym,
+                  );
+                  const snap =
+                    watchlistQuotes[upperSym] ??
+                    (quote && quote.symbol.toUpperCase() === upperSym
+                      ? {
+                          price: quote.price,
+                          currency: quote.currency,
+                          change: quote.change,
+                          changePct: quote.changePct,
+                        }
+                      : heldMatch
+                        ? {
+                            price: heldMatch.currentPrice,
+                            currency: heldMatch.currency,
+                            change: heldMatch.currentPrice - heldMatch.previousClose,
+                            changePct: heldMatch.dayChangePct,
+                          }
+                        : undefined);
                   const isActive = sym === activeSymbol;
                   const isGain = snap ? snap.change >= 0 : true;
                   const isDraggingThis = Boolean(watchDrag?.active && watchDrag.startIndex === idx);
