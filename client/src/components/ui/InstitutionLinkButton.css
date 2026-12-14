@@ -1,0 +1,45 @@
+.inst-link-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.inst-link-menu {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 60;
+  min-width: 240px;
+  padding: 5px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-lg);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.inst-link-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  color: var(--text-primary);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-decoration: none;
+  transition: background-color var(--transition-fast);
+}
+
+.inst-link-option-icon {
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inst-link-option:hover {
+    background-color: var(--bg-hover);
+  }
+}

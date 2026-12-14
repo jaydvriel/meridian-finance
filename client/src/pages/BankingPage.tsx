@@ -4,9 +4,10 @@ import { ArrowRight, CreditCard, Landmark, RefreshCw } from 'lucide-react';
 import type { DashboardAccountSummary } from '@shared/types/api';
 import type { Transaction } from '@shared/types/finance';
 import { api, ApiError } from '../api/client';
-import { EmptyState, KpiCard, MoneyText, StatusBadge } from '../components/ui';
+import { EmptyState, InstitutionLinkButton, KpiCard, MoneyText, StatusBadge } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatPct } from '../utils/format';
+import { resolveInstitutionLinks } from '../utils/institutions';
 import { buildTransactionHref } from '../utils/navigation';
 import './BankingPage.css';
 
@@ -110,6 +111,11 @@ export function BankingPage() {
             <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
             <span>Refresh</span>
           </button>
+          <InstitutionLinkButton
+            size="sm"
+            links={resolveInstitutionLinks([...cashAccounts, ...creditAccounts], 'bank')}
+            fallbackLabel="Open Bank"
+          />
           <Link to="/accounts?tab=sync" className="btn btn-primary btn-sm">
             <span>Manage Sync</span>
             <ArrowRight size={14} />

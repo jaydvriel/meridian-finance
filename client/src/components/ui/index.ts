@@ -32,3 +32,7 @@ export {
   type RecommendationItem,
   type RecommendationPriority,
 } from './RecommendationsBox';
+export {
+  InstitutionLinkButton,
+  type InstitutionLinkButtonProps,
+} from './InstitutionLinkButton';

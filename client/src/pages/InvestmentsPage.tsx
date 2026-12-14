@@ -50,6 +50,7 @@ import {
   DateRangePopover,
   EmptyState,
   InfoTooltip,
+  InstitutionLinkButton,
   KpiCard,
   Modal,
   MoneyText,
@@ -59,6 +60,7 @@ import {
   type StatusTone,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
+import { resolveInstitutionLinks } from '../utils/institutions';
 import {
   formatCompactCurrency,
   formatCurrency,
@@ -1068,6 +1070,11 @@ export function InvestmentsPage() {
             <RefreshCw size={15} className={refreshingQuotes ? 'spin' : undefined} />
             <span>{refreshingQuotes ? 'Refreshing…' : 'Refresh Live Prices'}</span>
           </button>
+
+          <InstitutionLinkButton
+            links={resolveInstitutionLinks(data?.investmentAccounts ?? [], 'brokerage')}
+            fallbackLabel="Open Brokerage"
+          />
 
           <button type="button" className="btn btn-primary" onClick={openAddHoldingModal}>
             <Plus size={15} />
