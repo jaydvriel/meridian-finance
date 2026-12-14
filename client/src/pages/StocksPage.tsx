@@ -13,11 +13,11 @@ import {
   YAxis,
 } from 'recharts';
 import { RefreshCw, Search, Star, X } from 'lucide-react';
-import type { TimeRange } from '@shared/types/finance';
 import {
   ApiError,
   api,
   type StockChartPoint,
+  type StockChartRange,
   type StockQuoteResponse,
   type StockRegion,
   type StockSearchResult,
@@ -42,7 +42,9 @@ const REGION_OPTIONS: ReadonlyArray<SegmentedOption<StockRegion>> = [
   { value: 'intl', label: 'Intl' },
 ];
 
-const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<TimeRange>> = [
+const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<StockChartRange>> = [
+  { value: '15M', label: '15M' },
+  { value: '1H', label: '1H' },
   { value: '1D', label: '1D' },
   { value: '1W', label: '1W' },
   { value: '1M', label: '1M' },
@@ -235,7 +237,7 @@ export function StocksPage() {
 
   const initialSymbol = (searchParams.get('symbol') || 'AAPL').trim().toUpperCase();
   const [activeSymbol, setActiveSymbol] = useState<string>(initialSymbol);
-  const [range, setRange] = useState<TimeRange>('1Y');
+  const [range, setRange] = useState<StockChartRange>('1Y');
   const [customFrom, setCustomFrom] = useState<string>('');
   const [customTo, setCustomTo] = useState<string>('');
 
@@ -362,7 +364,7 @@ export function StocksPage() {
   const loadQuote = useCallback(
     async (
       symbol: string,
-      targetRange: TimeRange,
+      targetRange: StockChartRange,
       customRange?: { from?: string; to?: string },
       silent = false,
     ) => {
@@ -461,9 +463,13 @@ export function StocksPage() {
     const rangeLabel =
       customFrom || customTo
         ? formatFriendlyTimeGap(first.timestamp, last.timestamp, quote.isIntraday)
-        : range === 'ALL'
-          ? 'All time'
-          : range;
+        : range === '15M'
+          ? 'Last 15m'
+          : range === '1H'
+            ? 'Last 1h'
+            : range === 'ALL'
+              ? 'All time'
+              : range;
     return {
       diffVal,
       diffPct,
@@ -676,7 +682,7 @@ export function StocksPage() {
                 className="timeline-pill-scroll"
                 ariaLabel="Stock chart time range"
                 options={TIME_RANGE_OPTIONS}
-                value={customFrom || customTo ? ('' as TimeRange) : range}
+                value={customFrom || customTo ? ('' as StockChartRange) : range}
                 onChange={(nextRange) => {
                   setCustomFrom('');
                   setCustomTo('');

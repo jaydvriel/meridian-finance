@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { HttpError } from './system.js';
 
 export type StockRegion = 'all' | 'ca' | 'us' | 'intl';
-export type StockRange = '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
+export type StockRange = '15M' | '1H' | '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD' | '1Y' | 'ALL';
 
 export interface StockSearchResult {
   symbol: string;
@@ -52,7 +52,7 @@ const searchCache = new Map<string, { expiresAt: number; results: StockSearchRes
 const quoteCache = new Map<string, { expiresAt: number; data: StockQuoteResponse }>();
 
 const regionSchema = z.enum(['all', 'ca', 'us', 'intl']).default('all');
-const rangeSchema = z.enum(['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
+const rangeSchema = z.enum(['15M', '1H', '1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
 
 const CA_EXCHANGES = new Set(['TOR', 'VAN', 'NEO', 'CNQ', 'TSX', 'TSXV', 'CSE']);
@@ -200,6 +200,12 @@ function buildYahooChartUrl(
   }
 
   switch (range) {
+    case '15M':
+    case '1H':
+      return {
+        url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=1m`,
+        isIntraday: true,
+      };
     case '1D':
       return {
         url: `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1d&interval=5m`,
@@ -352,15 +358,26 @@ export function createStocksRouter(): Router {
         });
       }
 
+      const trimmedPoints = (() => {
+        if (from || to || points.length === 0) return points;
+        if (range === '15M' || range === '1H') {
+          const windowSec = range === '15M' ? 15 * 60 : 60 * 60;
+          const cutoff = points[points.length - 1].timestamp - windowSec;
+          const sliced = points.filter((p) => p.timestamp >= cutoff);
+          return sliced.length > 0 ? sliced : points.slice(-1);
+        }
+        return points;
+      })();
+
       const rawPrice =
         finiteOrNull(meta.regularMarketPrice) ??
-        (points.length > 0 ? points[points.length - 1].close : null);
+        (trimmedPoints.length > 0 ? trimmedPoints[trimmedPoints.length - 1].close : null);
       if (rawPrice === null || rawPrice <= 0) {
         throw new HttpError(404, 'NO_PRICE_DATA', `No price data available for "${symbol}".`);
       }
 
       const price = round2(rawPrice);
-      const firstClose = points.length > 0 ? points[0].close : price;
+      const firstClose = trimmedPoints.length > 0 ? trimmedPoints[0].close : price;
       const rawPrev =
         finiteOrNull(meta.regularMarketPreviousClose) ??
         finiteOrNull(meta.previousClose) ??
@@ -387,7 +404,7 @@ export function createStocksRouter(): Router {
         fiftyTwoWeekHigh: finiteOrNull(meta.fiftyTwoWeekHigh),
         fiftyTwoWeekLow: finiteOrNull(meta.fiftyTwoWeekLow),
         volume: finiteOrNull(meta.regularMarketVolume),
-        points,
+        points: trimmedPoints,
         fetchedAt: new Date().toISOString(),
       };
 

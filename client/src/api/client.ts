@@ -103,6 +103,8 @@ export interface StockSearchResult {
   industry?: string;
 }
 
+export type StockChartRange = '15M' | '1H' | TimeRange;
+
 export interface StockChartPoint {
   timestamp: number;
   date: string;
@@ -521,7 +523,7 @@ export const api = {
       request<{ results: StockSearchResult[] }>(
         `/api/stocks/search${buildQuery({ q, region })}`,
       ),
-    quote: (symbol: string, range: TimeRange = '1Y', customRange?: { from?: string; to?: string }) =>
+    quote: (symbol: string, range: StockChartRange = '1Y', customRange?: { from?: string; to?: string }) =>
       request<StockQuoteResponse>(
         `/api/stocks/quote/${encodeURIComponent(symbol)}${buildQuery({
           range,
