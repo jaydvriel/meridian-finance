@@ -157,6 +157,29 @@
   font-weight: 600;
 }
 
+.searchable-select-option.is-subcategory {
+  padding-left: 22px;
+  font-size: 0.78rem;
+  color: var(--text-secondary);
+}
+
+.searchable-select-option.is-subcategory.is-selected {
+  color: var(--accent-primary);
+}
+
+.searchable-select-option-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.searchable-select-sub-mark {
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  line-height: 1;
+}
+
 .searchable-select-empty {
   padding: 12px 10px;
   text-align: center;

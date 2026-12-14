@@ -40,6 +40,7 @@ import {
   MoneyText,
   RecommendationsBox,
   SearchableSelect,
+  type SearchableSelectOptionMeta,
   SegmentedControl,
   StatusBadge,
   TRANSFER_TOOLTIP_ITEMS,
@@ -605,22 +606,79 @@ export function TransactionsPage() {
     return map;
   }, [budgetCategories]);
 
-  const knownCategories = useMemo(() => {
-    const set = new Set<string>();
+  const { knownCategories, categoryOptionMeta } = useMemo(() => {
+    const meta: Record<string, SearchableSelectOptionMeta> = {};
+    const allNames = new Set<string>();
+
     if (budgetCategories.length > 0) {
-      for (const c of budgetCategories) set.add(c.name);
-      for (const s of SYSTEM_DEFAULT_CATEGORIES) set.add(s.name);
+      for (const c of budgetCategories) allNames.add(c.name);
+      for (const s of SYSTEM_DEFAULT_CATEGORIES) allNames.add(s.name);
     } else {
-      for (const f of FALLBACK_CATEGORIES) set.add(f.name);
+      for (const f of FALLBACK_CATEGORIES) allNames.add(f.name);
     }
     for (const tx of transactions) {
-      if (tx.category) set.add(tx.category);
+      if (tx.category) allNames.add(tx.category);
     }
     for (const r of rules) {
-      if (r.category) set.add(r.category);
+      if (r.category) allNames.add(r.category);
     }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
+
+    const byId = new Map(budgetCategories.map((c) => [c.id, c]));
+    const childrenByParentId = new Map<string, BudgetCategory[]>();
+    const budgetNameSet = new Set(budgetCategories.map((c) => c.name));
+    const topLevelNames = new Set<string>();
+
+    for (const cat of budgetCategories) {
+      if (cat.parentId && byId.has(cat.parentId)) {
+        const list = childrenByParentId.get(cat.parentId) ?? [];
+        list.push(cat);
+        childrenByParentId.set(cat.parentId, list);
+      } else {
+        topLevelNames.add(cat.name);
+      }
+    }
+
+    // Any extra system/transaction/rule category not in budgetCategories goes at top level
+    for (const name of allNames) {
+      if (!budgetNameSet.has(name)) {
+        topLevelNames.add(name);
+      }
+    }
+
+    const sortedTopLevel = Array.from(topLevelNames).sort((a, b) => a.localeCompare(b));
+    const ordered: string[] = [];
+    const seen = new Set<string>();
+
+    for (const topName of sortedTopLevel) {
+      if (!seen.has(topName)) {
+        ordered.push(topName);
+        seen.add(topName);
+      }
+      const parentCat = budgetCategories.find(
+        (c) => c.name === topName && (!c.parentId || !byId.has(c.parentId)),
+      );
+      if (parentCat) {
+        const children = (childrenByParentId.get(parentCat.id) ?? []).sort((a, b) =>
+          a.name.localeCompare(b.name),
+        );
+        for (const child of children) {
+          if (!seen.has(child.name)) {
+            ordered.push(child.name);
+            seen.add(child.name);
+            meta[child.name] = { isSubcategory: true, parentName: parentCat.name };
+          }
+        }
+      }
+    }
+
+    return { knownCategories: ordered, categoryOptionMeta: meta };
   }, [budgetCategories, rules, transactions]);
+
+  const formatCategoryOptionLabel = useCallback(
+    (name: string) =>
+      categoryOptionMeta[name]?.isSubcategory ? `\u00A0\u00A0\u00A0↳ ${name}` : name,
+    [categoryOptionMeta],
+  );
 
   const filteredManagedCategories = useMemo(() => {
     if (catFilter === 'all') return budgetCategories;
@@ -1396,7 +1454,7 @@ export function TransactionsPage() {
                           ) : null}
                           {knownCategories.map((cat) => (
                             <option key={cat} value={cat}>
-                              {cat}
+                              {formatCategoryOptionLabel(cat)}
                             </option>
                           ))}
                         </select>
@@ -1496,6 +1554,7 @@ export function TransactionsPage() {
               id="tx-category-filter"
               value={categoryFilter || 'All Categories'}
               options={['All Categories', ...knownCategories]}
+              optionMeta={categoryOptionMeta}
               onChange={(next) => setCategoryFilter(next === 'All Categories' ? '' : next)}
               placeholder="All Categories"
               searchPlaceholder="Search categories…"
@@ -1925,7 +1984,7 @@ export function TransactionsPage() {
                         >
                           {catOptions.map((cat) => (
                             <option key={cat} value={cat}>
-                              {cat}
+                              {formatCategoryOptionLabel(cat)}
                             </option>
                           ))}
                         </select>
@@ -2095,7 +2154,7 @@ export function TransactionsPage() {
                       >
                         {catOptions.map((cat) => (
                           <option key={cat} value={cat}>
-                            {cat}
+                            {formatCategoryOptionLabel(cat)}
                           </option>
                         ))}
                       </select>
@@ -2658,6 +2717,7 @@ export function TransactionsPage() {
                         id="rule-category"
                         value={ruleForm.category}
                         options={knownCategories}
+                        optionMeta={categoryOptionMeta}
                         placeholder="Select category…"
                         searchPlaceholder="Search categories…"
                         ariaLabel="Rule category"

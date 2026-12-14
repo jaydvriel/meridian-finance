@@ -2,10 +2,16 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import './SearchableSelect.css';
 
+export interface SearchableSelectOptionMeta {
+  isSubcategory?: boolean;
+  parentName?: string;
+}
+
 export interface SearchableSelectProps {
   id?: string;
   value: string;
   options: string[];
+  optionMeta?: Record<string, SearchableSelectOptionMeta>;
   onChange: (value: string) => void;
   placeholder?: string;
   searchPlaceholder?: string;
@@ -19,6 +25,7 @@ export function SearchableSelect({
   id,
   value,
   options,
+  optionMeta,
   onChange,
   placeholder = 'Select…',
   searchPlaceholder = 'Search categories…',
@@ -36,8 +43,12 @@ export function SearchableSelect({
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return options;
-    return options.filter((opt) => opt.toLowerCase().includes(q));
-  }, [options, query]);
+    return options.filter((opt) => {
+      if (opt.toLowerCase().includes(q)) return true;
+      const parentName = optionMeta?.[opt]?.parentName;
+      return Boolean(parentName && parentName.toLowerCase().includes(q));
+    });
+  }, [options, optionMeta, query]);
 
   const toggleOpen = () => {
     if (!open && triggerRef.current) {
@@ -107,16 +118,24 @@ export function SearchableSelect({
       ) : (
         filteredOptions.map((opt) => {
           const isSelected = opt === value;
+          const isSub = Boolean(optionMeta?.[opt]?.isSubcategory);
           return (
             <button
               key={opt}
               type="button"
               role="option"
               aria-selected={isSelected}
-              className={`searchable-select-option${isSelected ? ' is-selected' : ''}`}
+              className={`searchable-select-option${isSelected ? ' is-selected' : ''}${isSub ? ' is-subcategory' : ''}`}
               onClick={() => handleSelect(opt)}
             >
-              <span>{opt}</span>
+              <span className="searchable-select-option-label">
+                {isSub ? (
+                  <span className="searchable-select-sub-mark" aria-hidden="true">
+                    ↳
+                  </span>
+                ) : null}
+                <span>{opt}</span>
+              </span>
               {isSelected ? <Check size={13} /> : null}
             </button>
           );
