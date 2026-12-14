@@ -2685,7 +2685,10 @@ export function BudgetPage() {
                               className="progress-fill budget-progress-fill"
                               style={{
                                 width: `${fillWidth}%`,
-                                backgroundColor: cat.color || 'var(--accent-primary)',
+                                backgroundColor:
+                                  periodLimit > 0 && cat.spentCad > periodLimit
+                                    ? 'var(--negative)'
+                                    : cat.color || 'var(--accent-primary)',
                               }}
                             />
                           </div>
