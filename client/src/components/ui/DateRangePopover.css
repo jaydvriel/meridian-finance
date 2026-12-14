@@ -68,9 +68,16 @@
 
 .date-range-trigger--primary {
   width: auto;
-  min-width: 150px;
+  justify-content: center;
+  text-align: center;
+  padding-left: 14px;
+  padding-right: 14px;
   color: var(--accent-contrast);
   font-weight: 600;
+}
+
+.date-range-trigger--primary .date-range-trigger-label {
+  flex: 0 1 auto;
 }
 
 .date-range-trigger--primary.has-value {
