@@ -2682,8 +2682,11 @@ export function BudgetPage() {
                         <div className="budget-progress-wrap">
                           <div className="progress-track budget-progress-track">
                             <div
-                              className={`progress-fill budget-progress-fill ${statusDisplay.fillClass}`}
-                              style={{ width: `${fillWidth}%` }}
+                              className="progress-fill budget-progress-fill"
+                              style={{
+                                width: `${fillWidth}%`,
+                                backgroundColor: cat.color || 'var(--accent-primary)',
+                              }}
                             />
                           </div>
                           {showPacingTick ? (
