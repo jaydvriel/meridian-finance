@@ -37,7 +37,7 @@ import {
 } from '../middleware/pinAuth.js';
 import { createAuthRateLimiter } from '../middleware/rateLimit.js';
 import { isHttpsRequest } from '../middleware/securityHeaders.js';
-import { createSessionToken, hashPin, verifyPin } from '../security/vault.js';
+import { createSessionToken, hashPin, verifyPin, verifySessionToken } from '../security/vault.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { getDriveBackupStatus, runDriveBackupNow } from '../services/autoBackup.js';
 import type {
@@ -279,8 +279,41 @@ export function buildSystemStatus(
     fxSource,
     fxOverride,
     fhsaEligible,
+    trustedUserIds: getTrustedDeviceUserIds(req),
     demoGuest,
   };
+}
+
+const DEVICE_TRUST_COOKIE_NAME = 'meridian_device_trust';
+
+function getTrustedDeviceUserIds(req: Request): string[] {
+  const cookies = (req as Request & { cookies?: Record<string, string> }).cookies;
+  const raw = cookies?.[DEVICE_TRUST_COOKIE_NAME];
+  if (!raw || typeof raw !== 'string') return [];
+  const verified = verifySessionToken(raw);
+  if (!verified.valid || verified.scope !== 'device-trust' || !verified.userId) {
+    return [];
+  }
+  return Array.from(new Set(verified.userId.split(',').map((id) => id.trim()).filter(Boolean)));
+}
+
+function trustDeviceUser(req: Request, res: Response, userId: string): void {
+  const existing = getTrustedDeviceUserIds(req);
+  if (!existing.includes(userId)) {
+    existing.push(userId);
+  }
+  const token = createSessionToken({
+    scope: 'device-trust',
+    userId: existing.join(','),
+    ttlSeconds: 365 * 24 * 60 * 60,
+  });
+  res.cookie(DEVICE_TRUST_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    path: '/',
+    secure: isHttpsRequest(req),
+    maxAge: 365 * 24 * 60 * 60 * 1000,
+  });
 }
 
 function setSessionCookie(req: Request, res: Response, token: string): void {
@@ -1276,6 +1309,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     authRateLimiter.reset(req);
     const token = createSessionToken({ scope: 'user-session', userId: id });
     setSessionCookie(req, res, token);
+    trustDeviceUser(req, res, id);
 
     const payload: AuthActionResponse = {
       ok: true,
@@ -1390,6 +1424,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     authRateLimiter.reset(req);
     const token = createSessionToken({ scope: 'user-session', userId: user.id });
     setSessionCookie(req, res, token);
+    trustDeviceUser(req, res, user.id);
 
     const payload: AuthActionResponse = {
       ok: true,
@@ -1597,6 +1632,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
       nowIso,
     );
 
+    trustDeviceUser(req, res, user.id);
+
     const payload: PasskeyRegisterVerifyResponse = {
       ok: true,
       passkey: {
@@ -1630,6 +1667,15 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
   router.post('/auth/passkey/login/options', async (req, res) => {
     pruneExpiredChallenges();
+    const trustedIds = getTrustedDeviceUserIds(req);
+    if (trustedIds.length === 0) {
+      throw new HttpError(
+        403,
+        'DEVICE_NOT_TRUSTED',
+        'First sign-in on a new device requires your password.',
+      );
+    }
+
     const body = z
       .object({
         username: z.string().trim().max(60).optional(),
@@ -1648,6 +1694,13 @@ export function createSystemRouter(db: DatabaseSync): Router {
           .get(body.username) as Record<string, unknown> | undefined,
       );
       if (targetUser) {
+        if (!trustedIds.includes(targetUser.id)) {
+          throw new HttpError(
+            403,
+            'DEVICE_NOT_TRUSTED',
+            'First sign-in on a new device requires your password.',
+          );
+        }
         const userKeys = normalizeRows<{ credential_id: string; transports: string | null }>(
           db
             .prepare(`SELECT credential_id, transports FROM passkeys WHERE user_id = ?`)
@@ -1667,6 +1720,28 @@ export function createSystemRouter(db: DatabaseSync): Router {
             : undefined,
         }));
       }
+    } else {
+      const placeholders = trustedIds.map(() => '?').join(', ');
+      const trustedKeys = normalizeRows<{ credential_id: string; transports: string | null }>(
+        db
+          .prepare(
+            `SELECT credential_id, transports FROM passkeys WHERE user_id IN (${placeholders})`,
+          )
+          .all(...trustedIds) as Record<string, unknown>[],
+      );
+      if (trustedKeys.length === 0) {
+        throw new HttpError(
+          404,
+          'NO_PASSKEY',
+          'No Face ID or fingerprint passkey is registered for this profile yet. Sign in and enable it in Settings.',
+        );
+      }
+      allowCredentials = trustedKeys.map((row) => ({
+        id: row.credential_id,
+        transports: row.transports
+          ? (JSON.parse(row.transports) as AuthenticatorTransport[])
+          : undefined,
+      }));
     }
 
     const options = await generateAuthenticationOptions({
@@ -1718,6 +1793,14 @@ export function createSystemRouter(db: DatabaseSync): Router {
     if (!passkeyRow) {
       authRateLimiter.recordFailure(req);
       throw new HttpError(401, 'PASSKEY_NOT_FOUND', 'Recognized passkey is not linked to any Meridian profile');
+    }
+
+    if (!getTrustedDeviceUserIds(req).includes(String(passkeyRow.user_id))) {
+      throw new HttpError(
+        403,
+        'DEVICE_NOT_TRUSTED',
+        'First sign-in on a new device requires your password.',
+      );
     }
 
     const userRow = normalizeRow<Record<string, unknown>>(

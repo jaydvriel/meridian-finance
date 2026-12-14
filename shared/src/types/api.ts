@@ -66,6 +66,7 @@ export interface SystemStatusResponse {
   fxSource: string;
   fxOverride: number | null;
   fhsaEligible: boolean;
+  trustedUserIds?: string[];
   demoGuest?: boolean;
 }
 

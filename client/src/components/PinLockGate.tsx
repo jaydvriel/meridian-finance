@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Fingerprint, Monitor, Moon, Sun } from 'lucide-react';
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
@@ -31,6 +31,7 @@ type GateMode = 'login' | 'register' | 'recover' | 'legacy';
 
 export function PinLockGate() {
   const {
+    systemStatus,
     authMode,
     authBootstrapRequired,
     multiUserEnabled,
@@ -90,6 +91,26 @@ export function PinLockGate() {
   const supportsBiometrics =
     typeof window !== 'undefined' && typeof window.PublicKeyCredential !== 'undefined';
 
+  const trustedUserIds = useMemo(
+    () => new Set(systemStatus?.trustedUserIds ?? []),
+    [systemStatus?.trustedUserIds],
+  );
+
+  const matchedProfile = useMemo(() => {
+    const trimmed = username.trim().toLowerCase();
+    if (!trimmed) return undefined;
+    return profiles.find((p) => p.username.toLowerCase() === trimmed);
+  }, [profiles, username]);
+
+  const isProfileTrusted = Boolean(matchedProfile && trustedUserIds.has(matchedProfile.id));
+  const hasAnyTrustedPasskeyProfile = useMemo(
+    () => profiles.some((p) => p.hasPasskey && trustedUserIds.has(p.id)),
+    [profiles, trustedUserIds],
+  );
+  const canShowBiometricButton =
+    supportsBiometrics &&
+    (matchedProfile ? Boolean(matchedProfile.hasPasskey && isProfileTrusted) : hasAnyTrustedPasskeyProfile);
+
   const autoPromptedRef = useRef<boolean>(false);
 
   const handleBiometricSignIn = useCallback(
@@ -133,13 +154,10 @@ export function PinLockGate() {
   useEffect(() => {
     if (autoPromptedRef.current) return;
     if (effectiveMode !== 'login' || !supportsBiometrics) return;
-    const trimmed = username.trim().toLowerCase();
-    if (!trimmed) return;
-    const matched = profiles.find((p) => p.username.toLowerCase() === trimmed);
-    if (!matched?.hasPasskey) return;
+    if (!matchedProfile?.hasPasskey || !isProfileTrusted) return;
     autoPromptedRef.current = true;
-    void handleBiometricSignIn(matched.username, { silent: true });
-  }, [effectiveMode, handleBiometricSignIn, profiles, supportsBiometrics, username]);
+    void handleBiometricSignIn(matchedProfile.username, { silent: true });
+  }, [effectiveMode, handleBiometricSignIn, isProfileTrusted, matchedProfile, supportsBiometrics]);
 
   const minUserPasswordLen = isCloud ? 6 : 4;
 
@@ -433,6 +451,9 @@ export function PinLockGate() {
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
                   {profiles.map((p) => {
                     const selected = username.trim().toLowerCase() === p.username.toLowerCase();
+                    const chipBiometricReady = Boolean(
+                      p.hasPasskey && supportsBiometrics && trustedUserIds.has(p.id),
+                    );
                     return (
                       <button
                         key={p.id}
@@ -442,13 +463,13 @@ export function PinLockGate() {
                         onClick={() => {
                           setUsername(p.username);
                           if (error) setError(null);
-                          if (p.hasPasskey && supportsBiometrics) {
+                          if (chipBiometricReady) {
                             void handleBiometricSignIn(p.username);
                           }
                         }}
                         disabled={submitting || biometricSubmitting}
                       >
-                        {p.hasPasskey ? <Fingerprint size={13} /> : null}
+                        {chipBiometricReady ? <Fingerprint size={13} /> : null}
                         <span>{p.displayName}</span>
                       </button>
                     );
@@ -479,14 +500,18 @@ export function PinLockGate() {
 
             <div className="field">
               <label htmlFor="meridian-login-password" className="field-label">
-                {isCloud ? 'Password / PIN' : 'Password / PIN (leave blank if none)'}
+                {isCloud || !isProfileTrusted ? 'Password / PIN' : 'Password / PIN (leave blank if none)'}
               </label>
               <input
                 id="meridian-login-password"
                 type="password"
                 autoComplete="current-password"
                 className="input"
-                placeholder={isCloud ? 'Enter your password or PIN' : 'Optional: leave blank for username-only'}
+                placeholder={
+                  isCloud || !isProfileTrusted
+                    ? 'Enter your password or PIN'
+                    : 'Optional: leave blank for username-only'
+                }
                 value={pin}
                 onChange={(e) => {
                   setPin(e.target.value);
@@ -494,6 +519,11 @@ export function PinLockGate() {
                 }}
                 disabled={submitting}
               />
+              {!isProfileTrusted && matchedProfile?.hasPasskey ? (
+                <span className="field-hint">
+                  First sign-in on a new device requires your password.
+                </span>
+              ) : null}
               {error ? (
                 <span className="field-error" role="alert">
                   {error}
@@ -510,7 +540,7 @@ export function PinLockGate() {
               {submitting ? 'Signing in…' : 'Sign In'}
             </button>
 
-            {supportsBiometrics && (
+            {canShowBiometricButton && (
               <button
                 type="button"
                 className="btn btn-secondary btn-lg"
