@@ -383,18 +383,22 @@ export function TransactionsPage() {
     accountFilter,
     categoryFilter,
     bucketFilter,
+    auditFilter,
     fromDate,
     toDate,
     includeTransfers,
   ]);
 
+  const refSeqRef = useRef(0);
   const loadReferenceData = useCallback(async () => {
+    const seq = ++refSeqRef.current;
     try {
       const [accRes, budgetRes, rulesRes] = await Promise.all([
         api.accounts.list(),
         api.budget.overview(),
         api.transactions.listRules(),
       ]);
+      if (seq !== refSeqRef.current) return;
       setAccounts(accRes.accounts);
       setBudgetCategories(budgetRes.categories);
       setRules(rulesRes.rules);
@@ -1060,6 +1064,7 @@ export function TransactionsPage() {
                   isRecurring: previousTx.isRecurring,
                   pending: previousTx.pending,
                   notes: previousTx.notes ?? null,
+                  auditTag: previousTx.auditTag ?? null,
                 },
               },
             ],
@@ -1099,6 +1104,7 @@ export function TransactionsPage() {
       isRecurring: deleteTxTarget.isRecurring,
       pending: deleteTxTarget.pending,
       notes: deleteTxTarget.notes ?? null,
+      auditTag: deleteTxTarget.auditTag ?? null,
     };
     const deletedLabel = `Delete "${deleteTxTarget.merchant || deleteTxTarget.description}"`;
     setDeletingTx(true);
@@ -1773,7 +1779,11 @@ export function TransactionsPage() {
                   onChange={(e) => {
                     const checked = e.target.checked;
                     setBulkIsTransfer(checked);
-                    if (checked) setBulkBucket('transfer');
+                    if (checked) {
+                      setBulkBucket('transfer');
+                    } else if (bulkBucket === 'transfer') {
+                      setBulkBucket('wants');
+                    }
                   }}
                 />
                 <span>Transfer</span>
@@ -2176,6 +2186,29 @@ export function TransactionsPage() {
                         <option value="review">Review</option>
                         <option value="okay">Okay</option>
                       </select>
+                      <button
+                        type="button"
+                        className={`tx-transfer-pill ${tx.isTransfer ? 'is-transfer' : ''}`}
+                        onClick={() => void handleToggleTransfer(tx)}
+                        disabled={isBusy}
+                        aria-pressed={tx.isTransfer}
+                        title={
+                          tx.transferPairId
+                            ? 'Paired internal transfer: click to unmark'
+                            : tx.isTransfer
+                              ? 'Marked as transfer: click to unmark'
+                              : 'Click to mark as internal transfer'
+                        }
+                      >
+                        <ArrowLeftRight size={12} />
+                        <span>
+                          {tx.isTransfer
+                            ? tx.transferPairId
+                              ? 'Paired'
+                              : 'Transfer'
+                            : 'Standard'}
+                        </span>
+                      </button>
                     </div>
                     <div className="mobile-list-actions">
                       <button
@@ -2294,11 +2327,13 @@ export function TransactionsPage() {
                   }}
                   required
                 >
-                  {visibleAccounts.map((acc) => (
-                    <option key={acc.id} value={acc.id}>
-                      {acc.name} ({acc.currency})
-                    </option>
-                  ))}
+                  {accounts
+                    .filter((acc) => !acc.isHidden || acc.id === txModal.accountId)
+                    .map((acc) => (
+                      <option key={acc.id} value={acc.id}>
+                        {acc.name} ({acc.currency}){acc.isHidden ? ' (Hidden)' : ''}
+                      </option>
+                    ))}
                 </select>
               </div>
 
@@ -2411,7 +2446,6 @@ export function TransactionsPage() {
                   placeholder="e.g., IGA EXTRA MARCHE RACHEL"
                   value={txModal.description}
                   onChange={(e) => setTxModal({ ...txModal, description: e.target.value })}
-                  required
                 />
               </div>
             </div>
@@ -2434,7 +2468,14 @@ export function TransactionsPage() {
                       ...txModal,
                       category: val,
                       bucket: mapped ?? txModal.bucket,
-                      isTransfer: mapped ? mapped === 'transfer' : txModal.isTransfer,
+                      isTransfer:
+                        mapped === 'transfer'
+                          ? true
+                          : mapped === 'savings'
+                            ? txModal.isTransfer
+                            : mapped
+                              ? false
+                              : txModal.isTransfer,
                     });
                   }}
                 />
@@ -2505,10 +2546,14 @@ export function TransactionsPage() {
                       ...txModal,
                       isTransfer: checked,
                       bucket: checked
-                        ? 'transfer'
-                        : txModal.direction === 'income'
-                          ? 'income'
-                          : 'wants',
+                        ? txModal.bucket === 'savings'
+                          ? 'savings'
+                          : 'transfer'
+                        : txModal.bucket === 'savings'
+                          ? 'savings'
+                          : txModal.direction === 'income'
+                            ? 'income'
+                            : 'wants',
                     });
                   }}
                 />
@@ -2723,7 +2768,14 @@ export function TransactionsPage() {
                             ...ruleForm,
                             category: val,
                             bucket: mapped ?? ruleForm.bucket,
-                            isTransfer: mapped ? mapped === 'transfer' : ruleForm.isTransfer,
+                            isTransfer:
+                              mapped === 'transfer'
+                                ? true
+                                : mapped === 'savings'
+                                  ? ruleForm.isTransfer
+                                  : mapped
+                                    ? false
+                                    : ruleForm.isTransfer,
                           });
                         }}
                       />

@@ -26,14 +26,24 @@ export function formatCurrency(
   const clean = Math.abs(amount) < 0.000001 ? 0 : amount;
   const minDigits = options.decimals ?? options.minimumFractionDigits ?? 2;
   const maxDigits = options.decimals ?? options.maximumFractionDigits ?? 2;
-  const code = currency === 'USD' ? 'USD' : 'CAD';
+  const code = (currency || 'CAD').toUpperCase();
 
-  const formattedAbs = new Intl.NumberFormat('en-CA', {
-    style: 'currency',
-    currency: code,
-    minimumFractionDigits: minDigits,
-    maximumFractionDigits: maxDigits,
-  }).format(Math.abs(clean));
+  let formattedAbs: string;
+  try {
+    formattedAbs = new Intl.NumberFormat('en-CA', {
+      style: 'currency',
+      currency: code,
+      minimumFractionDigits: minDigits,
+      maximumFractionDigits: maxDigits,
+    }).format(Math.abs(clean));
+  } catch {
+    formattedAbs = new Intl.NumberFormat('en-CA', {
+      style: 'currency',
+      currency: 'CAD',
+      minimumFractionDigits: minDigits,
+      maximumFractionDigits: maxDigits,
+    }).format(Math.abs(clean));
+  }
 
   let result = clean < 0 ? `-${formattedAbs}` : formattedAbs;
   if (options.signed && clean > 0) {
@@ -54,19 +64,29 @@ export function formatCompactCurrency(
   if (!Number.isFinite(amount)) return '—';
 
   const clean = Math.abs(amount) < 0.000001 ? 0 : amount;
-  const code = currency === 'USD' ? 'USD' : 'CAD';
+  const code = (currency || 'CAD').toUpperCase();
   const abs = Math.abs(clean);
 
   if (abs < 1000) {
     return formatCurrency(clean, code, { decimals: 0 });
   }
 
-  const formattedAbs = new Intl.NumberFormat('en-CA', {
-    style: 'currency',
-    currency: code,
-    notation: 'compact',
-    maximumFractionDigits: 1,
-  }).format(abs);
+  let formattedAbs: string;
+  try {
+    formattedAbs = new Intl.NumberFormat('en-CA', {
+      style: 'currency',
+      currency: code,
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(abs);
+  } catch {
+    formattedAbs = new Intl.NumberFormat('en-CA', {
+      style: 'currency',
+      currency: 'CAD',
+      notation: 'compact',
+      maximumFractionDigits: 1,
+    }).format(abs);
+  }
 
   return clean < 0 ? `-${formattedAbs}` : formattedAbs;
 }

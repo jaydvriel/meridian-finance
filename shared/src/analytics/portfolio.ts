@@ -101,17 +101,15 @@ export function enrichHoldings(
     const quote = findQuote(quotesBySymbol, h.symbol);
     const currentPrice =
       quote && Number.isFinite(quote.price) && quote.price >= 0 ? quote.price : h.avgCost;
-    const previousClose =
-      quote && Number.isFinite(quote.previousClose) && quote.previousClose > 0
-        ? quote.previousClose
-        : currentPrice;
+    const hasPreviousClose =
+      Boolean(quote) && Number.isFinite(quote!.previousClose) && quote!.previousClose > 0;
+    const previousClose = hasPreviousClose ? quote!.previousClose : currentPrice;
 
-    const dayChangePct =
-      previousClose > 0
-        ? round4(((currentPrice - previousClose) / previousClose) * 100)
-        : quote && Number.isFinite(quote.changePct)
-          ? round4(quote.changePct)
-          : 0;
+    const dayChangePct = hasPreviousClose
+      ? round4(((currentPrice - previousClose) / previousClose) * 100)
+      : quote && Number.isFinite(quote.changePct)
+        ? round4(quote.changePct)
+        : 0;
 
     const rawMarketValue = h.quantity * currentPrice;
     const rawCostBasis = h.quantity * h.avgCost;
@@ -404,7 +402,8 @@ export function computePerformanceSeries(
     .filter((p) => Number.isFinite(p.close) && p.close > 0)
     .sort((a, b) => a.date.localeCompare(b.date));
 
-  const basePortfolioVal = filtered[0].totalValueCad;
+  let portfolioBase: number | null =
+    filtered[0].totalValueCad > 0 ? filtered[0].totalValueCad : null;
 
   let spIdx = -1;
   let tsxIdx = -1;
@@ -429,9 +428,13 @@ export function computePerformanceSeries(
       tsxBase = tsxClose;
     }
 
+    if (portfolioBase === null && snap.totalValueCad > 0) {
+      portfolioBase = snap.totalValueCad;
+    }
+
     const portfolioReturnPct =
-      basePortfolioVal > 0
-        ? round4(((snap.totalValueCad - basePortfolioVal) / basePortfolioVal) * 100)
+      portfolioBase !== null && portfolioBase > 0
+        ? round4(((snap.totalValueCad - portfolioBase) / portfolioBase) * 100)
         : 0;
 
     const sp500ReturnPct =
@@ -478,6 +481,8 @@ export function computeRebalancePlan(
 
   const symbolMap = new Map<string, SymbolBucket>();
   for (const h of holdings) {
+    const upperSymbol = h.symbol.toUpperCase();
+    const bucketKey = `${upperSymbol}::${h.currency}`;
     const quote = findQuote(quotesBySymbol, h.symbol);
     const price =
       quote && Number.isFinite(quote.price) && quote.price > 0
@@ -486,12 +491,12 @@ export function computeRebalancePlan(
           ? h.currentPrice
           : h.avgCost;
 
-    const existing = symbolMap.get(h.symbol);
+    const existing = symbolMap.get(bucketKey);
     if (existing) {
       existing.currentValueCad += h.marketValueCad;
       existing.rawTargetWeight += h.targetWeight;
     } else {
-      symbolMap.set(h.symbol, {
+      symbolMap.set(bucketKey, {
         symbol: h.symbol,
         name: h.name,
         currency: h.currency,
@@ -502,11 +507,15 @@ export function computeRebalancePlan(
     }
   }
 
+  const normalizedOverrides = new Map<string, number>();
+  if (overrideTargets) {
+    for (const [key, value] of Object.entries(overrideTargets)) {
+      normalizedOverrides.set(key.toUpperCase(), value);
+    }
+  }
+
   const buckets = Array.from(symbolMap.values()).map((b) => {
-    const override =
-      overrideTargets && Object.prototype.hasOwnProperty.call(overrideTargets, b.symbol)
-        ? overrideTargets[b.symbol]
-        : undefined;
+    const override = normalizedOverrides.get(b.symbol.toUpperCase());
     const rawTarget =
       override !== undefined && Number.isFinite(override) ? Math.max(0, override) : Math.max(0, b.rawTargetWeight);
     return {
@@ -617,7 +626,7 @@ export function computeDividendSummary(
   const monthlyMap = new Map<string, number>();
 
   for (const act of dividendActivities) {
-    const amountCad = toCad(Math.abs(act.amount), act.currency, rate);
+    const amountCad = toCad(act.amount, act.currency, rate);
     if (act.date <= refDate) {
       if (act.date.startsWith(currentYearPrefix)) {
         ytdSum += amountCad;
@@ -625,10 +634,10 @@ export function computeDividendSummary(
       if (act.date > trailingStart) {
         trailing12mSum += amountCad;
       }
-    }
 
-    const monthKey = act.date.slice(0, 7);
-    monthlyMap.set(monthKey, (monthlyMap.get(monthKey) ?? 0) + amountCad);
+      const monthKey = act.date.slice(0, 7);
+      monthlyMap.set(monthKey, (monthlyMap.get(monthKey) ?? 0) + amountCad);
+    }
   }
 
   const monthlyDividends = Array.from(monthlyMap.entries())

@@ -13,7 +13,8 @@ import {
   mapHoldingRow,
   round2,
 } from './accounts.js';
-import { HttpError, resolveWorkspace } from './system.js';
+import { getAuthenticatedUser } from '../middleware/pinAuth.js';
+import { getLocalIsoDate, HttpError, resolveWorkspace } from './system.js';
 import {
   computeAllocations,
   computeDividendSummary,
@@ -117,7 +118,7 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
       typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : undefined,
     );
     const customRange = fromDate || toDate ? { from: fromDate, to: toDate } : undefined;
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
     const {
       accountsSummary,
@@ -193,7 +194,7 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
     ).map(mapSnapshotRow);
 
     if (workspace !== 'demo' && totalPortfolioCad > 0) {
-      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayIso = getLocalIsoDate();
       const lastSnap = snapshots.length > 0 ? snapshots[snapshots.length - 1] : null;
       const contributionsCad =
         lastSnap && lastSnap.contributionsCad > 0 && lastSnap.date < todayIso

@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
 import { mapTransactionRow } from './transactions.js';
 import { round2 } from './accounts.js';
-import { HttpError, resolveWorkspace } from './system.js';
+import { getLocalIsoDate, HttpError, resolveWorkspace } from './system.js';
 import {
   computeMonthlyBudgetSummary,
   computeSalarySummary,
@@ -146,7 +146,7 @@ export function resolveBudgetMonthAndAsOf(
       );
     }
     const normalizedPeriod = isYtd ? `${requestedMonth.slice(0, 4)}-YTD` : requestedMonth;
-    const today = new Date().toISOString().slice(0, 10);
+    const today = getLocalIsoDate();
     if (isRange && rangeMatch) {
       return { month: normalizedPeriod, asOfDate: rangeMatch[2]! };
     }
@@ -180,7 +180,7 @@ export function resolveBudgetMonthAndAsOf(
     return { month: '2026-12', asOfDate: '2026-12-11' };
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = getLocalIsoDate();
   return { month: today.slice(0, 7), asOfDate: today };
 }
 

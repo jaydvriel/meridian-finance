@@ -8,7 +8,8 @@ import {
   round2,
 } from './accounts.js';
 import { resolveBudgetMonthAndAsOf } from './budget.js';
-import { resolveWorkspace } from './system.js';
+import { getAuthenticatedUser } from '../middleware/pinAuth.js';
+import { getLocalIsoDate, resolveWorkspace } from './system.js';
 import { mapTransactionRow } from './transactions.js';
 import { computeMonthlyBudgetSummary } from '@shared/analytics/budget';
 import type {
@@ -46,7 +47,7 @@ export function createDashboardRouter(db: DatabaseSync): Router {
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
     const { accountsSummary, enrichedHoldings, accountsById } = loadWorkspaceAccountsAndSummary(
       db,
@@ -133,7 +134,7 @@ export function createDashboardRouter(db: DatabaseSync): Router {
     );
 
     const nonInvestAssetsCad = round2(totalAssetsCad - totalInvestmentsCad);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = getLocalIsoDate();
 
     let netWorthHistory: NetWorthHistoryPoint[] = [];
     if (snapshots.length > 0) {

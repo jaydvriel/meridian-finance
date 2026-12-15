@@ -11,6 +11,7 @@ import {
 } from '../services/categorizer.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { round2 } from './accounts.js';
+import { getAuthenticatedUser } from '../middleware/pinAuth.js';
 import { HttpError, resolveWorkspace } from './system.js';
 import { toCad } from '@shared/analytics/portfolio';
 import type {
@@ -126,7 +127,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const query = listQuerySchema.parse(req.query);
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
     const conditions: string[] = ['workspace = ?'];
     const params: SQLInputValue[] = [workspace];
@@ -293,7 +294,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const matchedRule = matchCategorizationRule(rules, body.description, body.merchant);
 
     const currency: Currency = body.currency ?? accountRow.currency;
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const amountCad = round2(toCad(body.amount, currency, fxRate));
 
     const merchant =
@@ -499,7 +500,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
 
     const nextAmount = body.amount ?? existing.amount;
     const nextCurrency = body.currency ?? existing.currency;
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const nextAmountCad =
       body.amount !== undefined || body.currency !== undefined
         ? round2(toCad(nextAmount, nextCurrency, fxRate))

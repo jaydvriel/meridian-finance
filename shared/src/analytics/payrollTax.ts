@@ -212,6 +212,40 @@ const PROVINCIAL_CONFIGS_2026: Record<string, ProvincialTaxConfig> = {
       { upTo: Infinity, rate: 0.19 },
     ],
   },
+  YT: {
+    name: 'Yukon',
+    bpa: 16_452,
+    lowestRate: 0.064,
+    brackets: [
+      { upTo: 58_523, rate: 0.064 },
+      { upTo: 117_045, rate: 0.09 },
+      { upTo: 181_440, rate: 0.109 },
+      { upTo: 500_000, rate: 0.128 },
+      { upTo: Infinity, rate: 0.15 },
+    ],
+  },
+  NT: {
+    name: 'Northwest Territories',
+    bpa: 18_198,
+    lowestRate: 0.059,
+    brackets: [
+      { upTo: 53_003, rate: 0.059 },
+      { upTo: 106_009, rate: 0.086 },
+      { upTo: 172_346, rate: 0.122 },
+      { upTo: Infinity, rate: 0.1405 },
+    ],
+  },
+  NU: {
+    name: 'Nunavut',
+    bpa: 19_659,
+    lowestRate: 0.04,
+    brackets: [
+      { upTo: 55_801, rate: 0.04 },
+      { upTo: 111_602, rate: 0.07 },
+      { upTo: 181_439, rate: 0.09 },
+      { upTo: Infinity, rate: 0.115 },
+    ],
+  },
 };
 
 function round2(n: number): number {
@@ -357,7 +391,7 @@ export function calculatePayrollDeductions(
   }
 
   const totalStatutoryAndTax = round2(federalTax + provincialTax + pensionPlan + ei + qpip);
-  const netPerPay = round2(Math.max(0, grossPerPay - totalStatutoryAndTax));
+  const netPerPay = round2(Math.max(0, grossPerPay - totalStatutoryAndTax - preTaxPerPay));
   const effectiveTaxRatePct =
     grossPerPay > 0 ? round2((totalStatutoryAndTax / grossPerPay) * 100) : 0;
 

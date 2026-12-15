@@ -159,11 +159,21 @@ function normalizeInputs(inputs: SimulationInputs): SimulationInputs {
     inflationPct: Math.max(-50, Number.isFinite(inputs.inflationPct) ? inputs.inflationPct : 0),
     horizonYears: clampHorizonYears(inputs.horizonYears),
     safeWithdrawalRatePct:
-      inputs.safeWithdrawalRatePct && inputs.safeWithdrawalRatePct > 0
+      inputs.safeWithdrawalRatePct !== undefined &&
+      Number.isFinite(inputs.safeWithdrawalRatePct) &&
+      inputs.safeWithdrawalRatePct > 0
         ? inputs.safeWithdrawalRatePct
         : 4.0,
-    startDate: inputs.startDate ?? '2026-12-11',
+    startDate: inputs.startDate ?? todayIsoDate(),
   };
+}
+
+function todayIsoDate(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export class DeterministicCompoundStrategy implements SimulationStrategy {
@@ -172,7 +182,7 @@ export class DeterministicCompoundStrategy implements SimulationStrategy {
   run(rawInputs: SimulationInputs): SimulationResult {
     const inputs = normalizeInputs(rawInputs);
     const totalMonths = inputs.horizonYears * 12;
-    const startDate = inputs.startDate ?? '2026-12-11';
+    const startDate = inputs.startDate ?? todayIsoDate();
 
     const monthlyReturnRate = Math.pow(1 + inputs.expectedReturnPct / 100, 1 / 12) - 1;
     const annualInflationRate = inputs.inflationPct / 100;
@@ -188,9 +198,6 @@ export class DeterministicCompoundStrategy implements SimulationStrategy {
     const baseContribution = inputs.monthlyContribution + inputs.extraMonthlySavings;
     const plannedDebtPayment = inputs.monthlyDebtPayment + inputs.extraDebtPayment;
     const trackCashSurplus = inputs.monthlyIncome > 0 || inputs.monthlyExpenses > 0;
-    const allocatedDebtBudget = startedWithDebt ? plannedDebtPayment : 0;
-    const monthlyCashDelta =
-      inputs.monthlyIncome - inputs.monthlyExpenses - baseContribution - allocatedDebtBudget;
 
     let debtFreeMonth: number | null = debt <= 0 ? 0 : null;
 
@@ -223,31 +230,58 @@ export class DeterministicCompoundStrategy implements SimulationStrategy {
 
     for (let month = 1; month <= totalMonths; month += 1) {
       let rolledOverDebtPayment = 0;
-
-      if (startedWithDebt) {
-        if (debt > 0) {
-          const interest = debt * monthlyDebtRate;
-          totalDebtInterestPaid += interest;
-          const balanceWithInterest = debt + interest;
-          const actualPayment = Math.min(balanceWithInterest, plannedDebtPayment);
-          debt = balanceWithInterest - actualPayment;
-          if (debt < 1e-6) {
-            debt = 0;
-          }
-          if (debt === 0 && debtFreeMonth === null) {
-            debtFreeMonth = month;
-          }
-          rolledOverDebtPayment = Math.max(0, plannedDebtPayment - actualPayment);
-        } else {
-          rolledOverDebtPayment = plannedDebtPayment;
-        }
-      }
+      let contributionThisMonth = 0;
 
       if (trackCashSurplus) {
-        cash = Math.max(0, cash + monthlyCashDelta);
+        let availableCash = Math.max(0, cash + inputs.monthlyIncome - inputs.monthlyExpenses);
+
+        if (startedWithDebt) {
+          if (debt > 0) {
+            const interest = debt * monthlyDebtRate;
+            totalDebtInterestPaid += interest;
+            const balanceWithInterest = debt + interest;
+            const desiredPayment = Math.min(balanceWithInterest, plannedDebtPayment);
+            const actualPayment = Math.min(desiredPayment, availableCash);
+            availableCash -= actualPayment;
+            debt = balanceWithInterest - actualPayment;
+            if (debt < 1e-6) {
+              debt = 0;
+            }
+            if (debt === 0 && debtFreeMonth === null) {
+              debtFreeMonth = month;
+            }
+            rolledOverDebtPayment = Math.max(0, plannedDebtPayment - desiredPayment);
+          } else {
+            rolledOverDebtPayment = plannedDebtPayment;
+          }
+        }
+
+        const desiredContribution = baseContribution + rolledOverDebtPayment;
+        contributionThisMonth = Math.min(desiredContribution, availableCash);
+        cash = Math.max(0, availableCash - contributionThisMonth);
+      } else {
+        if (startedWithDebt) {
+          if (debt > 0) {
+            const interest = debt * monthlyDebtRate;
+            totalDebtInterestPaid += interest;
+            const balanceWithInterest = debt + interest;
+            const actualPayment = Math.min(balanceWithInterest, plannedDebtPayment);
+            debt = balanceWithInterest - actualPayment;
+            if (debt < 1e-6) {
+              debt = 0;
+            }
+            if (debt === 0 && debtFreeMonth === null) {
+              debtFreeMonth = month;
+            }
+            rolledOverDebtPayment = Math.max(0, plannedDebtPayment - actualPayment);
+          } else {
+            rolledOverDebtPayment = plannedDebtPayment;
+          }
+        }
+
+        contributionThisMonth = baseContribution + rolledOverDebtPayment;
       }
 
-      const contributionThisMonth = baseContribution + rolledOverDebtPayment;
       invested = invested * (1 + monthlyReturnRate) + contributionThisMonth;
       cumulativeContributions += contributionThisMonth;
 

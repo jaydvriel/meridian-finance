@@ -341,13 +341,16 @@ export function AccountsPage() {
     skippedDuplicates: number;
   } | null>(null);
 
+  const fetchSeqRef = useRef(0);
   const fetchAllData = useCallback(async () => {
+    const seq = ++fetchSeqRef.current;
     try {
       const [acctRes, connRes, syncStatusRes] = await Promise.all([
         api.accounts.list(),
         api.connections.list(),
         api.connections.autoSyncStatus().catch(() => null),
       ]);
+      if (seq !== fetchSeqRef.current) return;
       setAccounts(acctRes.accounts);
       setRegisteredRooms(acctRes.registeredRooms);
       setEffectiveFx(acctRes.fxRate);
@@ -358,10 +361,13 @@ export function AccountsPage() {
         setAutoSyncStatus(syncStatusRes);
       }
     } catch (err) {
+      if (seq !== fetchSeqRef.current) return;
       if (err instanceof ApiError && err.code === 'PIN_LOCKED') return;
       notify(err instanceof Error ? err.message : 'Unable to load accounts', 'error');
     } finally {
-      setLoading(false);
+      if (seq === fetchSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [notify]);
 
@@ -1326,7 +1332,7 @@ export function AccountsPage() {
                     {group.items.map((acc) => {
                       const creditUtilPct =
                         acc.accountClass === 'credit' && acc.creditLimit && acc.creditLimit > 0
-                          ? Math.min(100, (Math.abs(acc.balance) / acc.creditLimit) * 100)
+                          ? (Math.abs(acc.balance) / acc.creditLimit) * 100
                           : null;
 
                       return (

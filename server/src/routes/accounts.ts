@@ -4,6 +4,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
+import { getAuthenticatedUser } from '../middleware/pinAuth.js';
 import { HttpError, resolveWorkspace } from './system.js';
 import { enrichHoldings, toCad } from '@shared/analytics/portfolio';
 import type {
@@ -255,7 +256,7 @@ export function createAccountsRouter(db: DatabaseSync): Router {
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
     const registeredRooms = getRegisteredRoomsSummary(db, workspace);
 
@@ -297,7 +298,7 @@ export function createAccountsRouter(db: DatabaseSync): Router {
       nowIso,
     );
 
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
     const created = accountsSummary.find((a) => a.id === id);
     if (!created) {
@@ -413,7 +414,7 @@ export function createAccountsRouter(db: DatabaseSync): Router {
       workspace,
     );
 
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
     const updated = accountsSummary.find((a) => a.id === id);
     if (!updated) {

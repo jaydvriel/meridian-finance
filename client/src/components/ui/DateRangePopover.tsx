@@ -267,7 +267,6 @@ export function DateRangePopover({
   const handleCalendarDayClick = (iso: string) => {
     if (!pickingStart) {
       setPickingStart(iso);
-      onChangeRange(iso, '');
       return;
     }
     if (iso < pickingStart) {

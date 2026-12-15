@@ -23,7 +23,7 @@ export function MoneyText({
   className = '',
 }: MoneyTextProps) {
   const formatted = compact
-    ? formatCompactCurrency(amount, currency)
+    ? `${signed && amount > 0.000001 ? '+' : ''}${formatCompactCurrency(amount, currency)}`
     : formatCurrency(amount, currency, {
         signed,
         decimals,

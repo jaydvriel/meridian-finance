@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, CreditCard, Landmark, RefreshCw } from 'lucide-react';
 import type { DashboardAccountSummary } from '@shared/types/api';
@@ -31,14 +31,17 @@ function subtypeLabel(subtype: DashboardAccountSummary['subtype']): string {
 }
 
 export function BankingPage() {
-  const { workspace, refreshKey, notify } = useApp();
+  const { workspace, refreshKey, fxRate, notify } = useApp();
   const [accounts, setAccounts] = useState<DashboardAccountSummary[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
+  const [effectiveFx, setEffectiveFx] = useState<number>(fxRate);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
 
+  const loadSeqRef = useRef(0);
   const loadData = useCallback(
     async (showSpinner = false) => {
+      const seq = ++loadSeqRef.current;
       if (showSpinner) setLoading(true);
       setRefreshing(true);
       try {
@@ -46,13 +49,20 @@ export function BankingPage() {
           api.accounts.list(workspace),
           api.transactions.list({ includeTransfers: false, limit: 15, offset: 0 }),
         ]);
+        if (seq !== loadSeqRef.current) return;
         setAccounts(accRes.accounts);
         setTransactions(txRes.transactions);
+        if (typeof accRes.fxRate === 'number' && Number.isFinite(accRes.fxRate) && accRes.fxRate > 0) {
+          setEffectiveFx(accRes.fxRate);
+        }
       } catch (err) {
+        if (seq !== loadSeqRef.current) return;
         notify(err instanceof ApiError ? err.message : 'Unable to load banking data', 'error');
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [notify, workspace],
@@ -72,7 +82,11 @@ export function BankingPage() {
     const totalCashCad = round2(cash.reduce((s, a) => s + a.totalValueCad, 0));
     const totalCreditOwedCad = round2(credit.reduce((s, a) => s + Math.abs(a.totalValueCad), 0));
     const totalCreditLimitCad = round2(
-      credit.reduce((s, a) => s + Math.max(0, a.creditLimit ?? 0), 0),
+      credit.reduce((s, a) => {
+        const limit = Math.max(0, a.creditLimit ?? 0);
+        const limitCad = a.currency !== 'CAD' ? limit * effectiveFx : limit;
+        return s + limitCad;
+      }, 0),
     );
     const availableCreditCad = round2(Math.max(0, totalCreditLimitCad - totalCreditOwedCad));
     const netLiquidCad = round2(totalCashCad - totalCreditOwedCad);
@@ -89,7 +103,7 @@ export function BankingPage() {
         netLiquidCad,
       },
     };
-  }, [accounts]);
+  }, [accounts, effectiveFx]);
 
   return (
     <div className="stack-lg">
@@ -244,7 +258,7 @@ export function BankingPage() {
                   {creditAccounts.map((acc) => {
                     const owed = Math.abs(acc.balance);
                     const limit = acc.creditLimit ?? 0;
-                    const utilPct = limit > 0 ? Math.min(100, (owed / limit) * 100) : null;
+                    const utilPct = limit > 0 ? (owed / limit) * 100 : null;
                     const fillClass =
                       utilPct !== null && utilPct >= 70
                         ? 'banking-util-fill is-negative'
@@ -292,7 +306,7 @@ export function BankingPage() {
                         {utilPct !== null ? (
                           <div className="stack-xs">
                             <div className="banking-util-bar">
-                              <div className={fillClass} style={{ width: `${utilPct}%` }} />
+                              <div className={fillClass} style={{ width: `${Math.min(100, utilPct)}%` }} />
                             </div>
                             <div className="banking-row-meta">
                               {formatPct(utilPct, false, 1)} used

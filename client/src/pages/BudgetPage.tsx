@@ -674,8 +674,10 @@ export function BudgetPage() {
     return parts.join(',');
   }, [excludeRemove, excludeReview]);
 
+  const budgetSeqRef = useRef(0);
   const loadBudgetData = useCallback(
     async (targetMonth: string, showSpinner = false) => {
+      const seq = ++budgetSeqRef.current;
       if (showSpinner) setLoading(true);
       setError(null);
       try {
@@ -683,13 +685,17 @@ export function BudgetPage() {
           api.budget.overview(targetMonth, excludeAuditParam || undefined),
           api.accounts.list(),
         ]);
+        if (seq !== budgetSeqRef.current) return;
         setOverview(budgetRes);
         setAccounts(accountsRes.accounts);
       } catch (err) {
+        if (seq !== budgetSeqRef.current) return;
         const msg = err instanceof ApiError ? err.message : 'Unable to load budget overview';
         setError(msg);
       } finally {
-        setLoading(false);
+        if (seq === budgetSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [excludeAuditParam],
@@ -830,7 +836,7 @@ export function BudgetPage() {
         }));
       }
     },
-    [],
+    [defaultAsOfDate],
   );
 
   const toggleCategoryExpand = useCallback(
@@ -1219,6 +1225,10 @@ export function BudgetPage() {
   };
 
   const commitInlineLimitEdit = async (catId: string) => {
+    if (inlineLimitValue.trim() === '') {
+      notify('Monthly limit must be a non-negative dollar amount.', 'error');
+      return;
+    }
     const parsed = Number(inlineLimitValue);
     if (!Number.isFinite(parsed) || parsed < 0) {
       notify('Monthly limit must be a non-negative dollar amount.', 'error');
@@ -1926,7 +1936,7 @@ export function BudgetPage() {
             const removeCount = audit?.removeCount ?? 0;
             const reviewCad = audit?.reviewCad ?? 0;
             const reviewCount = audit?.reviewCount ?? 0;
-            const projectedAfterCuts = Math.max(0, round2(totalBudgeted - removeCad));
+            const projectedAfterCuts = Math.max(0, round2(totalSpent - removeCad));
 
             return (
               <section className="card" aria-label="Next-Month Cuts audit summary">
@@ -1937,8 +1947,8 @@ export function BudgetPage() {
                       <span style={{ fontSize: '0.875rem', color: 'var(--text-secondary)' }}>
                         {removeCount > 0 || reviewCount > 0 ? (
                           <>
-                            Cutting flagged items lowers this period&rsquo;s budget from{' '}
-                            <MoneyText amount={totalBudgeted} /> to{' '}
+                            Cutting flagged items lowers this period&rsquo;s spending from{' '}
+                            <MoneyText amount={totalSpent} /> to{' '}
                             <strong className="text-positive">
                               <MoneyText amount={projectedAfterCuts} />
                             </strong>
@@ -2756,9 +2766,11 @@ export function BudgetPage() {
                                 type="button"
                                 className="btn btn-ghost btn-sm"
                                 style={{ height: 26, fontSize: '0.75rem', padding: '0 8px' }}
-                                onClick={() =>
-                                  navigate(`/transactions?category=${encodeURIComponent(cat.name)}`)
-                                }
+                                onClick={() => {
+                                  const { from, to } = getBudgetPeriodBounds(month, defaultAsOfDate);
+                                  const params = new URLSearchParams({ category: cat.name, from, to });
+                                  navigate(`/transactions?${params.toString()}`);
+                                }}
                               >
                                 View in Transactions →
                               </button>

@@ -361,12 +361,14 @@ export function InvestmentsPage() {
   const [serverRebalancePlan, setServerRebalancePlan] =
     useState<RebalanceCalculateResponse | null>(null);
 
+  const overviewSeqRef = useRef(0);
   const loadOverview = useCallback(
     async (
       targetRange: TimeRange,
       isInitialOrWorkspaceSwitch: boolean,
       customRange?: { from?: string; to?: string },
     ) => {
+      const seq = ++overviewSeqRef.current;
       if (isInitialOrWorkspaceSwitch) {
         setLoading(true);
       } else {
@@ -376,14 +378,18 @@ export function InvestmentsPage() {
 
       try {
         const overview = await api.investments.overview(targetRange, customRange);
+        if (seq !== overviewSeqRef.current) return;
         setData(overview);
         setServerRebalancePlan(null);
       } catch (err) {
+        if (seq !== overviewSeqRef.current) return;
         const msg = err instanceof ApiError ? err.message : 'Unable to load investments overview.';
         setError(msg);
       } finally {
-        setLoading(false);
-        setFetchingRange(false);
+        if (seq === overviewSeqRef.current) {
+          setLoading(false);
+          setFetchingRange(false);
+        }
       }
     },
     [],
@@ -407,7 +413,7 @@ export function InvestmentsPage() {
     const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
     void loadOverview(range, data === null, customRange);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range, customFrom, customTo, refreshKey]);
+  }, [range, customFrom, customTo, refreshKey, workspace]);
 
   // Sync draft target weights per symbol whenever holdings refresh
   const symbolHoldingSummary = useMemo(() => {
@@ -982,11 +988,20 @@ export function InvestmentsPage() {
       notify('Saved portfolio target weights', 'success');
       setWeightsDirty(false);
       await loadOverview(range, false);
-      const calc = await api.investments.calculateRebalance({
-        contributionCad: parsedContributionCad,
-        allowSells: rebalanceMode === 'full',
-      });
-      setServerRebalancePlan(calc);
+      try {
+        const calc = await api.investments.calculateRebalance({
+          contributionCad: parsedContributionCad,
+          allowSells: rebalanceMode === 'full',
+        });
+        setServerRebalancePlan(calc);
+      } catch (calcErr) {
+        notify(
+          calcErr instanceof Error
+            ? `Target weights saved, but rebalance calculation failed: ${calcErr.message}`
+            : 'Target weights saved, but rebalance calculation failed',
+          'warning',
+        );
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save target weights', 'error');
     } finally {

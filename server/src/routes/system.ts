@@ -104,6 +104,20 @@ export function upsertSetting(db: DatabaseSync, key: string, value: string): voi
   ).run(key, value, nowIso);
 }
 
+export function getLocalIsoDate(date = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(date);
+}
+
+function parseTransports(raw: unknown): AuthenticatorTransport[] | undefined {
+  if (!raw || typeof raw !== 'string') return undefined;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AuthenticatorTransport[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function userLiveWorkspace(userId: string): Workspace {
   return `u:${userId}:live` as Workspace;
 }
@@ -138,7 +152,7 @@ function toUserProfile(user: AuthenticatedUser): UserProfile {
   };
 }
 
-function listUserProfiles(db: DatabaseSync): UserProfile[] {
+function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): UserProfile[] {
   return normalizeRows<Record<string, unknown>>(
     db
       .prepare(
@@ -155,16 +169,24 @@ function listUserProfiles(db: DatabaseSync): UserProfile[] {
          ORDER BY u.created_at ASC, LOWER(u.username) ASC`,
       )
       .all() as Record<string, unknown>[],
-  ).map((r) => ({
-    id: String(r.id),
-    username: String(r.username),
-    displayName: String(r.display_name),
-    recoveryPhone: r.recovery_phone ? String(r.recovery_phone) : null,
-    recoveryEmail: r.recovery_email ? String(r.recovery_email) : null,
-    isAdmin: Boolean(r.is_admin),
-    hasPasskey: Boolean(r.has_passkey),
-    createdAt: String(r.created_at),
-  }));
+  ).map((r) => {
+    const id = String(r.id);
+    const canSeeRecovery = Boolean(viewer && (viewer.isAdmin || viewer.id === id));
+    return {
+      id,
+      username: String(r.username),
+      displayName: String(r.display_name),
+      ...(canSeeRecovery
+        ? {
+            recoveryPhone: r.recovery_phone ? String(r.recovery_phone) : null,
+            recoveryEmail: r.recovery_email ? String(r.recovery_email) : null,
+          }
+        : {}),
+      isAdmin: Boolean(r.is_admin),
+      hasPasskey: Boolean(r.has_passkey),
+      createdAt: String(r.created_at),
+    };
+  });
 }
 
 export function resolveWorkspace(db: DatabaseSync, req: Request): Workspace {
@@ -256,7 +278,7 @@ export function buildSystemStatus(
   const currentUser = resolvedUser ? toUserProfile(resolvedUser) : null;
   const profiles =
     !demoGuest && multiUserEnabled && (authMode === 'local' || currentUser !== null)
-      ? listUserProfiles(db)
+      ? listUserProfiles(db, resolvedUser)
       : [];
 
   const fhsaSettingKey = resolvedUser ? `fhsa_eligible_${resolvedUser.id}` : 'fhsa_eligible';
@@ -336,6 +358,7 @@ function clearSessionCookie(req: Request, res: Response): void {
 }
 
 function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPayload {
+  const publicWorkspace = toPublicWorkspace(workspace);
   const theme: ThemeMode = readSetting(db, 'theme') === 'dark' ? 'dark' : 'light';
   const privacyBlur = readSetting(db, 'privacy_blur') === '1';
   const fxOverrideRaw = readSetting(db, 'fx_override');
@@ -354,7 +377,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): Account => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       connectionId: r.connection_id ? String(r.connection_id) : null,
       externalAccountId: r.external_account_id ? String(r.external_account_id) : null,
       institution: String(r.institution),
@@ -384,7 +407,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): Transaction => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       accountId: String(r.account_id),
       externalTxId: r.external_tx_id ? String(r.external_tx_id) : null,
       date: String(r.date),
@@ -415,7 +438,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): Holding => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       accountId: String(r.account_id),
       symbol: String(r.symbol),
       name: String(r.name),
@@ -440,7 +463,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): InvestmentActivity => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       accountId: String(r.account_id),
       date: String(r.date),
       type: r.type as InvestmentActivity['type'],
@@ -464,7 +487,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): PortfolioSnapshot => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       date: String(r.date),
       totalValueCad: Number(r.total_value_cad),
       contributionsCad: Number(r.contributions_cad),
@@ -481,7 +504,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): SalaryProfile => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       name: String(r.name),
       payFrequency: r.pay_frequency as SalaryProfile['payFrequency'],
       grossPerPay: Number(r.gross_per_pay),
@@ -500,7 +523,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): BudgetCategory => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       name: String(r.name),
       bucket: r.bucket as BudgetCategory['bucket'],
       monthlyLimit: Number(r.monthly_limit),
@@ -518,7 +541,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): CategorizationRule => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       pattern: String(r.pattern),
       matchType: r.match_type as CategorizationRule['matchType'],
       category: String(r.category),
@@ -538,7 +561,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): RecurringItem => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       name: String(r.name),
       merchant: String(r.merchant),
       amount: Number(r.amount),
@@ -563,7 +586,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): SavingsGoal => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       name: String(r.name),
       targetAmount: Number(r.target_amount),
       currentAmount: Number(r.current_amount),
@@ -583,7 +606,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): RegisteredRoom => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       taxYear: Number(r.tax_year),
       accountType: r.account_type as RegisteredRoom['accountType'],
       annualLimit: Number(r.annual_limit),
@@ -602,7 +625,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   ).map(
     (r): PlanningScenario => ({
       id: String(r.id),
-      workspace,
+      workspace: publicWorkspace,
       name: String(r.name),
       description: String(r.description),
       monthlyIncome: Number(r.monthly_income),
@@ -631,7 +654,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
   return {
     version: 1,
     exportedAt: new Date().toISOString(),
-    workspace,
+    workspace: publicWorkspace,
     preferences: {
       theme,
       privacyBlur,
@@ -1011,8 +1034,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
         upsertSetting(db, `fhsa_eligible_${user.id}`, body.fhsaEligible ? '1' : '0');
         db.prepare(
           `UPDATE accounts SET is_hidden = ?, updated_at = ?
-           WHERE subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%'`,
-        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString());
+           WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
+        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString(), userLiveWorkspace(user.id));
       }
 
       const updatedUser: AuthenticatedUser = {
@@ -1036,11 +1059,12 @@ export function createSystemRouter(db: DatabaseSync): Router {
         upsertSetting(db, 'fx_override', body.fxOverride === null ? 'null' : String(body.fxOverride));
       }
       if (body.fhsaEligible !== undefined) {
+        const ws = resolveWorkspace(db, req);
         upsertSetting(db, 'fhsa_eligible', body.fhsaEligible ? '1' : '0');
         db.prepare(
           `UPDATE accounts SET is_hidden = ?, updated_at = ?
-           WHERE subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%'`,
-        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString());
+           WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
+        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString(), ws);
       }
     });
 
@@ -1547,9 +1571,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       attestationType: 'none',
       excludeCredentials: existingRows.map((row) => ({
         id: row.credential_id,
-        transports: row.transports
-          ? (JSON.parse(row.transports) as AuthenticatorTransport[])
-          : undefined,
+        transports: parseTransports(row.transports),
       })),
       authenticatorSelection: {
         authenticatorAttachment: 'platform',
@@ -1616,8 +1638,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
     db.prepare(
       `INSERT INTO passkeys (
          id, user_id, credential_id, public_key, counter, transports,
-         device_type, backed_up, label, created_at, last_used_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         device_type, backed_up, label, rp_id, created_at, last_used_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       passkeyId,
       user.id,
@@ -1628,6 +1650,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       credentialDeviceType ?? null,
       credentialBackedUp ? 1 : 0,
       label,
+      pending.rpID,
       nowIso,
       nowIso,
     );
@@ -1693,54 +1716,50 @@ export function createSystemRouter(db: DatabaseSync): Router {
           .prepare(`SELECT id FROM users WHERE LOWER(username) = LOWER(?)`)
           .get(body.username) as Record<string, unknown> | undefined,
       );
-      if (targetUser) {
-        if (!trustedIds.includes(targetUser.id)) {
-          throw new HttpError(
-            403,
-            'DEVICE_NOT_TRUSTED',
-            'First sign-in on a new device requires your password.',
-          );
-        }
-        const userKeys = normalizeRows<{ credential_id: string; transports: string | null }>(
-          db
-            .prepare(`SELECT credential_id, transports FROM passkeys WHERE user_id = ?`)
-            .all(targetUser.id) as Record<string, unknown>[],
+      if (!targetUser || !trustedIds.includes(targetUser.id)) {
+        throw new HttpError(
+          403,
+          'DEVICE_NOT_TRUSTED',
+          'First sign-in on a new device requires your password.',
         );
-        if (userKeys.length === 0) {
-          throw new HttpError(
-            404,
-            'NO_PASSKEY',
-            'No Face ID or fingerprint passkey is registered for this profile yet. Sign in and enable it in Settings.',
-          );
-        }
-        allowCredentials = userKeys.map((row) => ({
-          id: row.credential_id,
-          transports: row.transports
-            ? (JSON.parse(row.transports) as AuthenticatorTransport[])
-            : undefined,
-        }));
       }
+      const userKeys = normalizeRows<{ credential_id: string; transports: string | null }>(
+        db
+          .prepare(
+            `SELECT credential_id, transports FROM passkeys WHERE user_id = ? AND (rp_id = ? OR rp_id IS NULL)`,
+          )
+          .all(targetUser.id, rpID) as Record<string, unknown>[],
+      );
+      if (userKeys.length === 0) {
+        throw new HttpError(
+          404,
+          'NO_PASSKEY',
+          'No Face ID or fingerprint passkey is registered for this profile on this domain yet. Sign in and enable it in Settings.',
+        );
+      }
+      allowCredentials = userKeys.map((row) => ({
+        id: row.credential_id,
+        transports: parseTransports(row.transports),
+      }));
     } else {
       const placeholders = trustedIds.map(() => '?').join(', ');
       const trustedKeys = normalizeRows<{ credential_id: string; transports: string | null }>(
         db
           .prepare(
-            `SELECT credential_id, transports FROM passkeys WHERE user_id IN (${placeholders})`,
+            `SELECT credential_id, transports FROM passkeys WHERE user_id IN (${placeholders}) AND (rp_id = ? OR rp_id IS NULL)`,
           )
-          .all(...trustedIds) as Record<string, unknown>[],
+          .all(...trustedIds, rpID) as Record<string, unknown>[],
       );
       if (trustedKeys.length === 0) {
         throw new HttpError(
           404,
           'NO_PASSKEY',
-          'No Face ID or fingerprint passkey is registered for this profile yet. Sign in and enable it in Settings.',
+          'No Face ID or fingerprint passkey is registered for this profile on this domain yet. Sign in and enable it in Settings.',
         );
       }
       allowCredentials = trustedKeys.map((row) => ({
         id: row.credential_id,
-        transports: row.transports
-          ? (JSON.parse(row.transports) as AuthenticatorTransport[])
-          : undefined,
+        transports: parseTransports(row.transports),
       }));
     }
 
@@ -1823,9 +1842,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
         id: String(passkeyRow.credential_id),
         publicKey: new Uint8Array(Buffer.from(String(passkeyRow.public_key), 'base64url')),
         counter: Number(passkeyRow.counter ?? 0),
-        transports: passkeyRow.transports
-          ? (JSON.parse(String(passkeyRow.transports)) as AuthenticatorTransport[])
-          : undefined,
+        transports: parseTransports(passkeyRow.transports),
       },
       requireUserVerification: false,
     });
@@ -1872,9 +1889,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.json(payload);
   });
 
-  router.get('/users', (_req, res) => {
+  router.get('/users', (req, res) => {
+    const viewer = getAuthenticatedUser(req, db);
     const payload: UsersListResponse = {
-      users: listUserProfiles(db),
+      users: listUserProfiles(db, viewer),
     };
     res.json(payload);
   });
@@ -2010,7 +2028,12 @@ export function createSystemRouter(db: DatabaseSync): Router {
       for (const table of scopedTables) {
         db.prepare(`DELETE FROM ${table} WHERE workspace = ?`).run(targetWs);
       }
-      db.prepare(`DELETE FROM app_settings WHERE key = ?`).run(`snaptrade_user_${targetWs}`);
+      db.prepare(`DELETE FROM app_settings WHERE key IN (?, ?, ?, ?)`).run(
+        `snaptrade_user_${targetWs}`,
+        `theme_mode_${targetId}`,
+        `fhsa_eligible_${targetId}`,
+        `stock_watchlist_${targetWs}`,
+      );
       db.prepare(`DELETE FROM users WHERE id = ?`).run(targetId);
     });
 
@@ -2063,7 +2086,11 @@ export function createSystemRouter(db: DatabaseSync): Router {
       })
       .parse(req.body);
 
-    const targetWorkspace = body.targetWorkspace ?? resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const targetWorkspace: Workspace =
+      body.targetWorkspace === 'live' && user
+        ? userLiveWorkspace(user.id)
+        : (body.targetWorkspace ?? resolveWorkspace(db, req));
     const { payload, mode } = body;
     const crossWorkspace = targetWorkspace !== payload.workspace;
 
@@ -2660,7 +2687,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
         );
       }
 
-      if (mode === 'replace' && payload.preferences) {
+      if (mode === 'replace' && payload.preferences && targetWorkspace === 'live') {
         upsertSetting(db, 'theme', payload.preferences.theme);
         upsertSetting(db, 'privacy_blur', payload.preferences.privacyBlur ? '1' : '0');
         upsertSetting(
@@ -2685,7 +2712,18 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.json(response);
   });
 
-  router.get('/backup/sqlite', (_req, res) => {
+  router.get('/backup/sqlite', (req, res) => {
+    if (hasUsers(db)) {
+      const user = getAuthenticatedUser(req, db);
+      if (!user?.isAdmin) {
+        throw new HttpError(
+          403,
+          'FORBIDDEN',
+          'Only administrators can download the raw SQLite database backup',
+        );
+      }
+    }
+
     if (isInMemoryDatabase(db)) {
       throw new HttpError(
         400,

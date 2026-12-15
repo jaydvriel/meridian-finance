@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Area,
   AreaChart,
@@ -62,7 +62,15 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
-function defaultsToSimulationInputs(d: PlannerDefaultsResponse): SimulationInputs {
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function defaultsToSimulationInputs(d: PlannerDefaultsResponse, workspace: 'demo' | 'live'): SimulationInputs {
   const currentCashCad = round2(d.currentNetWorth - d.currentInvested + d.currentDebt);
   const firstScenario = d.scenarios[0];
   return {
@@ -80,7 +88,7 @@ function defaultsToSimulationInputs(d: PlannerDefaultsResponse): SimulationInput
     inflationPct: 2.1,
     horizonYears: 20,
     safeWithdrawalRatePct: 4.0,
-    startDate: '2026-12-11',
+    startDate: workspace === 'demo' ? '2026-12-11' : getLocalTodayIso(),
     tfsaAnnualContribution:
       d.registeredRooms.find((r) => r.accountType === 'tfsa')?.ytdContributions ?? 0,
     rrspAnnualContribution:
@@ -164,7 +172,7 @@ function PlannerChartTooltip({ active, payload, currentAge }: PlannerTooltipProp
 }
 
 export function PlannerPage() {
-  const { refreshKey, notify } = useApp();
+  const { workspace, refreshKey, notify } = useApp();
 
   const [defaults, setDefaults] = useState<PlannerDefaultsResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -189,15 +197,18 @@ export function PlannerPage() {
   const [deleteTarget, setDeleteTarget] = useState<PlanningScenario | null>(null);
   const [deletingScenario, setDeletingScenario] = useState<boolean>(false);
 
+  const loadSeqRef = useRef(0);
   const loadDefaults = useCallback(async (preserveEdits = false) => {
+    const seq = ++loadSeqRef.current;
     setLoading((prev) => (preserveEdits ? prev : true));
     setError(null);
     try {
       const res = await api.planner.defaults();
+      if (seq !== loadSeqRef.current) return;
       setDefaults(res);
 
       if (!preserveEdits) {
-        const baseInputs = defaultsToSimulationInputs(res);
+        const baseInputs = defaultsToSimulationInputs(res, workspace);
         setInputs(baseInputs);
         setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
         setRetirementSpendingSynced(true);
@@ -218,11 +229,14 @@ export function PlannerPage() {
         );
       }
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       setError(err instanceof ApiError ? err.message : 'Unable to load planning defaults.');
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [workspace]);
 
   useEffect(() => {
     void loadDefaults(false);
@@ -324,7 +338,7 @@ export function PlannerPage() {
 
   const handleLoadScenario = (scenario: PlanningScenario) => {
     const nextInputs = scenarioToSimulationInputs(scenario, {
-      startDate: '2026-12-11',
+      startDate: workspace === 'demo' ? '2026-12-11' : getLocalTodayIso(),
     });
     setInputs(nextInputs);
     setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
@@ -335,7 +349,7 @@ export function PlannerPage() {
 
   const handleResetToDefaults = () => {
     if (!defaults) return;
-    const baseInputs = defaultsToSimulationInputs(defaults);
+    const baseInputs = defaultsToSimulationInputs(defaults, workspace);
     setInputs(baseInputs);
     setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
     setRetirementSpendingSynced(true);

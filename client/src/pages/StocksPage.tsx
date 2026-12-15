@@ -357,7 +357,7 @@ export function StocksPage() {
   const [watchlistQuotes, setWatchlistQuotes] = useState<Record<string, StockBatchQuote>>({});
   useEffect(() => {
     const localRaw = readRawLocalWatchlist(workspace);
-    setWatchlist(localRaw && localRaw.length > 0 ? localRaw : DEFAULT_WATCHLIST);
+    setWatchlist(localRaw !== null ? localRaw : DEFAULT_WATCHLIST);
     let cancelled = false;
     api.stocks
       .getWatchlist()
@@ -366,7 +366,7 @@ export function StocksPage() {
         if (res.configured && Array.isArray(res.symbols)) {
           setWatchlist(res.symbols);
           saveWatchlist(workspace, res.symbols);
-        } else if (localRaw) {
+        } else if (localRaw !== null) {
           // Seed server once from this device's existing local watchlist
           void api.stocks.saveWatchlist(localRaw).catch(() => {});
         }
@@ -378,6 +378,16 @@ export function StocksPage() {
       cancelled = true;
     };
   }, [workspace, refreshKey]);
+
+  const retryTimersRef = useRef<number[]>([]);
+  useEffect(() => {
+    return () => {
+      for (const timerId of retryTimersRef.current) {
+        window.clearTimeout(timerId);
+      }
+      retryTimersRef.current = [];
+    };
+  }, [workspace]);
 
   const loadWatchlistQuotes = useCallback(async (symbols: string[], allowRetry = true) => {
     if (symbols.length === 0) {
@@ -396,16 +406,20 @@ export function StocksPage() {
       if (allowRetry) {
         const missing = symbols.filter((s) => !map[s.toUpperCase()]);
         if (missing.length > 0) {
-          window.setTimeout(() => {
+          const id = window.setTimeout(() => {
+            retryTimersRef.current = retryTimersRef.current.filter((t) => t !== id);
             void loadWatchlistQuotes(missing, false);
           }, 1200);
+          retryTimersRef.current.push(id);
         }
       }
     } catch {
       if (allowRetry) {
-        window.setTimeout(() => {
+        const id = window.setTimeout(() => {
+          retryTimersRef.current = retryTimersRef.current.filter((t) => t !== id);
           void loadWatchlistQuotes(symbols, false);
         }, 1200);
+        retryTimersRef.current.push(id);
       }
     }
   }, []);
@@ -418,38 +432,31 @@ export function StocksPage() {
   const toggleWatchlistSymbol = (sym: string) => {
     const clean = sym.trim().toUpperCase();
     if (!clean) return;
-    setWatchlist((prev) => {
-      const exists = prev.includes(clean);
-      const next = exists ? prev.filter((s) => s !== clean) : [clean, ...prev];
-      persistWatchlist(workspace, next);
-      notify(
-        exists ? `Removed ${clean} from Watchlist.` : `Added ${clean} to Watchlist.`,
-        'info',
-      );
-      return next;
-    });
+    const exists = watchlist.includes(clean);
+    const next = exists ? watchlist.filter((s) => s !== clean) : [clean, ...watchlist];
+    setWatchlist(next);
+    persistWatchlist(workspace, next);
+    notify(
+      exists ? `Removed ${clean} from Watchlist.` : `Added ${clean} to Watchlist.`,
+      'info',
+    );
   };
   const toggleWatchlist = () => toggleWatchlistSymbol(activeSymbol);
 
   const removeFromWatchlist = (sym: string) => {
-    setWatchlist((prev) => {
-      const next = prev.filter((s) => s !== sym);
-      persistWatchlist(workspace, next);
-      notify(`Removed ${sym} from Watchlist.`, 'info');
-      return next;
-    });
+    const next = watchlist.filter((s) => s !== sym);
+    setWatchlist(next);
+    persistWatchlist(workspace, next);
+    notify(`Removed ${sym} from Watchlist.`, 'info');
   };
 
   const addToWatchlist = (sym: string) => {
     const clean = sym.trim().toUpperCase();
-    if (!clean) return;
-    setWatchlist((prev) => {
-      if (prev.includes(clean)) return prev;
-      const next = [clean, ...prev];
-      persistWatchlist(workspace, next);
-      notify(`Added ${clean} to Watchlist.`, 'info');
-      return next;
-    });
+    if (!clean || watchlist.includes(clean)) return;
+    const next = [clean, ...watchlist];
+    setWatchlist(next);
+    persistWatchlist(workspace, next);
+    notify(`Added ${clean} to Watchlist.`, 'info');
   };
 
   // Drag-and-slide reorder state for watchlist pills
@@ -497,6 +504,9 @@ export function StocksPage() {
     });
   };
 
+  const watchlistRef = useRef(watchlist);
+  watchlistRef.current = watchlist;
+
   const isWatchDragging = watchDrag !== null;
   useEffect(() => {
     if (!isWatchDragging) return;
@@ -541,21 +551,19 @@ export function StocksPage() {
     const finishDrag = () => {
       const cur = watchDragRef.current;
       if (cur && cur.active && cur.targetIndex !== cur.startIndex) {
-        setWatchlist((prev) => {
-          if (
-            cur.startIndex < 0 ||
-            cur.startIndex >= prev.length ||
-            cur.targetIndex < 0 ||
-            cur.targetIndex >= prev.length
-          ) {
-            return prev;
-          }
+        const prev = watchlistRef.current;
+        if (
+          cur.startIndex >= 0 &&
+          cur.startIndex < prev.length &&
+          cur.targetIndex >= 0 &&
+          cur.targetIndex < prev.length
+        ) {
           const next = [...prev];
           const [moved] = next.splice(cur.startIndex, 1);
           next.splice(cur.targetIndex, 0, moved);
+          setWatchlist(next);
           persistWatchlist(workspace, next);
-          return next;
-        });
+        }
       }
       setWatchDrag(null);
       if (cur?.active) {
@@ -732,6 +740,7 @@ export function StocksPage() {
     };
   }, [searchQuery, region]);
 
+  const quoteSeqRef = useRef(0);
   const loadQuote = useCallback(
     async (
       symbol: string,
@@ -739,6 +748,7 @@ export function StocksPage() {
       customRange?: { from?: string; to?: string },
       silent = false,
     ) => {
+      const seq = ++quoteSeqRef.current;
       if (silent) {
         setRefreshing(true);
       } else {
@@ -748,12 +758,16 @@ export function StocksPage() {
       setDragState(null);
       try {
         const res = await api.stocks.quote(symbol, targetRange, customRange);
+        if (seq !== quoteSeqRef.current) return;
         setQuote(res);
       } catch (err) {
+        if (seq !== quoteSeqRef.current) return;
         setError(err instanceof ApiError ? err.message : `Unable to load quote for ${symbol}.`);
       } finally {
-        setLoading(false);
-        setRefreshing(false);
+        if (seq === quoteSeqRef.current) {
+          setLoading(false);
+          setRefreshing(false);
+        }
       }
     },
     [],
@@ -1518,7 +1532,10 @@ export function StocksPage() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={() => void loadQuote(activeSymbol, range)}
+                  onClick={() => {
+                    const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
+                    void loadQuote(activeSymbol, range, customRange);
+                  }}
                 >
                   Retry
                 </button>

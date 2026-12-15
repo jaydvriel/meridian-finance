@@ -76,7 +76,23 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = REQUEST_TIMEOUT_
   }
 }
 
-export function getEffectiveFxRate(db: DatabaseSync): EffectiveFxRate {
+export function getEffectiveFxRate(
+  db: DatabaseSync,
+  userOverride?: number | null,
+): EffectiveFxRate {
+  if (
+    userOverride !== null &&
+    userOverride !== undefined &&
+    Number.isFinite(userOverride) &&
+    userOverride > 0
+  ) {
+    return {
+      rate: userOverride,
+      source: 'manual',
+      override: userOverride,
+    };
+  }
+
   const settingRow = normalizeRow<{ value: string }>(
     db.prepare(`SELECT value FROM app_settings WHERE key = 'fx_override'`).get() as
       | Record<string, unknown>

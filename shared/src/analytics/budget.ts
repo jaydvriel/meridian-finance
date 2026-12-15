@@ -97,12 +97,15 @@ export function computeSalarySummary(profile: SalaryProfile | null): SalarySumma
   );
   const deductionsPerPay =
     employeeDeductions.length > 0
-      ? employeeDeductions.reduce((sum, d) => sum + Math.max(0, d.amount), 0)
+      ? employeeDeductions.reduce(
+          (sum, d) => sum + (Number.isFinite(d.amount) ? Math.max(0, d.amount) : 0),
+          0,
+        )
       : Math.max(0, grossPerPay - netPerPay);
 
   const matchDeductionsSum = profile.deductions
     .filter((d) => d.isEmployerMatch === true || d.kind === 'retirement_match')
-    .reduce((sum, d) => sum + Math.max(0, d.amount), 0);
+    .reduce((sum, d) => sum + (Number.isFinite(d.amount) ? Math.max(0, d.amount) : 0), 0);
 
   const employerMatchPerPay =
     Number.isFinite(profile.employerMatchPerPay) && profile.employerMatchPerPay > 0
@@ -126,6 +129,14 @@ export function computeSalarySummary(profile: SalaryProfile | null): SalarySumma
   };
 }
 
+function getLocalTodayIso(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
 function computeMonthElapsedRatio(monthYYYYMM: string, asOfDate?: string): number {
   const parts = monthYYYYMM.split('-');
   const year = Number(parts[0]);
@@ -135,7 +146,7 @@ function computeMonthElapsedRatio(monthYYYYMM: string, asOfDate?: string): numbe
   }
 
   const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const refDate = asOfDate ?? getLocalTodayIso();
   const refMonth = refDate.slice(0, 7);
 
   if (monthYYYYMM < refMonth) {
@@ -156,7 +167,7 @@ function computeYearElapsedRatio(yearYYYY: string, asOfDate?: string): number {
     return 1;
   }
 
-  const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const refDate = asOfDate ?? getLocalTodayIso();
   const refYear = Number(refDate.slice(0, 4));
   if (Number.isFinite(refYear)) {
     if (year < refYear) return 1;
@@ -201,7 +212,7 @@ export function computeMonthlyBudgetSummary(
   const isYtd = !customRange && /^\d{4}-YTD$/i.test(monthYYYYMM);
   const isYearly = !customRange && /^\d{4}$/.test(monthYYYYMM);
   const periodYear = monthYYYYMM.slice(0, 4);
-  const refDate = asOfDate ?? new Date().toISOString().slice(0, 10);
+  const refDate = asOfDate ?? getLocalTodayIso();
   const yearElapsedRatio = isYtd || isYearly ? computeYearElapsedRatio(periodYear, refDate) : 1;
   const limitMultiplier = customRange
     ? round4((customRange.days / 365.25) * 12)
@@ -243,7 +254,7 @@ export function computeMonthlyBudgetSummary(
     const amountCad = Number.isFinite(tx.amountCad) ? tx.amountCad : 0;
 
     if (tx.bucket === 'income') {
-      actualIncomeCad += Math.max(0, amountCad);
+      actualIncomeCad += amountCad;
       continue;
     }
 
@@ -261,7 +272,7 @@ export function computeMonthlyBudgetSummary(
     spentByCategoryKey.set(catKey, (spentByCategoryKey.get(catKey) ?? 0) + netOutflow);
   }
 
-  actualIncomeCad = round2(actualIncomeCad);
+  actualIncomeCad = round2(Math.max(0, actualIncomeCad));
   const needsSpentCad = round2(Math.max(0, needsNetOutflow));
   const wantsSpentCad = round2(Math.max(0, wantsNetOutflow));
   const explicitSavingsCad = round2(Math.max(0, savingsNetOutflow));
@@ -277,7 +288,7 @@ export function computeMonthlyBudgetSummary(
   const childrenByParentId = new Map<string, BudgetCategory[]>();
   for (const cat of sortedCategories) {
     const catKey = cat.name.trim().toLowerCase();
-    directSpentById.set(cat.id, Math.max(0, spentByCategoryKey.get(catKey) ?? 0));
+    directSpentById.set(cat.id, spentByCategoryKey.get(catKey) ?? 0);
     if (cat.parentId) {
       const list = childrenByParentId.get(cat.parentId) ?? [];
       list.push(cat);
@@ -285,14 +296,20 @@ export function computeMonthlyBudgetSummary(
     }
   }
 
+  const sumSubtreeOutflow = (categoryId: string, visited: Set<string>): number => {
+    if (visited.has(categoryId)) return 0;
+    visited.add(categoryId);
+    let total = directSpentById.get(categoryId) ?? 0;
+    const children = childrenByParentId.get(categoryId) ?? [];
+    for (const child of children) {
+      total += sumSubtreeOutflow(child.id, visited);
+    }
+    return total;
+  };
+
   const enrichedCategories: PacingBudgetCategoryStatus[] = sortedCategories.map((cat) => {
-    const children = childrenByParentId.get(cat.id) ?? [];
-    const childSpentSum = children.reduce(
-      (sum, child) => sum + (directSpentById.get(child.id) ?? 0),
-      0,
-    );
     const periodLimit = round2(Math.max(0, cat.monthlyLimit) * limitMultiplier);
-    const spentCad = round2((directSpentById.get(cat.id) ?? 0) + childSpentSum);
+    const spentCad = round2(Math.max(0, sumSubtreeOutflow(cat.id, new Set())));
     const remainingCad = round2(periodLimit - spentCad);
     const utilizationPct =
       periodLimit > 0
@@ -479,6 +496,7 @@ interface CadenceSpec {
 }
 
 const CADENCE_SPECS: CadenceSpec[] = [
+  { cadence: 'weekly', targetDays: 7, medianMin: 6, medianMax: 8, gapMin: 5, gapMax: 9 },
   { cadence: 'biweekly', targetDays: 14, medianMin: 12, medianMax: 16, gapMin: 11, gapMax: 17 },
   { cadence: 'monthly', targetDays: 30, medianMin: 26, medianMax: 35, gapMin: 25, gapMax: 36 },
   { cadence: 'quarterly', targetDays: 90, medianMin: 80, medianMax: 100, gapMin: 75, gapMax: 105 },
@@ -563,7 +581,7 @@ export function detectRecurringTransactions(
     const latest = sorted[sorted.length - 1];
     const normalizedMerchant = key.split('::')[0];
     const displayMerchant = latest.merchant.trim() || latest.description.trim();
-    const isIncome = latest.amountCad >= 0 || latest.bucket === 'income';
+    const isIncome = latest.amountCad >= 0;
     const avgDeviation =
       absAmounts.reduce((sum, a) => sum + Math.abs(a - medAmount) / medAmount, 0) /
       absAmounts.length;

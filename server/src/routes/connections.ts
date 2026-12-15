@@ -20,6 +20,7 @@ import {
   updateAutoSyncConfig,
 } from '../services/autoSync.js';
 import { confirmImport, previewImport } from '../services/importers/index.js';
+import { getAuthenticatedUser, hasUsers } from '../middleware/pinAuth.js';
 import { resolveWorkspace } from './system.js';
 import type {
   ConnectionsListResponse,
@@ -194,6 +195,16 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
   // POST /api/connections/credentials
   router.post('/credentials', (req, res) => {
     try {
+      if (hasUsers(db)) {
+        const user = getAuthenticatedUser(req, db);
+        if (!user?.isAdmin) {
+          res.status(403).json({
+            error: 'FORBIDDEN',
+            message: 'Only administrators can update API credentials.',
+          });
+          return;
+        }
+      }
       const parsed = parseBody(SaveCredentialsSchema, req, res);
       if (!parsed) return;
       const status = saveApiCredentials(db, parsed);

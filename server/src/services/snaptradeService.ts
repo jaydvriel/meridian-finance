@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
 import { decryptSecret, encryptSecret } from '../security/vault.js';
 import { ConnectorError, getStoredApiCredentials } from './plaidService.js';
+import { getEffectiveFxRate } from './marketDataService.js';
 import { classifySecurity } from './securityClassifier.js';
 import type {
   ConnectionSyncResponse,
@@ -942,6 +943,7 @@ export async function syncSnapTradeAccount(
       }
 
       let positions: SnapTradePositionPayload[] = [];
+      let positionsFetched = false;
       const isInvestmentAccount =
         !acct.kind || acct.kind === 'investment' || acct.kind === 'stock_plan';
       if (isInvestmentAccount) {
@@ -957,6 +959,7 @@ export async function syncSnapTradeAccount(
             resolvedAuth.authQuery,
           );
           positions = Array.isArray(p) ? p : p.results ?? p.data ?? [];
+          positionsFetched = true;
         } catch (err) {
           if (err instanceof SnapTradeHttpError && err.status === 401) {
             throw new ConnectorError(502, 'SNAPTRADE_UNAUTHORIZED', err.message);
@@ -974,6 +977,7 @@ export async function syncSnapTradeAccount(
                 resolvedAuth.authQuery,
               );
               positions = Array.isArray(legacy) ? legacy : legacy.results ?? legacy.data ?? [];
+              positionsFetched = true;
             } catch (legacyErr) {
               if (legacyErr instanceof SnapTradeHttpError && legacyErr.status === 401) {
                 throw new ConnectorError(502, 'SNAPTRADE_UNAUTHORIZED', legacyErr.message);
@@ -983,7 +987,7 @@ export async function syncSnapTradeAccount(
         }
       }
 
-      return { acct, balances, netValue, positions };
+      return { acct, balances, netValue, positions, positionsFetched };
     }),
   );
 
@@ -1112,7 +1116,9 @@ export async function syncSnapTradeAccount(
 
     const extToInternalAcc = new Map<string, { id: string; currency: Currency }>();
 
-    for (const { acct, balances, netValue, positions } of perAccountDetails) {
+    const fxRate = getEffectiveFxRate(db).rate;
+
+    for (const { acct, balances, netValue, positions, positionsFetched } of perAccountDetails) {
       const { accountClass, subtype } = inferAccountClassAndSubtype(acct);
       const accountLabelUpper = (acct.display_name || acct.name || '').toUpperCase();
       const preferredCurrency: Currency = accountLabelUpper.includes('USD') ? 'USD' : 'CAD';
@@ -1137,10 +1143,28 @@ export async function syncSnapTradeAccount(
           ? 'USD'
           : 'CAD';
 
-      const cashVal =
-        toFiniteNumber(matchedBal?.cash) ??
-        toFiniteNumber(matchedBal?.amount) ??
-        toFiniteNumber(acct.balance?.cash?.amount);
+      let cashVal: number | null = null;
+      if (balances.length > 0) {
+        let sum = 0;
+        let hasCashEntry = false;
+        for (const b of balances) {
+          const val = toFiniteNumber(b.cash) ?? toFiniteNumber(b.amount);
+          if (val === null) continue;
+          hasCashEntry = true;
+          const entryCode = extractCode(b.currency)?.toUpperCase();
+          if (entryCode === 'USD' && currency === 'CAD') {
+            sum += val * fxRate;
+          } else if (entryCode === 'CAD' && currency === 'USD') {
+            sum += fxRate > 0 ? val / fxRate : val;
+          } else {
+            sum += val;
+          }
+        }
+        cashVal = hasCashEntry ? sum : null;
+      }
+      if (cashVal === null) {
+        cashVal = toFiniteNumber(acct.balance?.cash?.amount);
+      }
       const netVal =
         toFiniteNumber(netValue?.amount) ??
         toFiniteNumber(acct.net_value?.amount) ??
@@ -1317,7 +1341,7 @@ export async function syncSnapTradeAccount(
       }
 
       // Remove SnapTrade-synced holdings that are no longer held in this account (leave manual/import holdings alone)
-      if (accountClass === 'investment') {
+      if (accountClass === 'investment' && positionsFetched) {
         const currentSnapHoldings = normalizeRows<{ id: string; symbol: string }>(
           db
             .prepare(
@@ -1404,8 +1428,8 @@ export async function syncSnapTradeAccount(
           extId,
           now,
         );
+        activitiesSynced += 1;
       }
-      activitiesSynced += 1;
     }
   });
 

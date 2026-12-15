@@ -9,6 +9,7 @@ import {
   loadWorkspaceAccountsAndSummary,
   round2,
 } from './accounts.js';
+import { getAuthenticatedUser } from '../middleware/pinAuth.js';
 import { HttpError, resolveWorkspace } from './system.js';
 import { computeSalarySummary } from '@shared/analytics/budget';
 import type {
@@ -83,7 +84,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
     const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
     const visibleAccounts = accountsSummary.filter((a) => !a.isHidden);

@@ -303,6 +303,7 @@ export function initSchema(db: DatabaseSync): void {
       device_type TEXT,
       backed_up INTEGER NOT NULL DEFAULT 0 CHECK (backed_up IN (0, 1)),
       label TEXT NOT NULL DEFAULT 'Biometric Device',
+      rp_id TEXT,
       created_at TEXT NOT NULL,
       last_used_at TEXT
     );
@@ -311,10 +312,19 @@ export function initSchema(db: DatabaseSync): void {
 
   migrateWorkspaceCheckConstraints(db);
   migrateUsersRecoveryColumns(db);
+  migratePasskeysRpIdColumn(db);
   migrateTransactionsAuditTagColumn(db);
   migrateBudgetCategoriesParentId(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
+}
+
+function migratePasskeysRpIdColumn(db: DatabaseSync): void {
+  const cols = db.prepare(`PRAGMA table_info(passkeys)`).all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('rp_id')) {
+    db.exec(`ALTER TABLE passkeys ADD COLUMN rp_id TEXT;`);
+  }
 }
 
 function migrateBudgetCategoriesParentId(db: DatabaseSync): void {
@@ -389,7 +399,7 @@ function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
     .prepare(
       `SELECT DISTINCT workspace
        FROM accounts
-       WHERE workspace != 'demo' AND account_class = 'investment'`,
+       WHERE workspace = 'live' AND account_class = 'investment'`,
     )
     .all() as Array<{ workspace: string }>;
 
