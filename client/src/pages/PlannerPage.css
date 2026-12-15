@@ -102,21 +102,28 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
+  align-items: end;
 }
 
 .pr-income-row {
   display: grid;
   grid-template-columns: minmax(0, 1.4fr) minmax(0, 0.85fr);
   gap: 8px;
+  align-items: end;
 }
 
 .pr-field {
   display: flex;
   flex-direction: column;
+  justify-content: flex-end;
   gap: 4px;
   font-size: var(--text-sm);
   font-weight: 500;
   color: var(--text-secondary);
+}
+
+.pr-field > span {
+  line-height: 1.25;
 }
 
 .pr-pensions-header {
