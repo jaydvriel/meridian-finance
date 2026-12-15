@@ -51,7 +51,7 @@
 .salary-metric-label {
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
   text-transform: none;
   color: var(--text-muted);
 }
@@ -609,7 +609,7 @@
 .budget-pace-eyebrow {
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
   text-transform: none;
   color: var(--text-muted);
 }
@@ -1170,7 +1170,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1191,7 +1191,7 @@
 }
 
 .audit-hover-total {
-  font-size: 0.78rem;
+  font-size: var(--text-sm);
   font-weight: 600;
   color: var(--text-primary);
 }
@@ -1233,7 +1233,7 @@
 }
 
 .audit-hover-category {
-  font-size: 0.72rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   overflow: hidden;
   text-overflow: ellipsis;

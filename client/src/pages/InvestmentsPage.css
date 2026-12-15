@@ -324,7 +324,7 @@
 .allocation-center-label {
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0;
   text-transform: none;
   color: var(--text-muted);
 }
@@ -448,7 +448,7 @@
 }
 
 .allocation-dropdown-name {
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -457,7 +457,7 @@
 
 .allocation-dropdown-pct {
   color: var(--text-secondary);
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   min-width: 44px;
   text-align: right;
 }
@@ -471,7 +471,7 @@
 
 .allocation-dropdown-empty {
   padding: 4px;
-  font-size: 0.75rem;
+  font-size: var(--text-sm);
   color: var(--text-muted);
 }
 
@@ -562,7 +562,7 @@
   background-color: var(--bg-subtle);
   font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.05em;
+  letter-spacing: 0;
   text-transform: none;
   color: var(--text-muted);
   padding: 8px 14px;
