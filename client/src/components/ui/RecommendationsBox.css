@@ -229,8 +229,28 @@
   }
 
   .recommendation-actions-group {
-    align-self: flex-end;
+    width: 100%;
+    display: flex;
     flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .recommendation-expand-btn {
+    order: 1;
+  }
+
+  .recommendation-done-btn {
+    order: 2;
+    margin-left: auto;
+  }
+
+  .recommendation-action {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+    justify-content: center;
   }
 
   .recommendation-expanded-panel {

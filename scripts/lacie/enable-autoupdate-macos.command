@@ -279,7 +279,7 @@ main() {
   <key>RunAtLoad</key>
   <true/>
   <key>StartInterval</key>
-  <integer>900</integer>
+  <integer>300</integer>
   <key>StandardOutPath</key>
   <string>${log_xml}</string>
   <key>StandardErrorPath</key>
@@ -306,7 +306,7 @@ PLIST_EOF
   echo "================================================================"
   echo "  Meridian Auto-Updater Enabled!"
   echo "================================================================"
-  echo "Schedule:   Checks GitHub every 15 minutes automatically"
+  echo "Schedule:   Checks GitHub every 5 minutes automatically"
   echo "LaunchAgent: $auto_plist"
   echo "Log file:   $auto_log"
   echo ""

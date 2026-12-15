@@ -23,6 +23,10 @@ import {
   type SimulationInputs,
   type SimulationResult,
 } from '@shared/simulation/engine';
+import {
+  splitTotalByProportions,
+  type PostRetirementBuckets,
+} from '@shared/simulation/postRetirement';
 import type {
   CreatePlanningScenarioRequest,
   PlannerDefaultsResponse,
@@ -39,6 +43,7 @@ import {
   type SegmentedOption,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
+import { PostRetirementView } from '../components/planner/PostRetirementView';
 import { formatCompactCurrency, formatDate, formatPct } from '../utils/format';
 import './PlannerPage.css';
 
@@ -175,11 +180,18 @@ export function PlannerPage() {
   const { workspace, refreshKey, notify } = useApp();
 
   const [defaults, setDefaults] = useState<PlannerDefaultsResponse | null>(null);
+  const [liveBucketProportions, setLiveBucketProportions] = useState<PostRetirementBuckets>({
+    tfsa: 0,
+    rrsp: 0,
+    nonReg: 0,
+    cash: 0,
+  });
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   const [inputs, setInputs] = useState<SimulationInputs | null>(null);
   const [returnDraft, setReturnDraft] = useState<string | null>(null);
+  const [plannerPhase, setPlannerPhase] = useState<'retirement' | 'post-retirement'>('retirement');
   const [valuationMode, setValuationMode] = useState<ValuationMode>('real');
   const [showContributionsLine, setShowContributionsLine] = useState<boolean>(true);
   const [annualRetirementSpending, setAnnualRetirementSpending] = useState<number>(41400);
@@ -203,9 +215,33 @@ export function PlannerPage() {
     setLoading((prev) => (preserveEdits ? prev : true));
     setError(null);
     try {
-      const res = await api.planner.defaults();
+      const [res, accountsRes] = await Promise.all([
+        api.planner.defaults(),
+        api.accounts.list().catch(() => null),
+      ]);
       if (seq !== loadSeqRef.current) return;
       setDefaults(res);
+
+      if (accountsRes) {
+        const props: PostRetirementBuckets = { tfsa: 0, rrsp: 0, nonReg: 0, cash: 0 };
+        for (const acct of accountsRes.accounts) {
+          if (acct.isHidden) continue;
+          const val = Math.max(0, acct.totalValueCad);
+          if (val <= 0) continue;
+          if (acct.accountClass === 'banking') {
+            props.cash += val;
+          } else if (acct.accountClass === 'investment') {
+            if (acct.subtype === 'tfsa' || acct.subtype === 'fhsa') {
+              props.tfsa += val;
+            } else if (acct.subtype === 'rrsp') {
+              props.rrsp += val;
+            } else {
+              props.nonReg += val;
+            }
+          }
+        }
+        setLiveBucketProportions(props);
+      }
 
       if (!preserveEdits) {
         const baseInputs = defaultsToSimulationInputs(res, workspace);
@@ -623,8 +659,38 @@ export function PlannerPage() {
         <div className="page-header-copy">
           <h1 className="page-title">Planning Lab</h1>
           <p className="page-subtitle">
-            Interactive wealth trajectories, FIRE target modeling, and debt-vs-invest tradeoffs powered by your live ledger.
+            {plannerPhase === 'retirement'
+              ? 'Interactive wealth trajectories, FIRE target modeling, and debt-vs-invest tradeoffs powered by your live ledger.'
+              : 'Once you have retired, plan your monthly spending, CPP/OAS/pension income, and how long your portfolio lasts.'}
           </p>
+        </div>
+      </div>
+
+      <div className="planner-phase-toggle-wrap">
+        <div
+          className={`planner-phase-toggle${plannerPhase === 'post-retirement' ? ' is-post' : ''}`}
+          role="tablist"
+          aria-label="Planning phase"
+        >
+          <span className="planner-phase-thumb" aria-hidden="true" />
+          <button
+            type="button"
+            role="tab"
+            aria-selected={plannerPhase === 'retirement'}
+            className={`planner-phase-btn${plannerPhase === 'retirement' ? ' is-active' : ''}`}
+            onClick={() => setPlannerPhase('retirement')}
+          >
+            Retirement
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={plannerPhase === 'post-retirement'}
+            className={`planner-phase-btn${plannerPhase === 'post-retirement' ? ' is-active' : ''}`}
+            onClick={() => setPlannerPhase('post-retirement')}
+          >
+            Post-Retirement
+          </button>
         </div>
       </div>
 
@@ -652,6 +718,22 @@ export function PlannerPage() {
           />
         </div>
       ) : defaults && inputs && primaryResult ? (
+        plannerPhase === 'post-retirement' ? (
+          <PostRetirementView
+            workspace={workspace}
+            defaultBuckets={splitTotalByProportions(
+              primaryResult.finalRealNetWorthCad,
+              liveBucketProportions,
+            )}
+            defaultRetirementAge={inputs.retirementAge ?? 60}
+            defaultMonthlySpendingCad={
+              retirementSpendingSynced
+                ? inputs.monthlyExpenses
+                : Math.round(annualRetirementSpending / 12)
+            }
+            defaultInflationPct={inputs.inflationPct}
+          />
+        ) : (
         <>
           {/* Scenario Toolbar */}
           <section className="card scenario-toolbar" aria-label="Planning scenarios">
@@ -1963,6 +2045,7 @@ export function PlannerPage() {
             </div>
           </div>
         </>
+        )
       ) : null}
 
       {/* Save As New Scenario Modal */}

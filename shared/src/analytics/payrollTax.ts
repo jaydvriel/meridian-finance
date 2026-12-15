@@ -413,3 +413,96 @@ export function calculatePayrollDeductions(
     deductions,
   };
 }
+
+export interface AnnualIncomeTaxResult {
+  province: string;
+  taxableIncome: number;
+  federalTax: number;
+  provincialTax: number;
+  totalTax: number;
+  effectiveRatePct: number;
+  marginalRatePct: number;
+}
+
+function getMarginalRate(taxableIncome: number, brackets: TaxBracket[]): number {
+  if (taxableIncome <= 0) return 0;
+  for (const bracket of brackets) {
+    if (taxableIncome <= bracket.upTo) {
+      return bracket.rate;
+    }
+  }
+  return brackets[brackets.length - 1]?.rate ?? 0;
+}
+
+/**
+ * Estimates annual Federal + Provincial income tax on retirement / passive income
+ * (no CPP/QPP/EI/QPIP payroll contributions or employment amount).
+ * Applies the 16.5% Quebec federal tax abatement when province === 'QC'.
+ */
+export function estimateAnnualIncomeTax(
+  taxableIncomeCad: number,
+  province = 'QC',
+): AnnualIncomeTaxResult {
+  const normalizedProv = province.trim().toUpperCase() || 'QC';
+  const isQuebec = normalizedProv === 'QC';
+  const provConfig = PROVINCIAL_CONFIGS_2026[normalizedProv] ?? PROVINCIAL_CONFIGS_2026.QC;
+  const income = Math.max(0, taxableIncomeCad);
+
+  if (income <= 0) {
+    return {
+      province: normalizedProv,
+      taxableIncome: 0,
+      federalTax: 0,
+      provincialTax: 0,
+      totalTax: 0,
+      effectiveRatePct: 0,
+      marginalRatePct: 0,
+    };
+  }
+
+  // Federal income tax (BPA only, minus Quebec 16.5% abatement)
+  const fedBpa = computeFederalBpa(income);
+  const rawFederalTax = applyProgressiveBrackets(income, FEDERAL_BRACKETS_2026);
+  const basicFederalTax = Math.max(0, rawFederalTax - fedBpa * 0.14);
+  const annualFederalTax = isQuebec
+    ? basicFederalTax * (1 - QUEBEC_FEDERAL_ABATEMENT_RATE)
+    : basicFederalTax;
+
+  // Provincial income tax (BPA only + optional surtax)
+  const rawProvTax = applyProgressiveBrackets(income, provConfig.brackets);
+  let annualProvincialTax = Math.max(0, rawProvTax - provConfig.bpa * provConfig.lowestRate);
+
+  if (provConfig.surtax && annualProvincialTax > 0) {
+    let surtax = 0;
+    for (const tier of provConfig.surtax) {
+      if (annualProvincialTax > tier.threshold) {
+        surtax += (annualProvincialTax - tier.threshold) * tier.rate;
+      }
+    }
+    annualProvincialTax += surtax;
+  }
+
+  const federalTax = round2(annualFederalTax);
+  const provincialTax = round2(annualProvincialTax);
+  const totalTax = round2(federalTax + provincialTax);
+  const effectiveRatePct = round2((totalTax / income) * 100);
+
+  const fedMarginal =
+    income > fedBpa
+      ? getMarginalRate(income, FEDERAL_BRACKETS_2026) *
+        (isQuebec ? 1 - QUEBEC_FEDERAL_ABATEMENT_RATE : 1)
+      : 0;
+  const provMarginal =
+    income > provConfig.bpa ? getMarginalRate(income, provConfig.brackets) : 0;
+  const marginalRatePct = round2((fedMarginal + provMarginal) * 100);
+
+  return {
+    province: normalizedProv,
+    taxableIncome: round2(income),
+    federalTax,
+    provincialTax,
+    totalTax,
+    effectiveRatePct,
+    marginalRatePct,
+  };
+}

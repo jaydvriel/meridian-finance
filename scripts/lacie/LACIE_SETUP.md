@@ -120,7 +120,7 @@ Double-click **`scripts/lacie/update-macos.command`** (you can make a Desktop sh
 ### macOS Automatic Background Updates (Zero Terminal)
 Run **`scripts/lacie/enable-autoupdate-macos.command`** once in Terminal (`bash ` + drag into Terminal):
 - Saves a read-only GitHub Fine-Grained token (`Contents: Read-only` on `meridian-finance`) in `.env` (`chmod 600`).
-- Installs `~/Library/LaunchAgents/com.meridian.finance.autoupdate.plist` to poll GitHub every **15 minutes** automatically.
+- Installs `~/Library/LaunchAgents/com.meridian.finance.autoupdate.plist` to poll GitHub every **5 minutes** automatically.
 - Whenever new commits land on `main`, **`auto-update-macos.sh`** backs up to your LaCie drive, syncs updated code cleanly, rebuilds, and restarts Meridian. Logs are stored in `~/Library/Logs/meridian-autoupdate.log`.
 - Turn it off anytime with:
   ```bash

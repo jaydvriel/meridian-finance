@@ -343,25 +343,54 @@
   gap: 0;
 }
 
+.allocation-item {
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.allocation-item:last-child {
+  border-bottom: 0;
+}
+
 .allocation-row {
+  width: 100%;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: var(--space-3);
-  padding: 9px 2px;
-  border-bottom: 1px solid var(--border-hairline);
+  padding: 9px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
   font-size: 0.84375rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
 }
 
-.allocation-row:last-child {
-  border-bottom: 0;
+.allocation-row:hover {
+  background-color: var(--bg-hover);
+}
+
+.allocation-row.is-expanded {
+  background-color: var(--bg-subtle);
 }
 
 .allocation-label-cell {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 8px;
   min-width: 0;
+}
+
+.allocation-chevron {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: transform var(--transition-fast), color var(--transition-fast);
+}
+
+.allocation-row.is-expanded .allocation-chevron {
+  color: var(--accent-primary);
 }
 
 .allocation-label-text {
@@ -383,6 +412,67 @@
   font-weight: 600;
   min-width: 92px;
   text-align: right;
+}
+
+.allocation-dropdown {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 0 8px 18px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--border-strong);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  background-color: var(--bg-subtle);
+}
+
+.allocation-dropdown-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding: 5px 4px;
+  font-size: 0.8rem;
+}
+
+.allocation-dropdown-meta {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.allocation-dropdown-symbol {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.allocation-dropdown-name {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.allocation-dropdown-pct {
+  color: var(--text-secondary);
+  font-size: 0.75rem;
+  min-width: 44px;
+  text-align: right;
+}
+
+.allocation-dropdown-val {
+  font-weight: 500;
+  color: var(--text-primary);
+  min-width: 80px;
+  text-align: right;
+}
+
+.allocation-dropdown-empty {
+  padding: 4px;
+  font-size: 0.75rem;
+  color: var(--text-muted);
 }
 
 /* Holdings & Cash Table */

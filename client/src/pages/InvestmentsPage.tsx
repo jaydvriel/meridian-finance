@@ -30,7 +30,11 @@ import {
   TrendingUp,
   Upload,
 } from 'lucide-react';
-import { computeDividendSummary, computeRebalancePlan } from '@shared/analytics/portfolio';
+import {
+  computeDividendSummary,
+  computeRebalancePlan,
+  getDetailedAssetSlice,
+} from '@shared/analytics/portfolio';
 import type {
   CreateHoldingRequest,
   InvestmentsOverviewResponse,
@@ -333,6 +337,7 @@ export function InvestmentsPage() {
   const [showSp500, setShowSp500] = useState<boolean>(true);
   const [showTsx, setShowTsx] = useState<boolean>(true);
   const [allocationAngle, setAllocationAngle] = useState<AllocationAngle>('account');
+  const [expandedSliceKey, setExpandedSliceKey] = useState<string | null>(null);
   const [accountFilter, setAccountFilter] = useState<string>('ALL');
 
   const [data, setData] = useState<InvestmentsOverviewResponse | null>(null);
@@ -590,6 +595,99 @@ export function InvestmentsPage() {
         }));
       }
     }
+  }, [data, allocationAngle]);
+
+  const allocationItemsByKey = useMemo(() => {
+    const map = new Map<
+      string,
+      Array<{ id: string; symbol: string; name: string; valueCad: number; pct: number }>
+    >();
+    if (!data) return map;
+
+    const totalCad = data.totalPortfolioCad > 0 ? data.totalPortfolioCad : 0;
+    const rate = data.fxRate > 0 ? data.fxRate : 1.385;
+
+    const pushItem = (
+      key: string,
+      item: { id: string; symbol: string; name: string; valueCad: number },
+    ) => {
+      const pct = totalCad > 0 ? (item.valueCad / totalCad) * 100 : 0;
+      const list = map.get(key);
+      if (list) {
+        list.push({ ...item, pct });
+      } else {
+        map.set(key, [{ ...item, pct }]);
+      }
+    };
+
+    for (const h of data.holdings) {
+      const valCad = Math.max(0, h.marketValueCad);
+      if (valCad <= 0) continue;
+
+      let key: string;
+      switch (allocationAngle) {
+        case 'account':
+          key = h.accountSubtype;
+          break;
+        case 'currency':
+          key = h.currency;
+          break;
+        case 'asset':
+          key = getDetailedAssetSlice(h).key;
+          break;
+        case 'sector':
+          key = h.sector.trim() || 'Other';
+          break;
+        case 'holdings':
+          key = h.symbol.trim().toUpperCase() || h.name.trim().toUpperCase() || h.id;
+          break;
+      }
+
+      pushItem(key, {
+        id: h.id,
+        symbol: h.symbol,
+        name: h.name,
+        valueCad: valCad,
+      });
+    }
+
+    for (const acct of data.investmentAccounts) {
+      if (acct.isHidden || acct.balance <= 0) continue;
+      const cashCad = acct.currency === 'USD' ? acct.balance * rate : acct.balance;
+      if (cashCad <= 0) continue;
+
+      let key: string;
+      switch (allocationAngle) {
+        case 'account':
+          key = acct.subtype;
+          break;
+        case 'currency':
+          key = acct.currency;
+          break;
+        case 'asset':
+          key = 'cash_equiv';
+          break;
+        case 'sector':
+          key = 'Cash';
+          break;
+        case 'holdings':
+          key = '__cash__';
+          break;
+      }
+
+      pushItem(key, {
+        id: `cash-${acct.id}`,
+        symbol: 'Cash',
+        name: acct.name,
+        valueCad: cashCad,
+      });
+    }
+
+    for (const list of map.values()) {
+      list.sort((a, b) => b.valueCad - a.valueCad);
+    }
+
+    return map;
   }, [data, allocationAngle]);
 
   const effectiveAccountFilter = useMemo(() => {
@@ -1715,7 +1813,10 @@ export function InvestmentsPage() {
                     ariaLabel="Allocation breakdown angle"
                     options={ALLOCATION_OPTIONS}
                     value={allocationAngle}
-                    onChange={setAllocationAngle}
+                    onChange={(nextAngle) => {
+                      setAllocationAngle(nextAngle);
+                      setExpandedSliceKey(null);
+                    }}
                   />
                 </div>
 
@@ -1759,28 +1860,90 @@ export function InvestmentsPage() {
                     </div>
 
                     <div className="allocation-list">
-                      {allocationSlices.map((slice, idx) => (
-                        <div key={slice.key} className="allocation-row">
-                          <div className="allocation-label-cell">
-                            <span
-                              className="series-swatch"
-                              style={{ backgroundColor: getChartColor(idx) }}
-                            />
-                            <span
-                              className="allocation-label-text"
-                              title={slice.detail ? `${slice.label} — ${slice.detail}` : slice.label}
+                      {allocationSlices.map((slice, idx) => {
+                        const isExpanded = expandedSliceKey === slice.key;
+                        const items = allocationItemsByKey.get(slice.key) ?? [];
+                        return (
+                          <div key={slice.key} className="allocation-item">
+                            <button
+                              type="button"
+                              className={`allocation-row${isExpanded ? ' is-expanded' : ''}`}
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedSliceKey((prev) =>
+                                  prev === slice.key ? null : slice.key,
+                                )
+                              }
                             >
-                              {slice.label}
-                            </span>
+                              <div className="allocation-label-cell">
+                                <span
+                                  className="series-swatch"
+                                  style={{ backgroundColor: getChartColor(idx) }}
+                                />
+                                <span
+                                  className="allocation-label-text"
+                                  title={
+                                    slice.detail ? `${slice.label} — ${slice.detail}` : slice.label
+                                  }
+                                >
+                                  {slice.label}
+                                </span>
+                                {isExpanded ? (
+                                  <ChevronDown
+                                    size={14}
+                                    className="allocation-chevron"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <ChevronRight
+                                    size={14}
+                                    className="allocation-chevron"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </div>
+                              <span className="allocation-pct tabular-nums">
+                                {formatPct(slice.pct, false, 1)}
+                              </span>
+                              <span className="allocation-val">
+                                <MoneyText amount={slice.valueCad} currency="CAD" />
+                              </span>
+                            </button>
+
+                            {isExpanded ? (
+                              <div className="allocation-dropdown">
+                                {items.length === 0 ? (
+                                  <div className="allocation-dropdown-empty">
+                                    No holdings in this category
+                                  </div>
+                                ) : (
+                                  items.map((item) => (
+                                    <div key={item.id} className="allocation-dropdown-row">
+                                      <div className="allocation-dropdown-meta">
+                                        <span className="allocation-dropdown-symbol">
+                                          {item.symbol}
+                                        </span>
+                                        <span
+                                          className="allocation-dropdown-name"
+                                          title={item.name}
+                                        >
+                                          {item.name}
+                                        </span>
+                                      </div>
+                                      <span className="allocation-dropdown-pct tabular-nums">
+                                        {formatPct(item.pct, false, 1)}
+                                      </span>
+                                      <span className="allocation-dropdown-val">
+                                        <MoneyText amount={item.valueCad} currency="CAD" />
+                                      </span>
+                                    </div>
+                                  ))
+                                )}
+                              </div>
+                            ) : null}
                           </div>
-                          <span className="allocation-pct tabular-nums">
-                            {formatPct(slice.pct, false, 1)}
-                          </span>
-                          <span className="allocation-val">
-                            <MoneyText amount={slice.valueCad} currency="CAD" />
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </>
                 )}

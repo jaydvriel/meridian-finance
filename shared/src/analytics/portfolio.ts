@@ -217,7 +217,7 @@ function addToBucket(
   }
 }
 
-function getDetailedAssetSlice(h: EnrichedHolding): { key: string; label: string } {
+export function getDetailedAssetSlice(h: EnrichedHolding): { key: string; label: string } {
   if (h.assetClass === 'cash_equiv') {
     return { key: 'cash_etf', label: 'Money Market / Cash ETFs' };
   }
