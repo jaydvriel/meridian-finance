@@ -1415,18 +1415,11 @@ export function InvestmentsPage() {
 
   return (
     <div className="investments-page">
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1 className="page-title">Investments</h1>
-          <p className="page-subtitle">
-            Portfolio holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
-          </p>
-        </div>
-
-        <div className="page-actions">
+      <div className="investments-floating-actions-bar">
+        <div className="investments-glass-pill">
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => {
               void handleRefreshQuotes();
             }}
@@ -1439,12 +1432,22 @@ export function InvestmentsPage() {
           <InstitutionLinkButton
             links={resolveInstitutionLinks(data?.investmentAccounts ?? [], 'brokerage')}
             fallbackLabel="Open Brokerage"
+            size="sm"
           />
 
-          <button type="button" className="btn btn-primary" onClick={openAddHoldingModal}>
+          <button type="button" className="btn btn-primary btn-sm" onClick={openAddHoldingModal}>
             <Plus size={15} />
             <span>Add Holding</span>
           </button>
+        </div>
+      </div>
+
+      <div className="page-header investments-page-header">
+        <div className="page-header-copy">
+          <h1 className="page-title">Investments</h1>
+          <p className="page-subtitle">
+            Portfolio holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
+          </p>
         </div>
       </div>
 

@@ -1016,3 +1016,83 @@
   white-space: normal;
   color: var(--text-secondary);
 }
+
+/* ---------------------------------------------------------------------------
+   Floating Liquid-Glass Action Bar (Refresh Live Prices / NBDB / Add Holding)
+   --------------------------------------------------------------------------- */
+
+.investments-floating-actions-bar {
+  position: sticky;
+  top: calc(var(--topbar-height) + env(safe-area-inset-top, 0px) + 12px);
+  z-index: 25;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+  height: 0;
+  overflow: visible;
+}
+
+.investments-glass-pill {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  padding: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--bg-surface) 56%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border: 1px solid color-mix(in srgb, var(--border-strong) 45%, rgba(255, 255, 255, 0.55));
+  box-shadow:
+    0 10px 30px rgba(15, 23, 42, 0.1),
+    0 2px 6px rgba(15, 23, 42, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  transition: background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+[data-theme='dark'] .investments-glass-pill {
+  background: color-mix(in srgb, var(--bg-surface) 48%, transparent);
+  border-color: rgba(255, 255, 255, 0.16);
+  box-shadow:
+    0 12px 32px rgba(0, 0, 0, 0.42),
+    0 2px 8px rgba(0, 0, 0, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.investments-glass-pill .btn {
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.investments-glass-pill .btn-secondary {
+  background: color-mix(in srgb, var(--bg-surface) 72%, transparent);
+  border-color: color-mix(in srgb, var(--border-strong) 55%, transparent);
+}
+
+[data-theme='dark'] .investments-glass-pill .btn-secondary {
+  background: color-mix(in srgb, var(--bg-elevated) 66%, transparent);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.investments-page-header {
+  padding-right: 430px;
+}
+
+@media (max-width: 1024px) {
+  .investments-floating-actions-bar {
+    position: static;
+    height: auto;
+    justify-content: flex-start;
+    margin-bottom: -8px;
+  }
+
+  .investments-glass-pill {
+    flex-wrap: wrap;
+    border-radius: var(--radius-lg);
+  }
+
+  .investments-page-header {
+    padding-right: 0;
+  }
+}
