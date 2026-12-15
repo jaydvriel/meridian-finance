@@ -181,9 +181,15 @@
   justify-content: space-between;
   gap: var(--space-3);
   padding: env(safe-area-inset-top, 0px) var(--space-6) 0;
-  background-color: var(--bg-canvas);
-  border-bottom: 1px solid var(--border-hairline);
+  background-color: color-mix(in srgb, var(--bg-canvas) 64%, transparent);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-hairline) 75%, transparent);
   transition: background-color var(--transition-base), border-color var(--transition-base);
+}
+
+[data-theme='dark'] .app-topbar {
+  background-color: color-mix(in srgb, var(--bg-canvas) 58%, transparent);
 }
 
 .topbar-left {
