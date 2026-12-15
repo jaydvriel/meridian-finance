@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { startRegistration } from '@simplewebauthn/browser';
 import type {
+  AuditLogEntry,
   BackupImportResponse,
   DemoResetResponse,
   DriveBackupStatusResponse,
@@ -243,6 +244,49 @@ export function SettingsPage() {
       );
     } finally {
       setTogglingHousehold(false);
+    }
+  };
+
+  // Admin password reset & audit trail
+  const [resetTarget, setResetTarget] = useState<{ id: string; displayName: string; username: string } | null>(null);
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+
+  const loadAuditLogs = async () => {
+    if (!currentUser?.isAdmin) {
+      setAuditLogs([]);
+      return;
+    }
+    try {
+      const res = await api.system.listAuditLogs(30);
+      setAuditLogs(res.logs ?? []);
+    } catch {
+      // Non-blocking
+    }
+  };
+
+  useEffect(() => {
+    void loadAuditLogs();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id, currentUser?.isAdmin]);
+
+  const handleConfirmAdminResetPassword = async () => {
+    if (!resetTarget || resetNewPassword.length < 4) return;
+    setResettingPassword(true);
+    try {
+      await api.system.adminResetPassword(resetTarget.id, resetNewPassword);
+      notify(`Password reset for @${resetTarget.username}.`, 'success');
+      setResetTarget(null);
+      setResetNewPassword('');
+      await loadAuditLogs();
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Unable to reset password',
+        'error',
+      );
+    } finally {
+      setResettingPassword(false);
     }
   };
 
@@ -1195,6 +1239,25 @@ export function SettingsPage() {
                             <span>Edit</span>
                           </button>
                         )}
+                        {currentUser?.isAdmin && currentUser.id !== p.id && (
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              setResetTarget({
+                                id: p.id,
+                                displayName: p.displayName,
+                                username: p.username,
+                              });
+                              setResetNewPassword('');
+                            }}
+                            title={`Reset password for ${p.displayName}`}
+                            aria-label={`Reset password for ${p.displayName}`}
+                          >
+                            <KeyRound size={13} />
+                            <span>Reset</span>
+                          </button>
+                        )}
                         {canDelete && (
                           <button
                             type="button"
@@ -1912,6 +1975,58 @@ export function SettingsPage() {
               ) : null}
             </div>
           </section>
+
+          {currentUser.isAdmin ? (
+            <section className="card" aria-labelledby="audit-trail-heading">
+              <div className="card-header">
+                <div>
+                  <h2 id="audit-trail-heading" className="card-title">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                      <ShieldCheck size={16} />
+                      Admin Audit Trail
+                    </span>
+                  </h2>
+                  <p className="card-subtitle">
+                    Recent administrative actions including password resets and profile removals.
+                  </p>
+                </div>
+                <StatusBadge tone="neutral" label={`${auditLogs.length} events`} />
+              </div>
+              <div className="card-body">
+                {auditLogs.length === 0 ? (
+                  <span className="field-hint">No administrative events recorded yet.</span>
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>When</th>
+                          <th>Actor</th>
+                          <th>Action</th>
+                          <th>Detail</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditLogs.map((entry) => (
+                          <tr key={entry.id}>
+                            <td className="tabular-nums">{formatDate(entry.createdAt.slice(0, 10), 'medium')}</td>
+                            <td>@{entry.actorUsername}</td>
+                            <td>
+                              <StatusBadge
+                                tone={entry.action === 'user_deleted' ? 'negative' : 'warning'}
+                                label={entry.action.replace(/_/g, ' ')}
+                              />
+                            </td>
+                            <td>{entry.detail ?? '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            </section>
+          ) : null}
           </>
         ) : (
         <section className="card">
@@ -2464,6 +2579,56 @@ export function SettingsPage() {
           <strong>{parsedBackup?.holdings.length ?? 0}</strong> holdings into{' '}
           <strong>{restoreTargetWs}</strong>?
         </p>
+      </Modal>
+
+      <Modal
+        open={resetTarget !== null}
+        onClose={() => {
+          if (!resettingPassword) {
+            setResetTarget(null);
+            setResetNewPassword('');
+          }
+        }}
+        title={resetTarget ? `Reset Password for ${resetTarget.displayName}` : 'Reset Password'}
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={resettingPassword}
+              onClick={() => {
+                setResetTarget(null);
+                setResetNewPassword('');
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={resettingPassword || resetNewPassword.length < 4}
+              onClick={() => void handleConfirmAdminResetPassword()}
+            >
+              {resettingPassword ? 'Resetting…' : 'Set New Password'}
+            </button>
+          </>
+        }
+      >
+        <div className="stack-sm">
+          <p className="field-hint" style={{ margin: 0 }}>
+            Enter a temporary password (at least 4 characters) for{' '}
+            <strong>@{resetTarget?.username}</strong>. This action is recorded in the Admin Audit Trail.
+          </p>
+          <input
+            type="password"
+            className="input"
+            placeholder="New temporary password"
+            aria-label="New temporary password"
+            value={resetNewPassword}
+            onChange={(e) => setResetNewPassword(e.target.value)}
+            autoComplete="new-password"
+          />
+        </div>
       </Modal>
     </div>
   );

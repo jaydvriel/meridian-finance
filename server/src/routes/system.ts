@@ -62,6 +62,8 @@ import type {
 import type {
   AlertItem,
   AlertsResponse,
+  AuditLogEntry,
+  AuditLogsResponse,
   AuthActionResponse,
   BackupImportResponse,
   DemoResetResponse,
@@ -2403,8 +2405,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
       throw new HttpError(403, 'FORBIDDEN', 'Only an admin or the profile owner can delete a profile');
     }
 
-    const existing = normalizeRow<{ id: string }>(
-      db.prepare(`SELECT id FROM users WHERE id = ?`).get(targetId) as Record<string, unknown> | undefined,
+    const existing = normalizeRow<{ id: string; username?: string }>(
+      db.prepare(`SELECT id, username FROM users WHERE id = ?`).get(targetId) as Record<string, unknown> | undefined,
     );
     if (!existing) {
       throw new HttpError(404, 'NOT_FOUND', 'User profile not found');
@@ -2437,6 +2439,17 @@ export function createSystemRouter(db: DatabaseSync): Router {
         `stock_watchlist_${targetWs}`,
       );
       db.prepare(`DELETE FROM users WHERE id = ?`).run(targetId);
+      db.prepare(
+        `INSERT INTO audit_logs (id, actor_user_id, actor_username, action, target_type, target_id, detail, created_at)
+         VALUES (?, ?, ?, 'user_deleted', 'user', ?, ?, ?)`,
+      ).run(
+        crypto.randomUUID(),
+        currentUser.id,
+        currentUser.username,
+        targetId,
+        `Deleted profile @${existing.username ?? targetId}`,
+        new Date().toISOString(),
+      );
     });
 
     if (currentUser.id === targetId) {
@@ -2446,6 +2459,95 @@ export function createSystemRouter(db: DatabaseSync): Router {
     }
 
     res.json({ ok: true, status: buildSystemStatus(db, req) });
+  });
+
+  router.post('/users/:id/reset-password', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(403, 'DEMO_RESTRICTED', 'Demo guests cannot reset passwords.');
+    }
+    const currentUser = getAuthenticatedUser(req, db);
+    if (!currentUser) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to manage profiles');
+    }
+    if (!currentUser.isAdmin) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only an admin can reset another user password');
+    }
+    const targetId = req.params.id;
+    const body = z
+      .object({
+        newPassword: z.string().min(4, 'Password must be at least 4 characters').max(128),
+      })
+      .parse(req.body);
+
+    const target = normalizeRow<{ id: string; username: string }>(
+      db
+        .prepare(`SELECT id, username FROM users WHERE id = ?`)
+        .get(targetId) as Record<string, unknown> | undefined,
+    );
+    if (!target) {
+      throw new HttpError(404, 'NOT_FOUND', 'User profile not found');
+    }
+
+    const nowIso = new Date().toISOString();
+    const newHash = hashPin(body.newPassword);
+    runInTransaction(db, () => {
+      db.prepare(`UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?`).run(
+        newHash,
+        nowIso,
+        target.id,
+      );
+      db.prepare(
+        `INSERT INTO audit_logs (id, actor_user_id, actor_username, action, target_type, target_id, detail, created_at)
+         VALUES (?, ?, ?, 'admin_password_reset', 'user', ?, ?, ?)`,
+      ).run(
+        crypto.randomUUID(),
+        currentUser.id,
+        currentUser.username,
+        target.id,
+        `Reset password for @${target.username}`,
+        nowIso,
+      );
+    });
+
+    res.json({ ok: true });
+  });
+
+  router.get('/audit-logs', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(403, 'DEMO_RESTRICTED', 'Demo guests cannot view audit logs.');
+    }
+    const currentUser = getAuthenticatedUser(req, db);
+    if (!currentUser) {
+      throw new HttpError(401, 'PIN_LOCKED', 'You must be signed in to view audit logs');
+    }
+    if (!currentUser.isAdmin) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only an admin can view the audit trail');
+    }
+    const rawLimit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 50;
+    const limit = Number.isInteger(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 200) : 50;
+
+    const logs: AuditLogEntry[] = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT id, actor_user_id, actor_username, action, target_type, target_id, detail, created_at
+           FROM audit_logs
+           ORDER BY created_at DESC
+           LIMIT ?`,
+        )
+        .all(limit) as Record<string, unknown>[],
+    ).map((r) => ({
+      id: String(r.id),
+      actorUserId: r.actor_user_id ? String(r.actor_user_id) : null,
+      actorUsername: String(r.actor_username),
+      action: String(r.action),
+      targetType: String(r.target_type),
+      targetId: r.target_id ? String(r.target_id) : null,
+      detail: r.detail ? String(r.detail) : null,
+      createdAt: String(r.created_at),
+    }));
+
+    const response: AuditLogsResponse = { logs };
+    res.json(response);
   });
 
   router.post('/demo/reset', (req, res) => {

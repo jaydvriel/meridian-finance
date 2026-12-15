@@ -822,6 +822,75 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       .set('Cookie', demoCookie)
       .expect(403);
   });
+
+  it('allows admin to reset a family profile password, enforces RBAC, and logs to audit trail', async () => {
+    const app = createApp(db);
+
+    // First registered user is admin
+    const adminReg = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'adminjay', displayName: 'Jay', password: 'admin-password-1' })
+      .expect(201);
+    const adminCookie = (adminReg.headers['set-cookie'] as string[])[0];
+
+    const memberReg = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'mom', displayName: 'Mom', password: 'old-password-1' })
+      .expect(201);
+    const memberCookie = (memberReg.headers['set-cookie'] as string[])[0];
+    const memberId = memberReg.body.user.id as string;
+
+    // Non-admin cannot reset password or read audit logs
+    await request(app)
+      .post(`/api/system/users/${memberId}/reset-password`)
+      .set('Cookie', memberCookie)
+      .send({ newPassword: 'hacked-password' })
+      .expect(403);
+    await request(app)
+      .get('/api/system/audit-logs')
+      .set('Cookie', memberCookie)
+      .expect(403);
+
+    // Demo guest cannot reset password or read audit logs
+    const demoRes = await request(app).post('/api/system/auth/demo').expect(200);
+    const demoCookie = (demoRes.headers['set-cookie'] as string[])[0];
+    await request(app)
+      .post(`/api/system/users/${memberId}/reset-password`)
+      .set('Cookie', demoCookie)
+      .send({ newPassword: 'demo-password' })
+      .expect(403);
+    await request(app)
+      .get('/api/system/audit-logs')
+      .set('Cookie', demoCookie)
+      .expect(403);
+
+    // Admin resets Mom's password
+    await request(app)
+      .post(`/api/system/users/${memberId}/reset-password`)
+      .set('Cookie', adminCookie)
+      .send({ newPassword: 'new-temp-password' })
+      .expect(200);
+
+    // Mom can log in with the new password (and not the old one)
+    await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'mom', password: 'old-password-1' })
+      .expect(401);
+    await request(app)
+      .post('/api/system/auth/login')
+      .send({ username: 'mom', password: 'new-temp-password' })
+      .expect(200);
+
+    // Audit trail records the reset
+    const auditRes = await request(app)
+      .get('/api/system/audit-logs')
+      .set('Cookie', adminCookie)
+      .expect(200);
+    expect(auditRes.body.logs.length).toBeGreaterThanOrEqual(1);
+    expect(auditRes.body.logs[0].action).toBe('admin_password_reset');
+    expect(auditRes.body.logs[0].actorUsername).toBe('adminjay');
+    expect(auditRes.body.logs[0].detail).toContain('@mom');
+  });
 });
 
 

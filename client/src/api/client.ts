@@ -3,6 +3,7 @@ import type {
   AccountsListResponse,
   AlertsResponse,
   ApplyRulesResponse,
+  AuditLogsResponse,
   AuthActionResponse,
   AutoDetectRecurringResponse,
   AutoSyncRunResponse,
@@ -389,6 +390,13 @@ export const api = {
         body: JSON.stringify(req),
       }),
     listUsers: () => request<UsersListResponse>('/api/system/users'),
+    adminResetPassword: (userId: string, newPassword: string) =>
+      request<{ ok: boolean }>(`/api/system/users/${encodeURIComponent(userId)}/reset-password`, {
+        method: 'POST',
+        body: JSON.stringify({ newPassword }),
+      }),
+    listAuditLogs: (limit = 50) =>
+      request<AuditLogsResponse>(`/api/system/audit-logs${buildQuery({ limit })}`),
     updateMyProfile: (req: UpdateUserProfileRequest) =>
       request<AuthActionResponse>('/api/system/users/me', {
         method: 'PATCH',

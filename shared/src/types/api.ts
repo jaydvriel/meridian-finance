@@ -175,6 +175,21 @@ export interface CanadianTaxSummaryResponse {
   acbPositions: TaxAcbPosition[];
 }
 
+export interface AuditLogEntry {
+  id: string;
+  actorUserId: string | null;
+  actorUsername: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  detail: string | null;
+  createdAt: string;
+}
+
+export interface AuditLogsResponse {
+  logs: AuditLogEntry[];
+}
+
 export interface SwitchWorkspaceRequest {
   workspace: Workspace;
 }
