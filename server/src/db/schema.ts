@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { cleanMerchantName } from '@shared/analytics/merchantCleaner';
 
 export function initSchema(db: DatabaseSync): void {
   db.exec(`
@@ -81,6 +82,9 @@ export function initSchema(db: DatabaseSync): void {
       category TEXT NOT NULL,
       bucket TEXT NOT NULL CHECK (bucket IN ('needs', 'wants', 'savings', 'income', 'transfer')),
       audit_tag TEXT CHECK (audit_tag IS NULL OR audit_tag IN ('remove', 'review', 'okay')),
+      display_merchant TEXT,
+      review_state TEXT CHECK (review_state IS NULL OR review_state IN ('pending', 'done')),
+      duplicate_dismissed INTEGER NOT NULL DEFAULT 0,
       is_transfer INTEGER NOT NULL DEFAULT 0 CHECK (is_transfer IN (0, 1)),
       transfer_pair_id TEXT,
       is_recurring INTEGER NOT NULL DEFAULT 0 CHECK (is_recurring IN (0, 1)),
@@ -349,6 +353,8 @@ export function initSchema(db: DatabaseSync): void {
   migrateUsersRecoveryColumns(db);
   migratePasskeysRpIdColumn(db);
   migrateTransactionsAuditTagColumn(db);
+  migrateTransactionsReviewColumns(db);
+  backfillReviewColumns(db);
   migrateBudgetCategoriesParentId(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
@@ -382,6 +388,51 @@ function migrateTransactionsAuditTagColumn(db: DatabaseSync): void {
   db.exec(
     `CREATE INDEX IF NOT EXISTS idx_transactions_workspace_audit_tag ON transactions(workspace, audit_tag);`,
   );
+}
+
+function migrateTransactionsReviewColumns(db: DatabaseSync): void {
+  const cols = db.prepare(`PRAGMA table_info(transactions)`).all() as Array<{ name: string }>;
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('display_merchant')) {
+    db.exec(`ALTER TABLE transactions ADD COLUMN display_merchant TEXT;`);
+  }
+  if (!names.has('review_state')) {
+    db.exec(
+      `ALTER TABLE transactions ADD COLUMN review_state TEXT CHECK (review_state IS NULL OR review_state IN ('pending','done'));`,
+    );
+  }
+  if (!names.has('duplicate_dismissed')) {
+    db.exec(`ALTER TABLE transactions ADD COLUMN duplicate_dismissed INTEGER NOT NULL DEFAULT 0;`);
+  }
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_transactions_review ON transactions(workspace, review_state);`,
+  );
+}
+
+/** Idempotent: only touches rows whose display_merchant is still NULL (all workspaces). */
+export function backfillReviewColumns(db: DatabaseSync): void {
+  const rows = db
+    .prepare(
+      `SELECT id, merchant, category, is_transfer, transfer_pair_id FROM transactions WHERE display_merchant IS NULL`,
+    )
+    .all() as Array<Record<string, unknown>>;
+  if (rows.length === 0) return;
+  const upd = db.prepare(
+    `UPDATE transactions SET display_merchant = ?, review_state = ? WHERE id = ? AND display_merchant IS NULL`,
+  );
+  db.exec('SAVEPOINT backfill_review');
+  try {
+    for (const r of rows) {
+      const pending =
+        r.category === 'Uncategorized' && Number(r.is_transfer) === 0 && !r.transfer_pair_id;
+      upd.run(cleanMerchantName(String(r.merchant ?? '')), pending ? 'pending' : 'done', String(r.id));
+    }
+    db.exec('RELEASE backfill_review');
+  } catch (e) {
+    db.exec('ROLLBACK TO backfill_review');
+    db.exec('RELEASE backfill_review');
+    throw e;
+  }
 }
 
 function migrateUsersRecoveryColumns(db: DatabaseSync): void {

@@ -944,3 +944,63 @@ export interface AutoSyncRunResponse {
   status: AutoSyncStatusResponse;
 }
 
+
+// ---------------------------------------------------------------------------
+// Transactions deep dive: review queue, suggestions, duplicates, saved views
+// ---------------------------------------------------------------------------
+
+export interface CategorySuggestion {
+  category: string;
+  bucket: TransactionBucket;
+  confidence: 'high' | 'medium' | 'low';
+  reason: string;
+}
+
+export interface ReviewQueueItem {
+  transaction: Transaction;
+  suggestions: CategorySuggestion[];
+}
+
+export interface ReviewQueueResponse {
+  items: ReviewQueueItem[];
+  pendingCount: number;
+}
+
+export interface AcceptReviewRequest {
+  ids: string[];
+  category: string;
+  bucket: TransactionBucket;
+}
+
+export interface AcceptReviewResponse {
+  updatedCount: number;
+  pendingCount: number;
+}
+
+export interface RulePreviewResponse {
+  /** Normalized merchant key the rule would match. */
+  merchant: string;
+  /** Number of OTHER existing transactions the rule would change. */
+  matchCount: number;
+}
+
+export interface DuplicatePair {
+  id: string;
+  a: Transaction;
+  b: Transaction;
+}
+
+export interface DuplicatesResponse {
+  pairs: DuplicatePair[];
+}
+
+export interface SavedTransactionView {
+  id: string;
+  name: string;
+  filters: Record<string, string | boolean | undefined>;
+  builtIn?: boolean;
+}
+
+export interface SavedViewsResponse {
+  views: SavedTransactionView[];
+}

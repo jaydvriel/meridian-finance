@@ -4,3 +4,6 @@ export * from './analytics/portfolio';
 export * from './analytics/budget';
 export * from './analytics/payrollTax';
 export * from './simulation/engine';
+export * from './analytics/merchantCleaner';
+export * from './analytics/categorySuggestions';
+export * from './analytics/duplicates';

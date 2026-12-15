@@ -71,6 +71,13 @@ export interface Transaction {
   category: string;
   bucket: TransactionBucket;
   auditTag?: TransactionAuditTag | null;
+  /** Cleaned merchant name for display; `merchant`/`description` keep the original bank text. */
+  displayMerchant?: string | null;
+  /** 'pending' = in the Needs review queue, 'done' = reviewed, null = not applicable. */
+  reviewState?: 'pending' | 'done' | null;
+  duplicateDismissed?: boolean;
+  /** Computed on list responses only. */
+  isPossibleDuplicate?: boolean;
   isTransfer: boolean;
   transferPairId: string | null;
   isRecurring: boolean;

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { cleanMerchantName } from '@shared/analytics/merchantCleaner';
 import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../../db/connection.js';
 import { getEffectiveFxRate } from '../marketDataService.js';
@@ -798,8 +799,8 @@ export function confirmImport(
     const batchOccCounts = new Map<string, number>();
     const insertTxStmt = db.prepare(`
       INSERT INTO transactions
-        (id, workspace, account_id, external_tx_id, date, description, merchant, amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id, is_recurring, pending, notes, source, import_batch_id, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, NULL, 'import', ?, ?, ?)
+        (id, workspace, account_id, external_tx_id, date, description, merchant, amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id, is_recurring, pending, notes, source, import_batch_id, created_at, updated_at, display_merchant, review_state)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, 0, NULL, 'import', ?, ?, ?, ?, ?)
     `);
 
     for (const row of req.rows) {
@@ -853,6 +854,8 @@ export function confirmImport(
         batchId,
         now,
         now,
+        cleanMerchantName(row.merchant),
+        !isTransfer && (!row.category || row.category === 'Uncategorized') ? 'pending' : 'done',
       );
       importedTransactions += 1;
     }

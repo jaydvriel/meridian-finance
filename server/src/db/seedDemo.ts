@@ -1,6 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { runInTransaction } from './connection';
 import { initSchema } from './schema';
+import { cleanMerchantName } from '@shared/analytics/merchantCleaner';
 import { encryptSecret } from '../security/vault';
 import type {
   AccountClass,
@@ -997,8 +998,8 @@ function seedDemoData(db: DatabaseSync): void {
   // 8. 12+ months of realistic Canadian/Quebec transactions up to 2026-12-11
   const txStmt = db.prepare(`
     INSERT INTO transactions
-      (id, workspace, account_id, external_tx_id, date, description, merchant, amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id, is_recurring, pending, notes, source, import_batch_id, created_at, updated_at)
-    VALUES (?, 'demo', ?, NULL, ?, ?, ?, ?, 'CAD', ?, ?, ?, ?, ?, ?, 0, NULL, 'seed', NULL, ?, ?)
+      (id, workspace, account_id, external_tx_id, date, description, merchant, amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id, is_recurring, pending, notes, source, import_batch_id, created_at, updated_at, display_merchant, review_state)
+    VALUES (?, 'demo', ?, NULL, ?, ?, ?, ?, 'CAD', ?, ?, ?, ?, ?, ?, 0, NULL, 'seed', NULL, ?, ?, ?, 'done')
   `);
 
   let txSeq = 1;
@@ -1031,6 +1032,7 @@ function seedDemoData(db: DatabaseSync): void {
       params.isRecurring ?? 0,
       SEED_NOW,
       SEED_NOW,
+      cleanMerchantName(params.merchant),
     );
     return id;
   };

@@ -12,8 +12,11 @@ import {
 import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { round2 } from './accounts.js';
 import { getAuthenticatedUser } from '../middleware/pinAuth.js';
-import { HttpError, resolveWorkspace } from './system.js';
+import { HttpError, readSetting, resolveWorkspace, upsertSetting } from './system.js';
 import { toCad } from '@shared/analytics/portfolio';
+import { cleanMerchantName, normalizeMerchantKey } from '@shared/analytics/merchantCleaner';
+import { buildMerchantHistory, suggestCategories } from '@shared/analytics/categorySuggestions';
+import { findPossibleDuplicates } from '@shared/analytics/duplicates';
 import type {
   Currency,
   Transaction,
@@ -22,7 +25,12 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 import type {
+  AcceptReviewResponse,
   ApplyRulesResponse,
+  DuplicatesResponse,
+  ReviewQueueResponse,
+  RulePreviewResponse,
+  SavedViewsResponse,
   AuditTagSummary,
   BulkAuditResponse,
   BulkCategorizeResponse,
@@ -50,6 +58,12 @@ export function mapTransactionRow(row: Record<string, unknown>): Transaction {
       row.audit_tag === 'remove' || row.audit_tag === 'review' || row.audit_tag === 'okay'
         ? (row.audit_tag as TransactionAuditTag)
         : null,
+    displayMerchant: row.display_merchant ? String(row.display_merchant) : null,
+    reviewState:
+      row.review_state === 'pending' || row.review_state === 'done'
+        ? (row.review_state as 'pending' | 'done')
+        : null,
+    duplicateDismissed: Boolean(row.duplicate_dismissed),
     isTransfer: Boolean(row.is_transfer),
     transferPairId: row.transfer_pair_id ? String(row.transfer_pair_id) : null,
     isRecurring: Boolean(row.is_recurring),
@@ -73,6 +87,7 @@ const listQuerySchema = z.object({
   category: z.string().optional(),
   bucket: bucketSchema.optional(),
   auditTag: z.enum(['remove', 'review', 'okay', 'untagged']).optional(),
+  reviewState: z.enum(['pending']).optional(),
   includeTransfers: z.enum(['true', 'false', '1', '0']).optional(),
   from: isoDateSchema.optional(),
   to: isoDateSchema.optional(),
@@ -263,8 +278,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
         `LOWER(merchant) LIKE ?`,
         `LOWER(category) LIKE ?`,
         `LOWER(COALESCE(notes, '')) LIKE ?`,
+        `LOWER(COALESCE(display_merchant, '')) LIKE ?`,
       ];
-      params.push(term, term, term, term);
+      params.push(term, term, term, term, term);
 
       // Allow searching amounts like "109.03", "$109.03", "-109.03", "1,698.64", or "165"
       const numericCandidate = rawSearch.replace(/[$,\s+]/g, '');
@@ -315,6 +331,11 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     if (query.to) {
       conditions.push(`date <= ?`);
       params.push(query.to);
+    }
+
+    if (query.reviewState) {
+      conditions.push(`review_state = ?`);
+      params.push(query.reviewState);
     }
 
     const baseWhereSql = conditions.join(' AND ');
@@ -389,8 +410,16 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
         .all(...params, query.limit, query.offset) as Record<string, unknown>[],
     );
 
+    const pageTxs = rows.map(mapTransactionRow);
+    const dupIds = new Set<string>();
+    for (const [a, b] of findPossibleDuplicates(pageTxs)) {
+      dupIds.add(a.id);
+      dupIds.add(b.id);
+    }
+    for (const t of pageTxs) t.isPossibleDuplicate = dupIds.has(t.id);
+
     const response: TransactionsListResponse = {
-      transactions: rows.map(mapTransactionRow),
+      transactions: pageTxs,
       totalCount: Number(aggRow.cnt),
       totalOutflowCad: round2(Number(aggRow.total_outflow_cad)),
       totalInflowCad: round2(Number(aggRow.total_inflow_cad)),
@@ -438,13 +467,16 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
 
     const id = crypto.randomUUID();
     const nowIso = new Date().toISOString();
+    const displayMerchant = matchedRule?.merchantOverride || cleanMerchantName(merchant);
+    const reviewState = category === 'Uncategorized' && !isTransfer ? 'pending' : 'done';
 
     db.prepare(
       `INSERT INTO transactions (
          id, workspace, account_id, external_tx_id, date, description, merchant,
          amount, currency, amount_cad, category, bucket, audit_tag, is_transfer, transfer_pair_id,
-         is_recurring, pending, notes, source, import_batch_id, created_at, updated_at
-       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'manual', NULL, ?, ?)`,
+         is_recurring, pending, notes, source, import_batch_id, created_at, updated_at,
+         display_merchant, review_state
+       ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, 'manual', NULL, ?, ?, ?, ?)`,
     ).run(
       id,
       workspace,
@@ -464,6 +496,8 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       body.notes ?? null,
       nowIso,
       nowIso,
+      displayMerchant,
+      reviewState,
     );
 
     const created = mapTransactionRow(
@@ -485,7 +519,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const updatedCount = runInTransaction(db, () => {
       const stmt = db.prepare(
         `UPDATE transactions
-         SET category = ?, bucket = ?, is_transfer = ?, updated_at = ?
+         SET category = ?, bucket = ?, is_transfer = ?, review_state = 'done', updated_at = ?
          WHERE id = ? AND workspace = ?`,
       );
       let count = 0;
@@ -596,6 +630,178 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     res.json({ ok: true, id });
   });
 
+  const acceptReviewSchema = z.object({
+    ids: z.array(z.string().min(1)).min(1).max(500),
+    category: z.string().trim().min(1).max(100),
+    bucket: bucketSchema,
+  });
+
+  const savedViewsSchema = z.object({
+    views: z
+      .array(
+        z.object({
+          id: z.string().min(1).max(64),
+          name: z.string().trim().min(1).max(60),
+          filters: z.record(z.string(), z.union([z.string(), z.boolean(), z.undefined()])),
+        }),
+      )
+      .max(50),
+  });
+
+  const viewsKey = (workspace: string): string => `tx_saved_views_${workspace}`;
+
+  const pendingCountFor = (workspace: string): number =>
+    Number(
+      (
+        db
+          .prepare(
+            `SELECT COUNT(*) AS c FROM transactions WHERE workspace = ? AND review_state = 'pending' AND is_transfer = 0 AND bucket != 'transfer'`,
+          )
+          .get(workspace) as { c: number }
+      ).c,
+    );
+
+  router.get('/review', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const limit = z.coerce.number().int().min(1).max(500).optional().default(100).parse(req.query.limit);
+    const pendingRows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT * FROM transactions
+           WHERE workspace = ? AND review_state = 'pending' AND is_transfer = 0 AND bucket != 'transfer'
+           ORDER BY date DESC, created_at DESC, id DESC LIMIT ?`,
+        )
+        .all(workspace, limit) as Record<string, unknown>[],
+    );
+    const historyRows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT merchant, description, category, bucket, is_transfer FROM transactions
+           WHERE workspace = ? AND (review_state IS NULL OR review_state != 'pending')`,
+        )
+        .all(workspace) as Record<string, unknown>[],
+    );
+    const history = buildMerchantHistory(
+      historyRows.map((r) => ({
+        merchant: String(r.merchant ?? ''),
+        description: r.description != null ? String(r.description) : undefined,
+        category: String(r.category),
+        bucket: r.bucket as TransactionBucket,
+        isTransfer: Boolean(r.is_transfer),
+      })),
+    );
+    const rules = getWorkspaceRules(db, workspace);
+    const items = pendingRows.map(mapTransactionRow).map((transaction) => ({
+      transaction,
+      suggestions: suggestCategories(
+        { merchant: transaction.merchant, description: transaction.description },
+        history,
+        rules,
+      ),
+    }));
+    const response: ReviewQueueResponse = { items, pendingCount: pendingCountFor(workspace) };
+    res.json(response);
+  });
+
+  router.post('/review/accept', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = acceptReviewSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+    const updatedCount = runInTransaction(db, () => {
+      const stmt = db.prepare(
+        `UPDATE transactions
+         SET category = ?, bucket = ?, is_transfer = CASE WHEN ? = 'transfer' THEN 1 ELSE is_transfer END,
+             review_state = 'done', updated_at = ?
+         WHERE id = ? AND workspace = ?`,
+      );
+      let count = 0;
+      for (const id of body.ids) {
+        count += Number(stmt.run(body.category, body.bucket, body.bucket, nowIso, id, workspace).changes);
+      }
+      return count;
+    });
+    const response: AcceptReviewResponse = { updatedCount, pendingCount: pendingCountFor(workspace) };
+    res.json(response);
+  });
+
+  router.get('/rules/preview', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const q = z
+      .object({ merchant: z.string().trim().min(1), category: z.string().trim().min(1) })
+      .parse(req.query);
+    const key = normalizeMerchantKey(q.merchant);
+    const rows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT merchant FROM transactions
+           WHERE workspace = ? AND is_transfer = 0 AND bucket != 'transfer' AND category != ?`,
+        )
+        .all(workspace, q.category) as Record<string, unknown>[],
+    );
+    const matchCount = key
+      ? rows.filter((r) => normalizeMerchantKey(String(r.merchant ?? '')) === key).length
+      : 0;
+    const response: RulePreviewResponse = { merchant: key, matchCount };
+    res.json(response);
+  });
+
+  router.get('/duplicates', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const since = new Date(Date.now() - 365 * 86400000).toISOString().slice(0, 10);
+    const rows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT * FROM transactions
+           WHERE workspace = ? AND is_transfer = 0 AND bucket != 'transfer' AND date >= ?
+           ORDER BY date DESC, id DESC`,
+        )
+        .all(workspace, since) as Record<string, unknown>[],
+    );
+    const pairs = findPossibleDuplicates(rows.map(mapTransactionRow)).map(([a, b]) => ({
+      id: `${a.id}:${b.id}`,
+      a,
+      b,
+    }));
+    const response: DuplicatesResponse = { pairs };
+    res.json(response);
+  });
+
+  router.get('/views', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    let views: SavedViewsResponse['views'] = [];
+    try {
+      const raw = readSetting(db, viewsKey(workspace));
+      if (raw) {
+        const parsed = JSON.parse(raw) as unknown;
+        views = Array.isArray(parsed) ? (parsed as SavedViewsResponse['views']) : [];
+      }
+    } catch {
+      views = [];
+    }
+    const response: SavedViewsResponse = { views };
+    res.json(response);
+  });
+
+  router.put('/views', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = savedViewsSchema.parse(req.body);
+    const views = body.views.map((v) => ({ id: v.id, name: v.name, filters: v.filters }));
+    upsertSetting(db, viewsKey(workspace), JSON.stringify(views));
+    const response: SavedViewsResponse = { views };
+    res.json(response);
+  });
+
+  router.post('/:id/dismiss-duplicate', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const result = db
+      .prepare(`UPDATE transactions SET duplicate_dismissed = 1 WHERE id = ? AND workspace = ?`)
+      .run(req.params.id, workspace);
+    if (result.changes === 0) {
+      throw new HttpError(404, 'TRANSACTION_NOT_FOUND', 'Transaction not found');
+    }
+    res.json({ ok: true });
+  });
+
   router.patch('/:id', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const { id } = req.params;
@@ -656,6 +862,8 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
            is_recurring = ?,
            pending = ?,
            notes = ?,
+           review_state = ?,
+           display_merchant = ?,
            updated_at = ?
        WHERE id = ? AND workspace = ?`,
     ).run(
@@ -673,6 +881,10 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       body.isRecurring !== undefined ? (body.isRecurring ? 1 : 0) : existing.isRecurring ? 1 : 0,
       body.pending !== undefined ? (body.pending ? 1 : 0) : existing.pending ? 1 : 0,
       body.notes !== undefined ? body.notes : existing.notes,
+      body.category !== undefined || body.bucket !== undefined
+        ? 'done'
+        : (existing.reviewState ?? null),
+      body.merchant !== undefined ? cleanMerchantName(body.merchant) : (existing.displayMerchant ?? null),
       nowIso,
       id,
       workspace,
@@ -762,8 +974,8 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
            id, workspace, account_id, external_tx_id, date, description, merchant,
            amount, currency, amount_cad, category, bucket, audit_tag, is_transfer,
            transfer_pair_id, is_recurring, pending, notes, source, import_batch_id,
-           created_at, updated_at
-         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+           created_at, updated_at, display_merchant, review_state
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, 'done')`,
       );
 
       for (let i = 1; i < body.splits.length; i += 1) {
@@ -794,6 +1006,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
           existing.import_batch_id != null ? String(existing.import_batch_id) : null,
           nowIso,
           nowIso,
+          existing.display_merchant != null
+            ? String(existing.display_merchant)
+            : cleanMerchantName(String(existing.merchant ?? '')),
         );
         createdIds.push(partId);
       }

@@ -2,7 +2,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowLeftRight,
+  Copy,
   Download,
+  Keyboard,
+  ListChecks,
   Pencil,
   Plus,
   Search,
@@ -20,6 +23,9 @@ import type {
   CreateRuleRequest,
   CreateTransactionRequest,
   DashboardAccountSummary,
+  DuplicatePair,
+  ReviewQueueItem,
+  SavedTransactionView,
   SplitTransactionLine,
   UpdateTransactionRequest,
 } from '@shared/types/api';
@@ -49,6 +55,18 @@ import {
   TRANSFER_TOOLTIP_ITEMS,
   type StatusTone,
 } from '../components/ui';
+import {
+  DuplicatesList,
+  ReviewCardBody,
+  RulePromptBar,
+  ShortcutSheet,
+  ViewsMenu,
+  defaultReviewSelection,
+  txDisplayName,
+  txOriginalText,
+  type ReviewSelection,
+  type RulePromptState,
+} from '../components/TransactionReview';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatNumber, getBucketLabel } from '../utils/format';
 import { buildTransactionRecommendations } from '../utils/recommendations';
@@ -56,6 +74,40 @@ import './TransactionsPage.css';
 
 type BucketFilter = 'all' | TransactionBucket;
 type AuditFilter = 'all' | TransactionAuditTag | 'untagged';
+
+const BUILT_IN_VIEWS: SavedTransactionView[] = [
+  {
+    id: 'builtin-needs-review',
+    name: 'Needs review',
+    builtIn: true,
+    filters: { reviewState: 'pending', from: '', to: '', includeTransfers: true },
+  },
+];
+
+function viewStr(v: string | boolean | undefined): string {
+  return typeof v === 'string' ? v : '';
+}
+
+function normalizeViewFilters(f: SavedTransactionView['filters']): Record<string, string | boolean> {
+  return {
+    from: viewStr(f.from),
+    to: viewStr(f.to),
+    accountId: viewStr(f.accountId),
+    category: viewStr(f.category),
+    bucket: viewStr(f.bucket),
+    auditTag: viewStr(f.auditTag),
+    search: viewStr(f.search).trim(),
+    includeTransfers: f.includeTransfers !== false,
+    reviewState: viewStr(f.reviewState),
+  };
+}
+
+function isTypingTarget(t: EventTarget | null): boolean {
+  const el = t as HTMLElement | null;
+  if (!el || !el.tagName) return false;
+  const tag = el.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}
 
 const EMPTY_AUDIT_SUMMARY: AuditTagSummary = {
   removeCad: 0,
@@ -243,6 +295,7 @@ export function TransactionsPage() {
     if (param === '0' || param === 'false') return false;
     return true;
   });
+  const [reviewStateFilter, setReviewStateFilter] = useState<'' | 'pending'>('');
   const targetTxId = searchParams.get('txId');
   const [highlightedTxId, setHighlightedTxId] = useState<string | null>(() => targetTxId);
   const scrolledTxIdRef = useRef<string | null>(null);
@@ -273,6 +326,39 @@ export function TransactionsPage() {
 
   // Inline row update state
   const [updatingRowIds, setUpdatingRowIds] = useState<Set<string>>(new Set());
+
+  // Needs review queue
+  const [reviewItems, setReviewItems] = useState<ReviewQueueItem[]>([]);
+  const [pendingCount, setPendingCount] = useState<number>(0);
+  const [reviewOpen, setReviewOpen] = useState<boolean>(false);
+  const [reviewSelection, setReviewSelection] = useState<ReviewSelection>({
+    txId: null,
+    chip: null,
+    manual: null,
+  });
+  const [reviewBusy, setReviewBusy] = useState<boolean>(false);
+  const reviewSeqRef = useRef(0);
+
+  // Always-do-this rule prompt
+  const [rulePrompt, setRulePrompt] = useState<RulePromptState | null>(null);
+  const [rulePromptBusy, setRulePromptBusy] = useState<boolean>(false);
+  const nudgedRef = useRef<Set<string>>(new Set());
+  const ruleSeqRef = useRef(0);
+
+  // Duplicates
+  const [dupPairs, setDupPairs] = useState<DuplicatePair[]>([]);
+  const [dupsOpen, setDupsOpen] = useState<boolean>(false);
+  const [dupBusyId, setDupBusyId] = useState<string | null>(null);
+  const dupSeqRef = useRef(0);
+
+  // Saved views
+  const [savedViews, setSavedViews] = useState<SavedTransactionView[]>([]);
+  const viewsSeqRef = useRef(0);
+
+  // Keyboard shortcuts
+  const [shortcutsOpen, setShortcutsOpen] = useState<boolean>(false);
+  const [focusedTxId, setFocusedTxId] = useState<string | null>(null);
+  const listRef = useRef<HTMLElement | null>(null);
 
   // Add / Edit Transaction Modal
   const [txModal, setTxModal] = useState<TxFormState>({
@@ -397,6 +483,7 @@ export function TransactionsPage() {
     fromDate,
     toDate,
     includeTransfers,
+    reviewStateFilter,
   ]);
 
   const refSeqRef = useRef(0);
@@ -417,6 +504,47 @@ export function TransactionsPage() {
     }
   }, []);
 
+  const loadReview = useCallback(async () => {
+    const seq = ++reviewSeqRef.current;
+    try {
+      const res = await api.transactions.reviewQueue(50);
+      if (seq !== reviewSeqRef.current) return;
+      setReviewItems((prev) => {
+        const incoming = new Map(res.items.map((i) => [i.transaction.id, i]));
+        const kept = prev
+          .filter((i) => incoming.has(i.transaction.id))
+          .map((i) => incoming.get(i.transaction.id) as ReviewQueueItem);
+        const keptIds = new Set(kept.map((i) => i.transaction.id));
+        return [...kept, ...res.items.filter((i) => !keptIds.has(i.transaction.id))];
+      });
+      setPendingCount(res.pendingCount);
+    } catch {
+      // Review queue is supplementary; ledger errors surface elsewhere
+    }
+  }, []);
+
+  const loadDuplicates = useCallback(async () => {
+    const seq = ++dupSeqRef.current;
+    try {
+      const res = await api.transactions.duplicates();
+      if (seq !== dupSeqRef.current) return;
+      setDupPairs(res.pairs);
+    } catch {
+      // supplementary
+    }
+  }, []);
+
+  const loadViews = useCallback(async () => {
+    const seq = ++viewsSeqRef.current;
+    try {
+      const res = await api.transactions.getViews();
+      if (seq !== viewsSeqRef.current) return;
+      setSavedViews(res.views.filter((v) => !v.builtIn));
+    } catch {
+      // supplementary
+    }
+  }, []);
+
   const loadTransactions = useCallback(
     async (showSpinner = false, preserveLoadedCount = true) => {
       const seq = ++txFetchSeqRef.current;
@@ -433,6 +561,7 @@ export function TransactionsPage() {
           bucket: bucketFilter === 'all' ? undefined : bucketFilter,
           auditTag: auditFilter === 'all' ? undefined : auditFilter,
           includeTransfers,
+          ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
           from: fromDate || undefined,
           to: toDate || undefined,
           limit: fetchLimit,
@@ -444,6 +573,8 @@ export function TransactionsPage() {
         setTotalInflowCad(res.totalInflowCad);
         setTotalOutflowCad(res.totalOutflowCad);
         setAuditSummary(res.auditSummary ?? EMPTY_AUDIT_SUMMARY);
+        void loadReview();
+        void loadDuplicates();
       } catch (err) {
         if (seq !== txFetchSeqRef.current) return;
         setError(err instanceof ApiError ? err.message : 'Unable to load transactions');
@@ -461,6 +592,9 @@ export function TransactionsPage() {
       debouncedSearch,
       fromDate,
       includeTransfers,
+      loadDuplicates,
+      loadReview,
+      reviewStateFilter,
       toDate,
     ],
   );
@@ -477,6 +611,7 @@ export function TransactionsPage() {
         bucket: bucketFilter === 'all' ? undefined : bucketFilter,
         auditTag: auditFilter === 'all' ? undefined : auditFilter,
         includeTransfers,
+        ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
         from: fromDate || undefined,
         to: toDate || undefined,
         limit: PAGE_SIZE,
@@ -510,6 +645,7 @@ export function TransactionsPage() {
     includeTransfers,
     loading,
     loadingMore,
+    reviewStateFilter,
     toDate,
     totalCount,
     transactions.length,
@@ -518,6 +654,20 @@ export function TransactionsPage() {
   useEffect(() => {
     void loadReferenceData();
   }, [loadReferenceData, refreshKey, workspace]);
+
+  useEffect(() => {
+    void loadReview();
+    void loadDuplicates();
+    void loadViews();
+  }, [loadReview, loadDuplicates, loadViews, refreshKey, workspace]);
+
+  // Reset per-workspace transient state
+  useEffect(() => {
+    nudgedRef.current = new Set();
+    setRulePrompt(null);
+    setReviewItems([]);
+    setReviewOpen(false);
+  }, [workspace]);
 
   useEffect(() => {
     void loadTransactions(transactions.length === 0 && loading, false);
@@ -706,6 +856,7 @@ export function TransactionsPage() {
     Boolean(categoryFilter) ||
     bucketFilter !== 'all' ||
     auditFilter !== 'all' ||
+    reviewStateFilter !== '' ||
     fromDate !== defaultMonthRange.from ||
     toDate !== defaultMonthRange.to ||
     !includeTransfers;
@@ -717,6 +868,7 @@ export function TransactionsPage() {
     setCategoryFilter('');
     setBucketFilter('all');
     setAuditFilter('all');
+    setReviewStateFilter('');
     setFromDate(defaultMonthRange.from);
     setToDate(defaultMonthRange.to);
     setIncludeTransfers(true);
@@ -800,6 +952,7 @@ export function TransactionsPage() {
         snapshots: [{ id: tx.id, patch: undoSnapshot }],
       });
       notify(`Updated "${tx.merchant || tx.description}" to ${nextCategory}.`, 'success');
+      void offerRule(txDisplayName(tx), nextCategory, nextBucket);
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to update category', 'error');
@@ -926,6 +1079,13 @@ export function TransactionsPage() {
     }
 
     const selectedSet = new Set(ids);
+    const bulkMerchants = new Set(
+      transactions.filter((t) => selectedSet.has(t.id)).map((t) => txDisplayName(t).toLowerCase()),
+    );
+    const bulkMerchantName =
+      bulkMerchants.size === 1
+        ? txDisplayName(transactions.find((t) => selectedSet.has(t.id)) as Transaction)
+        : null;
     const bulkSnapshots = transactions
       .filter((t) => selectedSet.has(t.id))
       .map((t) => ({
@@ -957,6 +1117,7 @@ export function TransactionsPage() {
         `Updated ${res.updatedCount} transaction${res.updatedCount === 1 ? '' : 's'} to ${bulkCategory.trim()}.`,
         'success',
       );
+      if (bulkMerchantName) void offerRule(bulkMerchantName, bulkCategory.trim(), bulkBucket);
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Bulk categorize failed', 'error');
@@ -1368,6 +1529,380 @@ export function TransactionsPage() {
     }
   };
 
+  // ---- Needs review, rule prompt, duplicates, saved views, shortcuts ----
+  const rulesRef = useRef<CategorizationRule[]>(rules);
+  rulesRef.current = rules;
+
+  const accountNameOf = (id: string) => accountsById[id]?.name ?? 'Unknown account';
+
+  const reviewCurrent: ReviewQueueItem | undefined = reviewItems[0];
+  const activeReviewSelection: ReviewSelection =
+    reviewCurrent && reviewSelection.txId === reviewCurrent.transaction.id
+      ? reviewSelection
+      : defaultReviewSelection(reviewCurrent);
+
+  const editingTx = useMemo<Transaction | null>(() => {
+    if (!txModal.editingId) return null;
+    return (
+      transactions.find((t) => t.id === txModal.editingId) ??
+      reviewItems.find((i) => i.transaction.id === txModal.editingId)?.transaction ??
+      dupPairs
+        .flatMap((p) => [p.a, p.b])
+        .find((t) => t.id === txModal.editingId) ??
+      null
+    );
+  }, [dupPairs, reviewItems, transactions, txModal.editingId]);
+
+  const offerRule = async (merchantName: string, category: string, bucket: TransactionBucket) => {
+    const merchant = merchantName.trim();
+    if (!merchant || !category) return;
+    const key = `${merchant.toLowerCase()}|${category.toLowerCase()}`;
+    if (nudgedRef.current.has(key)) return;
+    const seq = ++ruleSeqRef.current;
+    try {
+      const res = await api.transactions.rulePreview(merchant, category);
+      if (seq !== ruleSeqRef.current) return;
+      const pattern = (res.merchant || merchant).trim();
+      const names = [merchant.toLowerCase(), pattern.toLowerCase()];
+      const hasRule = rulesRef.current.some((r) => {
+        const pat = r.pattern.trim().toLowerCase();
+        if (!pat) return false;
+        if (names.includes(pat)) return true;
+        if (r.matchType === 'contains') return names.some((n) => n.includes(pat));
+        if (r.matchType === 'regex') {
+          try {
+            const re = new RegExp(r.pattern, 'i');
+            return names.some((n) => re.test(n));
+          } catch {
+            return false;
+          }
+        }
+        return false;
+      });
+      if (res.matchCount === 0 && hasRule) return;
+      nudgedRef.current.add(key);
+      setRulePrompt({ merchant, bucket, pattern, category, matchCount: res.matchCount });
+    } catch {
+      // Prompt is optional; ignore preview failures
+    }
+  };
+
+  const handleCreateRuleFromPrompt = async () => {
+    if (!rulePrompt) return;
+    const p = rulePrompt;
+    setRulePromptBusy(true);
+    try {
+      const created = await api.transactions.createRule({
+        pattern: p.pattern,
+        matchType: 'contains',
+        category: p.category,
+        bucket: p.bucket,
+        merchantOverride: null,
+        isTransfer: p.bucket === 'transfer',
+        priority: 25,
+        enabled: true,
+      });
+      setRules((prev) =>
+        [...prev, created.rule].sort(
+          (a, b) => a.priority - b.priority || a.pattern.localeCompare(b.pattern),
+        ),
+      );
+      let updated = 0;
+      if (p.matchCount > 0) {
+        const applied = await api.transactions.applyRules();
+        updated = applied.updatedCount;
+      }
+      notify(
+        updated > 0
+          ? `Rule created for "${p.merchant}" — ${updated} transaction${updated === 1 ? '' : 's'} updated.`
+          : `Rule created for "${p.merchant}".`,
+        'success',
+      );
+      setRulePrompt(null);
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to create rule', 'error');
+    } finally {
+      setRulePromptBusy(false);
+    }
+  };
+
+  const openReview = () => {
+    setReviewOpen(true);
+    void loadReview();
+  };
+
+  const reviewNext = () =>
+    setReviewItems((prev) => (prev.length > 1 ? [...prev.slice(1), prev[0]] : prev));
+  const reviewPrev = () =>
+    setReviewItems((prev) =>
+      prev.length > 1 ? [prev[prev.length - 1], ...prev.slice(0, -1)] : prev,
+    );
+
+  const selectReviewChip = (idx: number) => {
+    if (!reviewCurrent || idx < 0 || idx >= reviewCurrent.suggestions.length) return;
+    setReviewSelection({ txId: reviewCurrent.transaction.id, chip: idx, manual: null });
+  };
+
+  const selectReviewManual = (category: string) => {
+    if (!reviewCurrent || !category) return;
+    setReviewSelection({ txId: reviewCurrent.transaction.id, chip: null, manual: category });
+  };
+
+  const acceptReviewSelection = async () => {
+    if (!reviewCurrent || reviewBusy) return;
+    const tx = reviewCurrent.transaction;
+    const sel = activeReviewSelection;
+    let category: string | null = null;
+    let bucket: TransactionBucket = tx.bucket;
+    if (sel.manual !== null) {
+      category = sel.manual;
+      bucket = categoryBucketMap.get(sel.manual.toLowerCase()) ?? tx.bucket;
+    } else if (sel.chip !== null && reviewCurrent.suggestions[sel.chip]) {
+      category = reviewCurrent.suggestions[sel.chip].category;
+      bucket = reviewCurrent.suggestions[sel.chip].bucket;
+    }
+    if (!category) return;
+    setReviewBusy(true);
+    try {
+      const res = await api.transactions.acceptReview({ ids: [tx.id], category, bucket });
+      pushUndo({
+        kind: 'update_many',
+        label: `Review "${txDisplayName(tx)}" as ${category}`,
+        snapshots: [
+          {
+            id: tx.id,
+            patch: { category: tx.category, bucket: tx.bucket, isTransfer: tx.isTransfer },
+          },
+        ],
+      });
+      setReviewItems((prev) => prev.filter((i) => i.transaction.id !== tx.id));
+      setPendingCount(res.pendingCount);
+      notify(`"${txDisplayName(tx)}" categorized as ${category}.`, 'success');
+      void offerRule(txDisplayName(tx), category, bucket);
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to accept suggestion', 'error');
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleKeepBoth = async (pair: DuplicatePair) => {
+    setDupBusyId(pair.id);
+    try {
+      await Promise.all([
+        api.transactions.dismissDuplicate(pair.a.id),
+        api.transactions.dismissDuplicate(pair.b.id),
+      ]);
+      setDupPairs((prev) => prev.filter((p) => p.id !== pair.id));
+      notify('Marked both transactions as not duplicates.', 'success');
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to dismiss duplicate', 'error');
+    } finally {
+      setDupBusyId(null);
+    }
+  };
+
+  // Saved views
+  const currentViewFilters = useMemo(
+    () =>
+      normalizeViewFilters({
+        from: fromDate,
+        to: toDate,
+        accountId: accountFilter,
+        category: categoryFilter,
+        bucket: bucketFilter === 'all' ? '' : bucketFilter,
+        auditTag: auditFilter === 'all' ? '' : auditFilter,
+        search: searchInput,
+        includeTransfers,
+        reviewState: reviewStateFilter,
+      }),
+    [
+      accountFilter,
+      auditFilter,
+      bucketFilter,
+      categoryFilter,
+      fromDate,
+      includeTransfers,
+      reviewStateFilter,
+      searchInput,
+      toDate,
+    ],
+  );
+
+  const allViews = useMemo(() => [...BUILT_IN_VIEWS, ...savedViews], [savedViews]);
+
+  const activeViewId = useMemo(() => {
+    const cur = JSON.stringify(currentViewFilters);
+    return allViews.find((v) => JSON.stringify(normalizeViewFilters(v.filters)) === cur)?.id ?? null;
+  }, [allViews, currentViewFilters]);
+
+  const applyView = (view: SavedTransactionView) => {
+    const f = view.filters;
+    const bucket = viewStr(f.bucket);
+    const audit = viewStr(f.auditTag);
+    const search = viewStr(f.search);
+    setFromDate(typeof f.from === 'string' ? f.from : defaultMonthRange.from);
+    setToDate(typeof f.to === 'string' ? f.to : defaultMonthRange.to);
+    setAccountFilter(viewStr(f.accountId));
+    setCategoryFilter(viewStr(f.category));
+    setBucketFilter(isValidBucketParam(bucket) ? bucket : 'all');
+    setAuditFilter(isValidAuditFilterParam(audit) ? audit : 'all');
+    setSearchInput(search);
+    setDebouncedSearch(search.trim());
+    setIncludeTransfers(f.includeTransfers !== false);
+    setReviewStateFilter(viewStr(f.reviewState) === 'pending' ? 'pending' : '');
+  };
+
+  const persistViews = async (nextUserViews: SavedTransactionView[]) => {
+    const seq = ++viewsSeqRef.current;
+    setSavedViews(nextUserViews);
+    try {
+      const res = await api.transactions.saveViews(nextUserViews);
+      if (seq !== viewsSeqRef.current) return;
+      setSavedViews(res.views.filter((v) => !v.builtIn));
+    } catch (err) {
+      if (seq !== viewsSeqRef.current) return;
+      notify(err instanceof ApiError ? err.message : 'Failed to save views', 'error');
+      void loadViews();
+    }
+  };
+
+  const saveCurrentView = () => {
+    const name = window.prompt('Name this view')?.trim();
+    if (!name) return;
+    const filters: SavedTransactionView['filters'] = { ...currentViewFilters };
+    const view: SavedTransactionView = {
+      id: `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      name,
+      filters,
+    };
+    void persistViews([...savedViews, view]);
+    notify(`Saved view "${name}".`, 'success');
+  };
+
+  const renameView = (view: SavedTransactionView) => {
+    const name = window.prompt('Rename view', view.name)?.trim();
+    if (!name || name === view.name) return;
+    void persistViews(savedViews.map((v) => (v.id === view.id ? { ...v, name } : v)));
+  };
+
+  const deleteView = (view: SavedTransactionView) => {
+    if (!window.confirm(`Delete view "${view.name}"?`)) return;
+    void persistViews(savedViews.filter((v) => v.id !== view.id));
+  };
+
+  // Keyboard shortcuts (review card open or ledger focused)
+  const otherModalOpen =
+    txModal.open ||
+    splitTxTarget !== null ||
+    deleteTxTarget !== null ||
+    dupsOpen ||
+    categoriesOpen ||
+    rulesOpen;
+
+  const kbdRef = useRef({
+    blocked: false,
+    reviewOpen: false,
+    hasChips: 0,
+    next: () => {},
+    prev: () => {},
+    pickChip: (_idx: number) => {},
+    accept: () => {},
+    split: () => {},
+    edit: () => {},
+    skip: () => {},
+    listMove: (_dir: 1 | -1) => {},
+    listSplit: () => {},
+    listEdit: () => {},
+    toggleSheet: () => {},
+  });
+  kbdRef.current = {
+    blocked: otherModalOpen,
+    reviewOpen,
+    hasChips: reviewCurrent?.suggestions.length ?? 0,
+    next: reviewNext,
+    prev: reviewPrev,
+    pickChip: selectReviewChip,
+    accept: () => void acceptReviewSelection(),
+    split: () => reviewCurrent && openSplitTxModal(reviewCurrent.transaction),
+    edit: () => reviewCurrent && openEditTxModal(reviewCurrent.transaction),
+    skip: reviewNext,
+    listMove: (dir) => {
+      if (transactions.length === 0) return;
+      const idx = transactions.findIndex((t) => t.id === focusedTxId);
+      const nextIdx =
+        idx < 0 ? (dir === 1 ? 0 : transactions.length - 1) : Math.min(Math.max(idx + dir, 0), transactions.length - 1);
+      setFocusedTxId(transactions[nextIdx].id);
+    },
+    listSplit: () => {
+      const tx = transactions.find((t) => t.id === focusedTxId);
+      if (tx) openSplitTxModal(tx);
+    },
+    listEdit: () => {
+      const tx = transactions.find((t) => t.id === focusedTxId);
+      if (tx) openEditTxModal(tx);
+    },
+    toggleSheet: () => setShortcutsOpen((v) => !v),
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isTypingTarget(e.target)) return;
+      const k = kbdRef.current;
+      if (k.blocked) return;
+      const target = e.target as HTMLElement | null;
+      const listFocused =
+        !!listRef.current && !!target && target !== document.body && listRef.current.contains(target);
+      if (!k.reviewOpen && !listFocused) return;
+
+      const key = e.key;
+      if (key === '?') {
+        e.preventDefault();
+        k.toggleSheet();
+        return;
+      }
+      const lower = key.toLowerCase();
+      if (k.reviewOpen) {
+        if (lower === 'j') k.next();
+        else if (lower === 'k') k.prev();
+        else if (/^[1-9]$/.test(key)) {
+          if (Number(key) <= k.hasChips) k.pickChip(Number(key) - 1);
+        } else if (key === 'Enter') {
+          if (target?.closest('button, a')) return;
+          k.accept();
+        } else if (lower === 's') k.split();
+        else if (lower === 'e') k.edit();
+        else if (lower === 'x') k.skip();
+        else return;
+        e.preventDefault();
+        return;
+      }
+      if (lower === 'j') k.listMove(1);
+      else if (lower === 'k') k.listMove(-1);
+      else if (lower === 's') k.listSplit();
+      else if (lower === 'e') k.listEdit();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  useEffect(() => {
+    if (!focusedTxId) return;
+    const candidates = document.querySelectorAll<HTMLElement>('[data-tx-id]');
+    for (const el of candidates) {
+      if (el.dataset.txId === focusedTxId && el.offsetParent !== null) {
+        el.scrollIntoView({ block: 'nearest' });
+        break;
+      }
+    }
+  }, [focusedTxId]);
+
   const startRow = totalCount === 0 ? 0 : 1;
   const endRow = transactions.length;
   const hasMore = transactions.length < totalCount;
@@ -1426,6 +1961,7 @@ export function TransactionsPage() {
               bucket: bucketFilter === 'all' ? undefined : bucketFilter,
               auditTag: auditFilter === 'all' ? undefined : auditFilter,
               includeTransfers,
+              ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
               from: fromDate || undefined,
               to: toDate || undefined,
             })}
@@ -1601,6 +2137,38 @@ export function TransactionsPage() {
         })}
       />
 
+      {pendingCount > 0 ? (
+        <div className="rv-banner" role="region" aria-label="Needs review">
+          <div className="rv-banner-left">
+            <span className="rv-banner-icon">
+              <ListChecks size={16} />
+            </span>
+            <div className="rv-banner-copy">
+              <span className="rv-banner-title">
+                Needs review <span className="rv-pill tabular-nums">{pendingCount}</span>
+              </span>
+              <span className="rv-banner-sub">
+                Confirm categories for new transactions in a few clicks.
+              </span>
+            </div>
+          </div>
+          <div className="row-sm">
+            <button
+              type="button"
+              className="btn btn-ghost btn-icon btn-sm"
+              aria-label="Keyboard shortcuts"
+              title="Keyboard shortcuts (?)"
+              onClick={() => setShortcutsOpen((v) => !v)}
+            >
+              <Keyboard size={15} />
+            </button>
+            <button type="button" className="btn btn-primary btn-sm" onClick={openReview}>
+              Review now
+            </button>
+          </div>
+        </div>
+      ) : null}
+
       {/* Filter Toolbar */}
       <section className="card tx-toolbar-card" aria-label="Transaction filters">
         <div className="tx-filter-row">
@@ -1691,6 +2259,23 @@ export function TransactionsPage() {
           </div>
 
           <div className="row row-wrap">
+            <ViewsMenu
+              views={allViews}
+              activeViewId={activeViewId}
+              onApply={applyView}
+              onSaveCurrent={saveCurrentView}
+              onRename={renameView}
+              onDelete={deleteView}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setDupsOpen(true)}
+              title="Review possible duplicate transactions"
+            >
+              <Copy size={14} />
+              <span>Duplicates ({dupPairs.length})</span>
+            </button>
             <select
               className="select select-sm"
               style={{ width: 138 }}
@@ -1801,7 +2386,12 @@ export function TransactionsPage() {
       ) : null}
 
       {/* Ledger Table Card */}
-      <section className="card" aria-label="Transactions ledger">
+      <section
+        className="card tx-ledger-card"
+        aria-label="Transactions ledger"
+        ref={listRef}
+        tabIndex={-1}
+      >
         {/* Bulk Categorize Header Bar */}
         {selectedIds.size > 0 ? (
           <form className="tx-bulk-bar" onSubmit={(e) => void handleBulkCategorize(e)}>
@@ -2019,6 +2609,7 @@ export function TransactionsPage() {
                   const rowClassName = [
                     isSelected ? 'tx-row-selected' : '',
                     isHighlighted ? 'tx-row-highlighted' : '',
+                    focusedTxId === tx.id ? 'tx-row-focused' : '',
                   ]
                     .filter(Boolean)
                     .join(' ');
@@ -2052,7 +2643,20 @@ export function TransactionsPage() {
 
                       <td>
                         <div className="tx-merchant-cell">
-                          <span className="tx-merchant-name">{tx.merchant || tx.description}</span>
+                          <span className="tx-merchant-name" title={txOriginalText(tx)}>
+                            {txDisplayName(tx)}
+                            {tx.isPossibleDuplicate ? (
+                              <button
+                                type="button"
+                                className="tx-dup-pill"
+                                title="Possible duplicate — click to review"
+                                onClick={() => setDupsOpen(true)}
+                              >
+                                <Copy size={10} />
+                                <span>Possible duplicate</span>
+                              </button>
+                            ) : null}
+                          </span>
                           {tx.description && tx.description !== tx.merchant ? (
                             <span className="tx-merchant-desc" title={tx.description}>
                               {tx.description}
@@ -2208,7 +2812,7 @@ export function TransactionsPage() {
                 <div
                   key={tx.id}
                   data-tx-id={tx.id}
-                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted' : ''}`}
+                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted' : ''} ${focusedTxId === tx.id ? 'tx-row-focused' : ''}`}
                 >
                   <div className="mobile-list-top">
                     <div className="row-sm" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>
@@ -2221,7 +2825,19 @@ export function TransactionsPage() {
                         aria-label={`Select ${tx.merchant || tx.description}`}
                       />
                       <div className="mobile-list-main">
-                        <div className="mobile-list-title">{tx.merchant || tx.description}</div>
+                        <div className="mobile-list-title" title={txOriginalText(tx)}>
+                          {txDisplayName(tx)}
+                          {tx.isPossibleDuplicate ? (
+                            <button
+                              type="button"
+                              className="tx-dup-pill"
+                              onClick={() => setDupsOpen(true)}
+                            >
+                              <Copy size={10} />
+                              <span>Possible duplicate</span>
+                            </button>
+                          ) : null}
+                        </div>
                         <div className="mobile-list-subtitle">
                           {formatDate(tx.date, 'medium')} · {account ? account.name : 'Unknown account'}
                           {tx.pending ? ' · Pending' : ''}
@@ -2555,6 +3171,15 @@ export function TransactionsPage() {
                 />
               </div>
             </div>
+
+            {editingTx ? (
+              <div className="field">
+                <span className="field-label">Original bank text</span>
+                <div className="tx-original-text" aria-label="Original bank text (read-only)">
+                  {txOriginalText(editingTx)}
+                </div>
+              </div>
+            ) : null}
 
             <div className="grid-2">
               <div className="field">
@@ -3402,25 +4027,67 @@ export function TransactionsPage() {
               borderTop: '1px solid var(--border-hairline)',
             }}
           >
-            <button
-              type="button"
-              className="btn btn-secondary btn-sm"
-              onClick={() => {
-                const rem = Math.max(0, splitSummary.remaining);
-                setSplitLines((prev) => [
-                  ...prev,
-                  {
-                    amount: rem > 0 ? rem.toFixed(2) : '',
-                    category: splitTxTarget?.category ?? 'Other',
-                    bucket: splitTxTarget?.bucket ?? 'wants',
-                    notes: '',
-                  },
-                ]);
-              }}
-            >
-              <Plus size={13} />
-              <span>Add line</span>
-            </button>
+            <div className="row-sm row-wrap split-quick-actions">
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={splitSummary.remaining <= 0.001}
+                title="Add the unallocated amount to the last line"
+                onClick={() => {
+                  const rem = Math.max(0, splitSummary.remaining);
+                  setSplitLines((prev) =>
+                    prev.map((item, i) =>
+                      i === prev.length - 1
+                        ? {
+                            ...item,
+                            amount: (Math.round(((Number(item.amount) || 0) + rem) * 100) / 100).toFixed(2),
+                          }
+                        : item,
+                    ),
+                  );
+                }}
+              >
+                <span>Fill remaining</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                title="Split the total evenly across two lines"
+                onClick={() => {
+                  const total = splitSummary.targetAbs;
+                  const half = Math.round((total / 2) * 100) / 100;
+                  const rest = Math.round((total - half) * 100) / 100;
+                  setSplitLines((prev) => [
+                    { ...prev[0], amount: half.toFixed(2) },
+                    {
+                      ...(prev[1] ?? { category: prev[0].category, bucket: prev[0].bucket, notes: '' }),
+                      amount: rest.toFixed(2),
+                    },
+                  ]);
+                }}
+              >
+                <span>50/50</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => {
+                  const rem = Math.max(0, splitSummary.remaining);
+                  setSplitLines((prev) => [
+                    ...prev,
+                    {
+                      amount: rem > 0 ? rem.toFixed(2) : '',
+                      category: splitTxTarget?.category ?? 'Other',
+                      bucket: splitTxTarget?.bucket ?? 'wants',
+                      notes: '',
+                    },
+                  ]);
+                }}
+              >
+                <Plus size={13} />
+                <span>Add another row</span>
+              </button>
+            </div>
 
             <span
               className={`tabular-nums ${
@@ -3435,6 +4102,61 @@ export function TransactionsPage() {
           </div>
         </div>
       </Modal>
+
+      {/* Needs review card (hidden while a nested edit/split modal is open) */}
+      <Modal
+        open={reviewOpen && !otherModalOpen}
+        onClose={() => setReviewOpen(false)}
+        title="Needs review"
+        subtitle="Confirm or fix the category, one transaction at a time."
+        size="md"
+      >
+        <ReviewCardBody
+          item={reviewCurrent}
+          pendingCount={pendingCount}
+          selection={activeReviewSelection}
+          onSelectChip={selectReviewChip}
+          onManualCategory={selectReviewManual}
+          categoryOptions={knownCategories}
+          categoryOptionMeta={categoryOptionMeta}
+          accountName={reviewCurrent ? accountNameOf(reviewCurrent.transaction.accountId) : ''}
+          busy={reviewBusy}
+          onAccept={() => void acceptReviewSelection()}
+          onSkip={reviewNext}
+          onSplit={() => reviewCurrent && openSplitTxModal(reviewCurrent.transaction)}
+          onEdit={() => reviewCurrent && openEditTxModal(reviewCurrent.transaction)}
+          onClose={() => setReviewOpen(false)}
+          onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
+        />
+      </Modal>
+
+      {/* Possible duplicates */}
+      <Modal
+        open={dupsOpen && deleteTxTarget === null}
+        onClose={() => setDupsOpen(false)}
+        title={`Possible duplicates (${dupPairs.length})`}
+        subtitle="Same amount, account, and date window. Keep both or remove one."
+        size="lg"
+      >
+        <DuplicatesList
+          pairs={dupPairs}
+          accountName={accountNameOf}
+          busyPairId={dupBusyId}
+          onKeepBoth={(pair) => void handleKeepBoth(pair)}
+          onDelete={(tx) => setDeleteTxTarget(tx)}
+        />
+      </Modal>
+
+      {rulePrompt ? (
+        <RulePromptBar
+          prompt={rulePrompt}
+          busy={rulePromptBusy}
+          onCreate={() => void handleCreateRuleFromPrompt()}
+          onDismiss={() => setRulePrompt(null)}
+        />
+      ) : null}
+
+      {shortcutsOpen ? <ShortcutSheet onClose={() => setShortcutsOpen(false)} /> : null}
     </div>
   );
 }

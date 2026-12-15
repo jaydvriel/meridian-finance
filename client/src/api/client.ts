@@ -1,4 +1,11 @@
 import type {
+  AcceptReviewRequest,
+  AcceptReviewResponse,
+  DuplicatesResponse,
+  ReviewQueueResponse,
+  RulePreviewResponse,
+  SavedTransactionView,
+  SavedViewsResponse,
   AccountResponse,
   AccountsListResponse,
   AlertsResponse,
@@ -522,6 +529,29 @@ export const api = {
     applyRules: () =>
       request<ApplyRulesResponse>('/api/transactions/rules/apply', {
         method: 'POST',
+      }),
+    reviewQueue: (limit?: number) =>
+      request<ReviewQueueResponse>(`/api/transactions/review${buildQuery({ limit })}`),
+    acceptReview: (req: AcceptReviewRequest) =>
+      request<AcceptReviewResponse>('/api/transactions/review/accept', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    rulePreview: (merchant: string, category: string) =>
+      request<RulePreviewResponse>(
+        `/api/transactions/rules/preview${buildQuery({ merchant, category })}`,
+      ),
+    duplicates: () => request<DuplicatesResponse>('/api/transactions/duplicates'),
+    dismissDuplicate: (id: string) =>
+      request<{ ok?: boolean }>(
+        `/api/transactions/${encodeURIComponent(id)}/dismiss-duplicate`,
+        { method: 'POST' },
+      ),
+    getViews: () => request<SavedViewsResponse>('/api/transactions/views'),
+    saveViews: (views: SavedTransactionView[]) =>
+      request<SavedViewsResponse>('/api/transactions/views', {
+        method: 'PUT',
+        body: JSON.stringify({ views }),
       }),
   },
 

@@ -39,6 +39,7 @@ import { createAuthRateLimiter } from '../middleware/rateLimit.js';
 import { isHttpsRequest } from '../middleware/securityHeaders.js';
 import { createSessionToken, hashPin, verifyPin, verifySessionToken } from '../security/vault.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
+import { backfillReviewColumns } from '../db/schema.js';
 import { getDriveBackupStatus, runDriveBackupNow } from '../services/autoBackup.js';
 import type {
   Account,
@@ -2432,11 +2433,12 @@ export function createSystemRouter(db: DatabaseSync): Router {
       for (const table of scopedTables) {
         db.prepare(`DELETE FROM ${table} WHERE workspace = ?`).run(targetWs);
       }
-      db.prepare(`DELETE FROM app_settings WHERE key IN (?, ?, ?, ?)`).run(
+      db.prepare(`DELETE FROM app_settings WHERE key IN (?, ?, ?, ?, ?)`).run(
         `snaptrade_user_${targetWs}`,
         `theme_mode_${targetId}`,
         `fhsa_eligible_${targetId}`,
         `stock_watchlist_${targetWs}`,
+        `tx_saved_views_${targetWs}`,
       );
       db.prepare(`DELETE FROM users WHERE id = ?`).run(targetId);
       db.prepare(
@@ -2782,6 +2784,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
         );
         importedTransactions += 1;
       }
+      backfillReviewColumns(db);
 
       let importedHoldings = 0;
       for (const h of payload.holdings) {

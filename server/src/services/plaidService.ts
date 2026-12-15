@@ -3,6 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
 import { decryptSecret, encryptSecret, isVaultKeyPresent } from '../security/vault.js';
 import { getEffectiveFxRate } from './marketDataService.js';
+import { cleanMerchantName } from '@shared/analytics/merchantCleaner';
 import type {
   ConnectionSyncResponse,
   CredentialsStatusResponse,
@@ -997,6 +998,12 @@ export async function syncPlaidConnection(
         isTransfer = fallback.isTransfer;
       }
 
+      const displayMerchant = matched?.merchantOverride || cleanMerchantName(merchant);
+      const reviewState =
+        !isTransfer && (category === 'Uncategorized' || (!matched && category === 'Shopping'))
+          ? 'pending'
+          : 'done';
+
       const existingTx = normalizeRow<{ id: string }>(
         db
           .prepare(`SELECT id FROM transactions WHERE workspace = ? AND external_tx_id = ?`)
@@ -1006,7 +1013,8 @@ export async function syncPlaidConnection(
       if (existingTx) {
         db.prepare(`
           UPDATE transactions
-          SET account_id = ?, date = ?, description = ?, merchant = ?, amount = ?, currency = ?, amount_cad = ?, category = ?, bucket = ?, is_transfer = ?, pending = ?, source = 'plaid', updated_at = ?
+          SET account_id = ?, date = ?, description = ?, merchant = ?, amount = ?, currency = ?, amount_cad = ?, category = ?, bucket = ?, is_transfer = ?, pending = ?, source = 'plaid', updated_at = ?,
+              display_merchant = ?
           WHERE id = ?
         `).run(
           acctInfo.id,
@@ -1021,13 +1029,14 @@ export async function syncPlaidConnection(
           isTransfer ? 1 : 0,
           tx.pending ? 1 : 0,
           now,
+          displayMerchant,
           existingTx.id,
         );
       } else {
         db.prepare(`
           INSERT INTO transactions
-            (id, workspace, account_id, external_tx_id, date, description, merchant, amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id, is_recurring, pending, notes, source, import_batch_id, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, 'plaid', NULL, ?, ?)
+            (id, workspace, account_id, external_tx_id, date, description, merchant, amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id, is_recurring, pending, notes, source, import_batch_id, created_at, updated_at, display_merchant, review_state)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, NULL, 'plaid', NULL, ?, ?, ?, ?)
         `).run(
           `tx-plaid-${crypto.randomUUID()}`,
           conn.workspace,
@@ -1045,6 +1054,8 @@ export async function syncPlaidConnection(
           tx.pending ? 1 : 0,
           now,
           now,
+          displayMerchant,
+          reviewState,
         );
       }
       transactionsSynced += 1;
