@@ -116,6 +116,13 @@ fetch_remote_sha_api() {
       -H "User-Agent: meridian-autoupdate/1.0" \
       -H "Authorization: Bearer ${token}" \
       "$url" 2>/dev/null || true)"
+    out="$(printf '%s' "$out" | tr -d '\r\n[:space:]')"
+    if [[ ! "$out" =~ ^[0-9a-fA-F]{40}$ ]]; then
+      out="$(curl -sfL --max-time 20 \
+        -H "Accept: application/vnd.github.sha" \
+        -H "User-Agent: meridian-autoupdate/1.0" \
+        "$url" 2>/dev/null || true)"
+    fi
   else
     out="$(curl -sfL --max-time 20 \
       -H "Accept: application/vnd.github.sha" \
