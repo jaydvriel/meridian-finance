@@ -1109,3 +1109,23 @@
     z-index: 75;
   }
 }
+
+/* Phase 2: My Plan, alerts, compare */
+.stocks-plan { display: flex; flex-direction: column; gap: 0.75rem; padding: 0 1rem 1rem; }
+.stocks-plan-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.5rem; align-items: end; }
+.stocks-plan-label { display: block; font-size: 0.75rem; opacity: 0.7; margin-bottom: 0.2rem; }
+.stocks-plan-thesis { width: 100%; resize: vertical; }
+.stocks-plan-hint { font-size: 0.75rem; opacity: 0.7; font-weight: 400; }
+.stocks-plan-subtitle { display: flex; align-items: center; gap: 0.4rem; font-size: 0.95rem; margin: 0.5rem 0 0; }
+.stocks-plan-tags, .stocks-compare-controls { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
+.stocks-compare-controls { padding: 0 1rem 0.5rem; }
+.stocks-compare-card { padding-bottom: 1rem; }
+.stocks-compare-card > p, .stocks-compare-card > div:last-child { padding-left: 1rem; padding-right: 1rem; }
+.stocks-tag { border: 1px solid var(--border, rgba(128,128,128,.35)); background: transparent; color: inherit; border-radius: 999px; padding: 0.25rem 0.7rem; font-size: 0.8rem; cursor: pointer; }
+.stocks-tag.is-on { background: var(--accent, #4f8cff); color: #fff; border-color: transparent; }
+.stocks-tag-input { width: 7rem; padding: 0.25rem 0.6rem; font-size: 0.8rem; }
+.stocks-alert-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+.stocks-alert-row { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; padding: 0.5rem 0.7rem; border: 1px solid var(--border, rgba(128,128,128,.3)); border-radius: 10px; }
+.stocks-alert-row.is-fired { border-color: #f59e0b; }
+.stocks-alert-actions { display: flex; gap: 0.2rem; }
+.stocks-plan-pane { display: block; }

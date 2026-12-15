@@ -76,7 +76,7 @@ export type AlertSeverity = 'danger' | 'warning' | 'info';
 export interface AlertItem {
   id: string;
   severity: AlertSeverity;
-  category: 'sync' | 'budget' | 'bill';
+  category: 'sync' | 'budget' | 'bill' | 'stock';
   title: string;
   detail: string;
   href: string;

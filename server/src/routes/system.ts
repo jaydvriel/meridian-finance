@@ -1125,6 +1125,32 @@ export function createSystemRouter(db: DatabaseSync): Router {
       });
     }
 
+    // 4. Triggered stock price alerts (evaluated every 5 min by the stock alert scheduler)
+    const firedStockAlerts = normalizeRows<{
+      id: string;
+      symbol: string;
+      triggered_detail: string | null;
+    }>(
+      db
+        .prepare(
+          `SELECT id, symbol, triggered_detail
+           FROM stock_alerts
+           WHERE workspace = ? AND triggered_at IS NOT NULL
+           ORDER BY triggered_at DESC`,
+        )
+        .all(workspace) as Record<string, unknown>[],
+    );
+    for (const fired of firedStockAlerts) {
+      alerts.push({
+        id: `stock:${fired.id}`,
+        severity: 'info',
+        category: 'stock',
+        title: `${fired.symbol} price alert`,
+        detail: fired.triggered_detail || 'Your alert condition was met.',
+        href: `/stocks?symbol=${encodeURIComponent(fired.symbol)}`,
+      });
+    }
+
     const severityOrder = { danger: 0, warning: 1, info: 2 };
     alerts.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
 

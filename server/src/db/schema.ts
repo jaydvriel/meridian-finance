@@ -156,6 +156,29 @@ export function initSchema(db: DatabaseSync): void {
       fetched_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS stock_alerts (
+      id TEXT PRIMARY KEY,
+      workspace TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('above', 'below', 'move_pct', 'near_52w_high', 'near_52w_low')),
+      threshold REAL NOT NULL,
+      triggered_at TEXT,
+      triggered_detail TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_stock_alerts_workspace ON stock_alerts(workspace);
+
+    CREATE TABLE IF NOT EXISTS stock_plans (
+      workspace TEXT NOT NULL,
+      symbol TEXT NOT NULL,
+      target_buy REAL,
+      target_sell REAL,
+      thesis TEXT NOT NULL DEFAULT '',
+      tags TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (workspace, symbol)
+    );
+
     CREATE TABLE IF NOT EXISTS market_quotes (
       symbol TEXT PRIMARY KEY,
       name TEXT NOT NULL,

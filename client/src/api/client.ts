@@ -161,6 +161,8 @@ export interface StockBatchQuote {
   previousClose: number;
   change: number;
   changePct: number;
+  fiftyTwoWeekHigh?: number | null;
+  fiftyTwoWeekLow?: number | null;
   stale?: boolean;
   asOf?: string;
 }
@@ -180,9 +182,48 @@ export interface StockDetailsResponse {
   averageVolume: number | null;
   sector: string | null;
   industry: string | null;
+  earningsDate: string | null;
+  payoutRatio: number | null;
+  priceToBook: number | null;
+  beta5Y: number | null;
   fetchedAt: string;
   stale?: boolean;
   asOf?: string;
+}
+
+export type StockAlertKind = 'above' | 'below' | 'move_pct' | 'near_52w_high' | 'near_52w_low';
+
+export interface StockAlertDto {
+  id: string;
+  symbol: string;
+  kind: StockAlertKind;
+  threshold: number;
+  triggeredAt: string | null;
+  triggeredDetail: string | null;
+  createdAt: string;
+}
+
+export interface StockPlanDto {
+  symbol: string;
+  targetBuy: number | null;
+  targetSell: number | null;
+  thesis: string;
+  tags: string[];
+  updatedAt: string | null;
+}
+
+export interface StockComparePoint {
+  timestamp: number;
+  date: string;
+  stockPct: number;
+  benchPct: number | null;
+}
+
+export interface StockCompareResponse {
+  symbol: string;
+  benchmark: string;
+  range: string;
+  points: StockComparePoint[];
 }
 
 export interface StockNewsItem {
@@ -694,6 +735,31 @@ export const api = {
       request<StockDetailsResponse>(`/api/stocks/details/${encodeURIComponent(symbol)}`),
     news: (symbol: string) =>
       request<{ items: StockNewsItem[] }>(`/api/stocks/news/${encodeURIComponent(symbol)}`),
+    alerts: (symbol?: string) =>
+      request<{ alerts: StockAlertDto[] }>(`/api/stocks/alerts${buildQuery({ symbol })}`),
+    createAlert: (req: { symbol: string; kind: StockAlertKind; threshold: number }) =>
+      request<StockAlertDto>('/api/stocks/alerts', { method: 'POST', body: JSON.stringify(req) }),
+    rearmAlert: (id: string) =>
+      request<{ ok: boolean }>(`/api/stocks/alerts/${encodeURIComponent(id)}/rearm`, {
+        method: 'POST',
+      }),
+    deleteAlert: (id: string) =>
+      request<{ ok: boolean }>(`/api/stocks/alerts/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+    plan: (symbol: string) =>
+      request<StockPlanDto>(`/api/stocks/plan/${encodeURIComponent(symbol)}`),
+    plans: () => request<{ plans: StockPlanDto[] }>('/api/stocks/plans'),
+    savePlan: (
+      symbol: string,
+      req: { targetBuy?: number | null; targetSell?: number | null; thesis?: string; tags?: string[] },
+    ) =>
+      request<StockPlanDto>(`/api/stocks/plan/${encodeURIComponent(symbol)}`, {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      }),
+    compare: (symbol: string, benchmark: string, range: StockChartRange) =>
+      request<StockCompareResponse>(
+        `/api/stocks/compare${buildQuery({ symbol, benchmark, range })}`,
+      ),
     getWatchlist: () => request<StockWatchlistResponse>('/api/stocks/watchlist'),
     saveWatchlist: (symbols: string[]) =>
       request<StockWatchlistResponse>('/api/stocks/watchlist', {

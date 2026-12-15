@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
+import { alignReturns, type ReturnPoint } from '@shared/analytics/technicals';
 import { HttpError, readSetting, resolveWorkspace, upsertSetting } from './system.js';
 
 export type StockRegion = 'all' | 'ca' | 'us' | 'intl';
@@ -57,6 +58,8 @@ export interface StockBatchQuote {
   previousClose: number;
   change: number;
   changePct: number;
+  fiftyTwoWeekHigh?: number | null;
+  fiftyTwoWeekLow?: number | null;
   stale?: boolean;
   asOf?: string;
 }
@@ -76,6 +79,10 @@ export interface StockDetailsResponse {
   averageVolume: number | null;
   sector: string | null;
   industry: string | null;
+  earningsDate: string | null;
+  payoutRatio: number | null;
+  priceToBook: number | null;
+  beta5Y: number | null;
   fetchedAt: string;
   stale?: boolean;
   asOf?: string;
@@ -320,11 +327,16 @@ interface YahooQuoteSummaryResponse {
         fiftyDayAverage?: YahooRawField;
         twoHundredDayAverage?: YahooRawField;
         averageVolume?: YahooRawField;
+        payoutRatio?: YahooRawField;
       };
       defaultKeyStatistics?: {
         trailingEps?: YahooRawField;
         forwardPE?: YahooRawField;
         beta?: YahooRawField;
+        priceToBook?: YahooRawField;
+      };
+      calendarEvents?: {
+        earnings?: { earningsDate?: YahooRawField[] };
       };
       financialData?: {
         targetMeanPrice?: YahooRawField;
@@ -427,7 +439,7 @@ export function normalizeNewsItems(
   return items;
 }
 
-async function fetchDailySnapshot(db: DatabaseSync, symbol: string): Promise<StockBatchQuote> {
+export async function fetchDailySnapshot(db: DatabaseSync, symbol: string): Promise<StockBatchQuote> {
   const cached = dailySnapshotCache.get(symbol);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
@@ -470,6 +482,8 @@ async function fetchDailySnapshot(db: DatabaseSync, symbol: string): Promise<Sto
     previousClose: prevClose,
     change,
     changePct,
+    fiftyTwoWeekHigh: finiteOrNull(meta.fiftyTwoWeekHigh),
+    fiftyTwoWeekLow: finiteOrNull(meta.fiftyTwoWeekLow),
   };
 
   dailySnapshotCache.set(symbol, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, data: snapshot });
@@ -835,7 +849,7 @@ export function createStocksRouter(db: DatabaseSync): Router {
       const encoded = encodeURIComponent(symbol);
       const chartUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1y&interval=1d&events=div,split`;
       const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encoded}&quotesCount=5&newsCount=0`;
-      const summaryUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encoded}?modules=summaryDetail,defaultKeyStatistics,financialData`;
+      const summaryUrl = `https://query1.finance.yahoo.com/v10/finance/quoteSummary/${encoded}?modules=summaryDetail,defaultKeyStatistics,financialData,calendarEvents`;
 
       const [chartRes, searchRes, summaryRes] = await Promise.allSettled([
         fetchYahooJson<YahooChartResponse>(chartUrl),
@@ -905,6 +919,10 @@ export function createStocksRouter(db: DatabaseSync): Router {
       let forwardPE: number | null = null;
       let eps: number | null = null;
       let beta: number | null = null;
+      let earningsDate: string | null = null;
+      let payoutRatio: number | null = null;
+      let priceToBook: number | null = null;
+      let beta5Y: number | null = null;
 
       if (summaryRes.status === 'fulfilled') {
         const s = summaryRes.value.quoteSummary?.result?.[0];
@@ -915,6 +933,17 @@ export function createStocksRouter(db: DatabaseSync): Router {
         forwardPE = yahooRawNum(sd?.forwardPE) ?? yahooRawNum(ks?.forwardPE);
         eps = yahooRawNum(ks?.trailingEps);
         beta = yahooRawNum(sd?.beta) ?? yahooRawNum(ks?.beta);
+        beta5Y = yahooRawNum(ks?.beta);
+        priceToBook = yahooRawNum(ks?.priceToBook);
+        payoutRatio = yahooRawNum(sd?.payoutRatio);
+        const nowSec = Date.now() / 1000;
+        const upcomingEarnings = (s?.calendarEvents?.earnings?.earningsDate ?? [])
+          .map((d) => yahooRawNum(d))
+          .filter((d): d is number => d !== null && d > nowSec - 86400)
+          .sort((a, b) => a - b)[0];
+        if (upcomingEarnings !== undefined) {
+          earningsDate = new Date(upcomingEarnings * 1000).toISOString().slice(0, 10);
+        }
         const summaryDivYield = yahooRawNum(sd?.dividendYield);
         if (summaryDivYield !== null) dividendYield = round2(summaryDivYield * 100);
         const summaryDivRate = yahooRawNum(sd?.dividendRate);
@@ -946,6 +975,10 @@ export function createStocksRouter(db: DatabaseSync): Router {
         averageVolume,
         sector,
         industry,
+        earningsDate,
+        payoutRatio: payoutRatio !== null ? round2(payoutRatio * 100) : null,
+        priceToBook: priceToBook !== null ? round2(priceToBook) : null,
+        beta5Y: beta5Y !== null ? round2(beta5Y) : null,
         fetchedAt: new Date().toISOString(),
       };
 
@@ -970,12 +1003,256 @@ export function createStocksRouter(db: DatabaseSync): Router {
         return;
       }
 
-      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=0&newsCount=8`;
+      const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(symbol)}&quotesCount=0&newsCount=14`;
       const data = await fetchYahooJson<YahooSearchResponse>(url);
-      const items = normalizeNewsItems(data.news, 5);
+      const items = normalizeNewsItems(data.news, 10);
 
       newsCache.set(symbol, { expiresAt: Date.now() + NEWS_CACHE_TTL_MS, items });
       res.json({ items });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ---- Price alerts (evaluated by the stock alert scheduler; surfaced in the bell) ----
+  const alertKindSchema = z.enum(['above', 'below', 'move_pct', 'near_52w_high', 'near_52w_low']);
+  const alertBodySchema = z.object({
+    symbol: z.string().trim().min(1).max(20),
+    kind: alertKindSchema,
+    threshold: z.number().finite().positive().max(1_000_000),
+  });
+
+  interface StockAlertRow {
+    id: string;
+    symbol: string;
+    kind: string;
+    threshold: number;
+    triggered_at: string | null;
+    triggered_detail: string | null;
+    created_at: string;
+  }
+
+  const mapAlert = (row: StockAlertRow) => ({
+    id: row.id,
+    symbol: row.symbol,
+    kind: row.kind,
+    threshold: row.threshold,
+    triggeredAt: row.triggered_at,
+    triggeredDetail: row.triggered_detail,
+    createdAt: row.created_at,
+  });
+
+  router.get('/alerts', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const symbol =
+        typeof req.query.symbol === 'string' && req.query.symbol.trim()
+          ? req.query.symbol.trim().toUpperCase()
+          : null;
+      const rows = (
+        symbol
+          ? db
+              .prepare(`SELECT * FROM stock_alerts WHERE workspace = ? AND symbol = ? ORDER BY created_at DESC`)
+              .all(workspace, symbol)
+          : db
+              .prepare(`SELECT * FROM stock_alerts WHERE workspace = ? ORDER BY created_at DESC`)
+              .all(workspace)
+      ) as unknown as StockAlertRow[];
+      res.json({ alerts: rows.map(mapAlert) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/alerts', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const body = alertBodySchema.parse(req.body);
+      const symbol = body.symbol.toUpperCase();
+      if (!/^[A-Z0-9._^=-]{1,20}$/.test(symbol)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide a valid ticker symbol.');
+      }
+      const count = (
+        db.prepare(`SELECT COUNT(*) AS n FROM stock_alerts WHERE workspace = ?`).get(workspace) as {
+          n: number;
+        }
+      ).n;
+      if (count >= 100) {
+        throw new HttpError(400, 'ALERT_LIMIT', 'You can keep up to 100 stock alerts.');
+      }
+      const id = crypto.randomUUID();
+      const createdAt = new Date().toISOString();
+      db.prepare(
+        `INSERT INTO stock_alerts (id, workspace, symbol, kind, threshold, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      ).run(id, workspace, symbol, body.kind, body.threshold, createdAt);
+      res.status(201).json(
+        mapAlert({
+          id,
+          symbol,
+          kind: body.kind,
+          threshold: body.threshold,
+          triggered_at: null,
+          triggered_detail: null,
+          created_at: createdAt,
+        }),
+      );
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.post('/alerts/:id/rearm', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      db.prepare(
+        `UPDATE stock_alerts SET triggered_at = NULL, triggered_detail = NULL WHERE id = ? AND workspace = ?`,
+      ).run(req.params.id, workspace);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/alerts/:id', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      db.prepare(`DELETE FROM stock_alerts WHERE id = ? AND workspace = ?`).run(req.params.id, workspace);
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ---- My Plan: targets, thesis, tags ----
+  const planBodySchema = z.object({
+    targetBuy: z.number().finite().positive().nullable().optional(),
+    targetSell: z.number().finite().positive().nullable().optional(),
+    thesis: z.string().max(4000).optional(),
+    tags: z.array(z.string().trim().min(1).max(24)).max(8).optional(),
+  });
+
+  const readPlan = (workspace: string, symbol: string) => {
+    const row = db
+      .prepare(`SELECT * FROM stock_plans WHERE workspace = ? AND symbol = ?`)
+      .get(workspace, symbol) as
+      | {
+          target_buy: number | null;
+          target_sell: number | null;
+          thesis: string;
+          tags: string;
+          updated_at: string;
+        }
+      | undefined;
+    let tags: string[] = [];
+    if (row) {
+      try {
+        const parsed: unknown = JSON.parse(row.tags);
+        if (Array.isArray(parsed)) tags = parsed.filter((t): t is string => typeof t === 'string');
+      } catch {
+        tags = [];
+      }
+    }
+    return {
+      symbol,
+      targetBuy: row?.target_buy ?? null,
+      targetSell: row?.target_sell ?? null,
+      thesis: row?.thesis ?? '',
+      tags,
+      updatedAt: row?.updated_at ?? null,
+    };
+  };
+
+  router.get('/plans', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const rows = db
+        .prepare(`SELECT symbol FROM stock_plans WHERE workspace = ?`)
+        .all(workspace) as Array<{ symbol: string }>;
+      res.json({ plans: rows.map((r) => readPlan(workspace, r.symbol)) });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/plan/:symbol', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const symbol = req.params.symbol.trim().toUpperCase();
+      if (!symbol || !/^[A-Z0-9._^=-]{1,20}$/.test(symbol)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide a valid ticker symbol.');
+      }
+      res.json(readPlan(workspace, symbol));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.put('/plan/:symbol', (req, res, next) => {
+    try {
+      const workspace = resolveWorkspace(db, req);
+      const symbol = req.params.symbol.trim().toUpperCase();
+      if (!symbol || !/^[A-Z0-9._^=-]{1,20}$/.test(symbol)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide a valid ticker symbol.');
+      }
+      const body = planBodySchema.parse(req.body);
+      const current = readPlan(workspace, symbol);
+      const next_ = {
+        targetBuy: body.targetBuy === undefined ? current.targetBuy : body.targetBuy,
+        targetSell: body.targetSell === undefined ? current.targetSell : body.targetSell,
+        thesis: body.thesis ?? current.thesis,
+        tags: body.tags ?? current.tags,
+      };
+      db.prepare(
+        `INSERT INTO stock_plans (workspace, symbol, target_buy, target_sell, thesis, tags, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(workspace, symbol) DO UPDATE SET
+           target_buy = excluded.target_buy, target_sell = excluded.target_sell,
+           thesis = excluded.thesis, tags = excluded.tags, updated_at = excluded.updated_at`,
+      ).run(
+        workspace,
+        symbol,
+        next_.targetBuy,
+        next_.targetSell,
+        next_.thesis,
+        JSON.stringify(next_.tags),
+        new Date().toISOString(),
+      );
+      res.json(readPlan(workspace, symbol));
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // ---- Benchmark compare (% return, both rebased to 0 at the start of the range) ----
+  router.get('/compare', async (req, res, next) => {
+    try {
+      const symbol = String(req.query.symbol ?? '').trim().toUpperCase();
+      const benchmark = String(req.query.benchmark ?? '').trim().toUpperCase();
+      const re = /^[A-Z0-9._^=-]{1,20}$/;
+      if (!re.test(symbol) || !re.test(benchmark)) {
+        throw new HttpError(400, 'INVALID_SYMBOL', 'Please provide valid ticker symbols.');
+      }
+      const range = rangeSchema.parse(req.query.range ?? '1Y');
+      const loadSeries = async (sym: string) => {
+        const { url, isIntraday } = buildYahooChartUrl(sym, range);
+        const data = await fetchYahooJson<YahooChartResponse>(url);
+        const result = data.chart?.result?.[0];
+        if (!result) throw new HttpError(404, 'SYMBOL_NOT_FOUND', `No data found for "${sym}".`);
+        const ts = result.timestamp ?? [];
+        const closes = result.indicators?.quote?.[0]?.close ?? [];
+        const pts: Array<{ timestamp: number; date: string; close: number }> = [];
+        for (let i = 0; i < Math.min(ts.length, closes.length); i += 1) {
+          const t = ts[i];
+          const c = closes[i];
+          if (typeof t !== 'number' || typeof c !== 'number' || !Number.isFinite(c) || c <= 0) continue;
+          const iso = new Date(t * 1000).toISOString();
+          pts.push({ timestamp: t, date: isIntraday ? iso.slice(0, 16) + 'Z' : iso.slice(0, 10), close: c });
+        }
+        return pts;
+      };
+      const [stockPts, benchPts] = await Promise.all([loadSeries(symbol), loadSeries(benchmark)]);
+      const points: ReturnPoint[] = alignReturns(stockPts, benchPts);
+      res.json({ symbol, benchmark, range, points });
     } catch (err) {
       next(err);
     }

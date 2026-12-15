@@ -442,7 +442,11 @@ export function Layout({ children }: { children: ReactNode }) {
                     <div className="topbar-alerts-list">
                       {alerts.map((alert) => {
                         const Icon =
-                          alert.category === 'bill' ? CalendarClock : AlertTriangle;
+                          alert.category === 'bill'
+                            ? CalendarClock
+                            : alert.category === 'stock'
+                              ? TrendingUp
+                              : AlertTriangle;
                         return (
                           <Link
                             key={alert.id}

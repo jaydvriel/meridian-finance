@@ -13,6 +13,8 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
+import { StockPlanPanel } from '../components/stocks/StockPlanPanel';
+import { StockCompareCard } from '../components/stocks/StockCompareCard';
 import { Briefcase, Check, ChevronDown, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
 import {
   ApiError,
@@ -65,10 +67,10 @@ const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<StockChartRange>> = [
 const DEFAULT_WATCHLIST = ['AAPL', 'XEQT.TO', 'VFV.TO', 'MSFT', 'NVDA'];
 const WATCHLIST_STORAGE_PREFIX = 'meridian_stock_watchlist_v1_';
 
-type StockTab = 'chart' | 'position' | 'stats' | 'news';
+type StockTab = 'chart' | 'position' | 'stats' | 'news' | 'plan';
 
 function parseStockTab(raw: string | null): StockTab {
-  return raw === 'position' || raw === 'stats' || raw === 'news' ? raw : 'chart';
+  return raw === 'position' || raw === 'stats' || raw === 'news' || raw === 'plan' ? raw : 'chart';
 }
 
 function formatStaleTime(iso: string | undefined): string {
@@ -1071,6 +1073,18 @@ export function StocksPage() {
     if (details?.beta !== null && details?.beta !== undefined) {
       items.push({ label: 'Beta', value: formatNumber(details.beta, 2) });
     }
+    if (details?.earningsDate) {
+      items.push({ label: 'Next Earnings', value: formatDate(details.earningsDate) });
+    }
+    if (details?.beta5Y !== null && details?.beta5Y !== undefined) {
+      items.push({ label: 'Beta (5Y)', value: formatNumber(details.beta5Y, 2) });
+    }
+    if (details?.payoutRatio !== null && details?.payoutRatio !== undefined) {
+      items.push({ label: 'Payout Ratio', value: `${details.payoutRatio.toFixed(1)}%` });
+    }
+    if (details?.priceToBook !== null && details?.priceToBook !== undefined) {
+      items.push({ label: 'P/B', value: formatNumber(details.priceToBook, 2) });
+    }
     if (details?.sector) {
       items.push({
         label: 'Sector',
@@ -1463,6 +1477,7 @@ export function StocksPage() {
             ...(ownedPosition ? ([['position', 'Position']] as Array<[StockTab, string]>) : []),
             ['stats', 'Stats'],
             ['news', 'News'],
+            ['plan', 'My Plan'],
           ] as Array<[StockTab, string]>
         ).map(([id, label]) => (
           <button
@@ -2036,6 +2051,22 @@ export function StocksPage() {
           </div>
         </section>
       ) : null}
+
+      {/* Benchmark comparison (Chart tab) */}
+      <div className={`stocks-pane${activeTab === 'chart' ? ' is-active-pane' : ''}`}>
+        <StockCompareCard symbol={activeSymbol} range={range} />
+      </div>
+
+      {/* My Plan + Alerts */}
+      <section
+        className={`card stocks-pane${activeTab === 'plan' ? ' is-active-pane' : ''}`}
+        aria-label="My plan and alerts"
+      >
+        <div className="card-header stocks-section-header">
+          <h2 className="card-title">My Plan · {activeSymbol}</h2>
+        </div>
+        <StockPlanPanel symbol={activeSymbol} price={quote?.price ?? null} />
+      </section>
 
       {/* Latest News Headlines */}
       <section

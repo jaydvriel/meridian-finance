@@ -7,6 +7,7 @@ import { createApp } from './app.js';
 import { getAuthMode } from './middleware/pinAuth.js';
 import { getDriveBackupStatus, startAutoBackupScheduler } from './services/autoBackup.js';
 import { getAutoSyncStatus, startAutoSyncScheduler } from './services/autoSync.js';
+import { startStockAlertScheduler } from './services/stockAlerts.js';
 
 function isTailscaleIpv4(ip: string): boolean {
   const parts = ip.split('.').map(Number);
@@ -74,6 +75,7 @@ const db = openDatabase();
 const app = createApp(db);
 const autoBackup = startAutoBackupScheduler(db);
 const autoSync = startAutoSyncScheduler(db);
+const stockAlerts = startStockAlertScheduler(db);
 
 const server = app.listen(port, host, () => {
   const authMode = getAuthMode();
@@ -117,6 +119,7 @@ function shutdown(signal: string): void {
   console.log(`Received ${signal}, shutting down Meridian server...`);
   autoBackup.stop();
   autoSync.stop();
+  stockAlerts.stop();
   httpsServer?.closeIdleConnections?.();
   httpsServer?.close();
   server.closeIdleConnections?.();
