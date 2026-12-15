@@ -26,7 +26,7 @@ import {
 } from '@shared/simulation/postRetirement';
 import type { Workspace } from '@shared/types/finance';
 import { RetirementRiskCard } from './RetirementRiskCard';
-import { MoneyText, SegmentedControl, StatusBadge, type SegmentedOption } from '../ui';
+import { InfoTooltip, MoneyText, SegmentedControl, StatusBadge, type SegmentedOption } from '../ui';
 import { formatCompactCurrency, formatPct } from '../../utils/format';
 
 const PENSION_CATEGORY_OPTIONS: ReadonlyArray<{ value: PensionCategory; label: string; defaultName: string }> = [
@@ -426,8 +426,24 @@ export function PostRetirementView({
         <div className="card-header">
           <div>
             <h2 className="card-title">Quebec Spending Plan</h2>
-            <p className="card-subtitle">
-              QPP (RRQ), OAS (PSV), bucket order &amp; 2026 QC+Fed tax
+            <p className="card-subtitle title-with-info">
+              <span>QPP (RRQ), OAS (PSV), bucket order &amp; 2026 QC+Fed tax</span>
+              <InfoTooltip
+                ariaLabel="About Quebec Spending Plan"
+                title="How this plan works"
+                description="Simulates each year of retirement by subtracting QPP, OAS, and any pensions from your after-tax spending target, then drawing the shortfall from your portfolio buckets in order."
+                items={[
+                  {
+                    label: 'Spending Phases',
+                    description: 'Go-Go (active early retirement), Slow-Go (lower % at your chosen age), and No-Go (late retirement plus optional healthcare add-on).',
+                  },
+                  {
+                    label: 'Taxes',
+                    description: 'Uses 2026 combined Quebec + Federal progressive brackets (including the 16.5% Quebec federal abatement) so withdrawals are grossed up to cover taxes owed.',
+                  },
+                ]}
+                align="left"
+              />
             </p>
           </div>
           <button
@@ -445,7 +461,20 @@ export function PostRetirementView({
           {/* 1. Starting Buckets */}
           <div className="control-block">
             <div className="control-header">
-              <span className="control-label">Starting Portfolio Buckets</span>
+              <span className="control-label title-with-info">
+                <span>Starting Portfolio Buckets</span>
+                <InfoTooltip
+                  ariaLabel="About starting portfolio buckets"
+                  title="Starting Portfolio Buckets"
+                  description="Your investable balances at retirement split by tax treatment. Each bucket is drawn down according to your selected withdrawal order."
+                  items={[
+                    { label: 'TFSA', description: 'Withdrawals are completely tax-free and do not trigger OAS clawback.' },
+                    { label: 'RRSP / RRIF', description: 'Withdrawals are 100% taxable as income. Mandatory minimum RRIF withdrawals begin after age 71.' },
+                    { label: 'Non-Reg & Cash', description: 'Taxable accounts drawn with lower taxable inclusion than RRSP/RRIF withdrawals.' },
+                  ]}
+                  align="left"
+                />
+              </span>
               <span className="text-secondary tabular-nums" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
                 <MoneyText amount={totalStarting} currency="CAD" />
               </span>
@@ -608,7 +637,19 @@ export function PostRetirementView({
 
           {/* 3. QPP (RRQ), OAS (PSV), Other Pension */}
           <div className="control-block">
-            <span className="control-label">Quebec &amp; Federal Retirement Income</span>
+            <span className="control-label title-with-info">
+              <span>Quebec &amp; Federal Retirement Income</span>
+              <InfoTooltip
+                ariaLabel="About Quebec and Federal retirement income"
+                title="Government Pensions"
+                description="Inflation-indexed monthly benefits entered in today's dollars. Starting earlier reduces the payout; delaying past 65 increases it."
+                items={[
+                  { label: 'QPP (RRQ)', description: 'Quebec Pension Plan. Can start between 60 and 72.' },
+                  { label: 'OAS (PSV)', description: 'Old Age Security. Starts between 65 and 70; higher taxable income can trigger partial clawback.' },
+                ]}
+                align="left"
+              />
+            </span>
             <div className="pr-income-row">
               <label className="pr-field">
                 <span>QPP / RRQ ($/mo)</span>
@@ -792,7 +833,15 @@ export function PostRetirementView({
 
           {/* 4. Withdrawal Order & Quebec Tax */}
           <div className="control-block">
-            <span className="control-label">Withdrawal Order (TFSA Always Last)</span>
+            <span className="control-label title-with-info">
+              <span>Withdrawal Order (TFSA Always Last)</span>
+              <InfoTooltip
+                ariaLabel="About withdrawal order"
+                title="Bucket Withdrawal Order"
+                description="Decides which account is tapped first after Cash to cover spending shortfalls. TFSA is always saved for last so it keeps compounding tax-free."
+                align="left"
+              />
+            </span>
             <SegmentedControl
               size="sm"
               ariaLabel="Withdrawal order preset"
@@ -804,7 +853,15 @@ export function PostRetirementView({
 
           <div className="control-block">
             <div className="control-header">
-              <span className="control-label">Tax Rate Model</span>
+              <span className="control-label title-with-info">
+                <span>Tax Rate Model</span>
+                <InfoTooltip
+                  ariaLabel="About tax rate model"
+                  title="Tax Rate Model"
+                  description="Auto uses 2026 progressive Quebec + Federal income tax brackets (with Quebec's 16.5% federal abatement). Custom applies a single flat effective tax rate you choose."
+                  align="left"
+                />
+              </span>
               <SegmentedControl
                 size="sm"
                 ariaLabel="Tax calculation mode"
@@ -927,7 +984,15 @@ export function PostRetirementView({
         {/* KPI Strip */}
         <section className="kpi-grid" aria-label="Post-retirement summary">
           <div className="kpi-card">
-            <span className="kpi-label">Portfolio Runway</span>
+            <span className="kpi-label title-with-info">
+              <span>Portfolio Runway</span>
+              <InfoTooltip
+                ariaLabel="About Portfolio Runway"
+                title="Portfolio Runway"
+                description={`The age your combined buckets reach $0 under your steady expected return. "Age ${inputs.planUntilAge}+" means money lasts through the entire plan horizon.`}
+                align="left"
+              />
+            </span>
             <span className={`kpi-value tabular-nums ${lastsFullPlan ? 'text-positive' : 'text-negative'}`}>
               {lastsFullPlan ? `Age ${inputs.planUntilAge}+` : `Age ${result.depletedAge}`}
             </span>
@@ -939,7 +1004,15 @@ export function PostRetirementView({
           </div>
 
           <div className="kpi-card">
-            <span className="kpi-label">Balance at Age {inputs.planUntilAge}</span>
+            <span className="kpi-label title-with-info">
+              <span>Balance at Age {inputs.planUntilAge}</span>
+              <InfoTooltip
+                ariaLabel="About ending balance KPI"
+                title={`Balance at Age ${inputs.planUntilAge}`}
+                description="Projected total left across TFSA, RRSP/RRIF, Non-Reg, and Cash at the end of the plan. Switch Today's $ vs Future $ below to compare purchasing power."
+                align="right"
+              />
+            </span>
             <span className="kpi-value tabular-nums">
               <MoneyText
                 amount={isReal ? result.endingTotalReal : result.endingTotalNominal}
@@ -952,7 +1025,15 @@ export function PostRetirementView({
           </div>
 
           <div className="kpi-card">
-            <span className="kpi-label">Year-1 Monthly Draw</span>
+            <span className="kpi-label title-with-info">
+              <span>Year-1 Monthly Draw</span>
+              <InfoTooltip
+                ariaLabel="About Year-1 Monthly Draw"
+                title="Year-1 Monthly Draw"
+                description="Average monthly gross amount withdrawn from your portfolio in the first year of retirement (includes extra pulled to cover income taxes). The draw rate is the annual draw divided by your starting balance."
+                align="left"
+              />
+            </span>
             <span className="kpi-value tabular-nums">
               <MoneyText amount={result.yearOneNetMonthlyDraw} currency="CAD" />
             </span>
@@ -962,8 +1043,16 @@ export function PostRetirementView({
           </div>
 
           <div className="kpi-card">
-            <span className="kpi-label">
-              {inputs.taxMode === 'quebec_auto' ? 'Avg Tax Rate (QC+Fed)' : 'Custom Tax Rate'}
+            <span className="kpi-label title-with-info">
+              <span>
+                {inputs.taxMode === 'quebec_auto' ? 'Avg Tax Rate (QC+Fed)' : 'Custom Tax Rate'}
+              </span>
+              <InfoTooltip
+                ariaLabel="About average tax rate"
+                title="Average Effective Tax Rate"
+                description="Total estimated Quebec + Federal income taxes paid over retirement divided by total taxable income (QPP, OAS, pensions, and taxable withdrawals). Lifetime tax is shown in today's dollars."
+                align="right"
+              />
             </span>
             <span className="kpi-value tabular-nums">
               {formatPct(result.avgEffectiveTaxRatePct, false, 1)}
@@ -981,9 +1070,17 @@ export function PostRetirementView({
           <div className="card-header row-between row-wrap">
             <div>
               <h2 className="card-title">Portfolio Bucket Runway</h2>
-              <p className="card-subtitle">
-                TFSA, RRSP/RRIF, Non-Reg &amp; Cash balances from age {inputs.retirementAge} to{' '}
-                {inputs.planUntilAge}
+              <p className="card-subtitle title-with-info">
+                <span>
+                  TFSA, RRSP/RRIF, Non-Reg &amp; Cash balances from age {inputs.retirementAge} to{' '}
+                  {inputs.planUntilAge}
+                </span>
+                <InfoTooltip
+                  ariaLabel="About Portfolio Bucket Runway"
+                  title="Portfolio Bucket Runway"
+                  description="Shows how each account type grows and drains over time under your steady expected return. Toggle Today's $ (inflation-adjusted) or Future $ (nominal)."
+                  align="left"
+                />
               </p>
             </div>
             <div className="row-sm row-wrap">
@@ -1075,9 +1172,17 @@ export function PostRetirementView({
           <div className="card-header">
             <div>
               <h2 className="card-title">Annual Income Mix</h2>
-              <p className="card-subtitle">
-                QPP (RRQ), OAS (PSV), Pensions &amp; gross portfolio withdrawals (
-                {isReal ? "today's CAD" : 'nominal CAD'})
+              <p className="card-subtitle title-with-info">
+                <span>
+                  QPP (RRQ), OAS (PSV), Pensions &amp; gross portfolio withdrawals (
+                  {isReal ? "today's CAD" : 'nominal CAD'})
+                </span>
+                <InfoTooltip
+                  ariaLabel="About Annual Income Mix"
+                  title="Annual Income Mix"
+                  description="Shows every dollar coming in each year to fund both your after-tax spending and your Quebec + Federal taxes. Guaranteed pensions reduce how much your portfolio has to carry."
+                  align="left"
+                />
               </p>
             </div>
           </div>
@@ -1117,8 +1222,16 @@ export function PostRetirementView({
           <div className="card-header">
             <div>
               <h2 className="card-title">Annual Spending &amp; Tax Schedule</h2>
-              <p className="card-subtitle">
-                Year-by-year cash flow breakdown ({isReal ? "today's CAD" : 'nominal CAD'})
+              <p className="card-subtitle title-with-info">
+                <span>
+                  Year-by-year cash flow breakdown ({isReal ? "today's CAD" : 'nominal CAD'})
+                </span>
+                <InfoTooltip
+                  ariaLabel="About Annual Spending and Tax Schedule"
+                  title="Spending & Tax Schedule"
+                  description="Row-by-row summary of your retirement cash flow. Eff. % is the combined Quebec + Federal effective tax rate for that year."
+                  align="left"
+                />
               </p>
             </div>
           </div>

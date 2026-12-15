@@ -109,6 +109,11 @@ export function InfoTooltip({
         type="button"
         className="info-tooltip-trigger"
         aria-label={ariaLabel}
+        aria-expanded={visible}
+        onClick={(e) => {
+          e.stopPropagation();
+          setVisible((prev) => !prev);
+        }}
         onMouseEnter={() => setVisible(true)}
         onMouseLeave={() => setVisible(false)}
         onFocus={() => setVisible(true)}
