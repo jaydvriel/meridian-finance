@@ -904,4 +904,72 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     expect(confirmRes.status).toBe(200);
     expect(confirmRes.body.importedTransactions).toBe(1);
   });
+
+  it('prunes sold snaptrade and import holdings when missing or zero-unit in SnapTrade positions, while keeping manual holdings', async () => {
+    saveApiCredentials(db, {
+      snaptradeClientId: 'PER-PRUNE-TEST',
+      snaptradeConsumerKey: 'prune-secret',
+    });
+
+    const now = '2026-12-15T12:00:00.000Z';
+    db.prepare(`
+      INSERT INTO accounts
+        (id, workspace, connection_id, external_account_id, institution, name, mask, account_class, subtype, currency, balance, is_hidden, source, created_at, updated_at)
+      VALUES ('live-prune-tfsa', 'live', NULL, 'ext-prune-1', 'NBDB', 'USD TFSA', '9999', 'investment', 'tfsa', 'USD', 5000, 0, 'snaptrade', ?, ?)
+    `).run(now, now);
+
+    const insertHolding = db.prepare(`
+      INSERT INTO holdings
+        (id, workspace, account_id, symbol, name, quantity, avg_cost, currency, asset_class, sector, geography, target_weight, annual_dividend_per_share, source, created_at, updated_at)
+      VALUES (?, 'live', 'live-prune-tfsa', ?, ?, ?, 100, 'USD', 'equity', 'Broad Market ETF', 'US', 0, 0, ?, ?, ?)
+    `);
+    insertHolding.run('h-bwet-import', 'BWET', 'Breakwave Tanker', 3, 'import', now, now);
+    insertHolding.run('h-sold-snap', 'SOLD', 'Sold Snap ETF', 2, 'snaptrade', now, now);
+    insertHolding.run('h-qqq-keep', 'QQQ', 'Invesco QQQ', 5, 'snaptrade', now, now);
+    insertHolding.run('h-man-keep', 'MANU', 'Manual Watch', 1, 'manual', now, now);
+
+    globalThis.fetch = (async (input: string | URL | Request) => {
+      const url = new URL(
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url,
+      );
+      if (url.pathname === '/accounts/all') {
+        return new Response(
+          JSON.stringify([{ id: 'ext-prune-1', name: 'USD TFSA', kind: 'investment', institution: 'NBDB', currency: 'USD', balance: 5000 }]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/accounts/ext-prune-1/balances/v2') {
+        return new Response(JSON.stringify([{ currency: 'USD', cash: 5000 }]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.pathname === '/accounts/ext-prune-1/positions/all') {
+        return new Response(
+          JSON.stringify([
+            { symbol: 'QQQ', name: 'Invesco QQQ', units: 5, average_purchase_price: 500, price: 510, currency: 'USD' },
+            { symbol: 'SOLD', name: 'Sold Snap ETF', units: 0, average_purchase_price: 100, price: 100, currency: 'USD' },
+          ]),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      if (url.pathname === '/transactions') {
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    await syncSnapTradeAccount(db, 'live');
+
+    const remaining = (
+      db
+        .prepare(`SELECT symbol FROM holdings WHERE account_id = 'live-prune-tfsa' ORDER BY symbol`)
+        .all() as { symbol: string }[]
+    ).map((r) => r.symbol);
+
+    expect(remaining).toEqual(['MANU', 'QQQ']);
+  });
 });

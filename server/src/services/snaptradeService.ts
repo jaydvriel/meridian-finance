@@ -982,7 +982,16 @@ export async function syncSnapTradeAccount(
               if (legacyErr instanceof SnapTradeHttpError && legacyErr.status === 401) {
                 throw new ConnectorError(502, 'SNAPTRADE_UNAUTHORIZED', legacyErr.message);
               }
+              console.warn(
+                `[SnapTrade] Failed to fetch legacy positions for account ${acct.id}; skipping holding cleanup:`,
+                legacyErr instanceof Error ? legacyErr.message : String(legacyErr),
+              );
             }
+          } else {
+            console.warn(
+              `[SnapTrade] Failed to fetch positions for account ${acct.id}; skipping holding cleanup:`,
+              err instanceof Error ? err.message : String(err),
+            );
           }
         }
       }
@@ -1340,16 +1349,16 @@ export async function syncSnapTradeAccount(
         holdingsSynced += 1;
       }
 
-      // Remove SnapTrade-synced holdings that are no longer held in this account (leave manual/import holdings alone)
+      // Remove SnapTrade-synced and CSV-imported holdings that are no longer held in this account (leave manual holdings alone)
       if (accountClass === 'investment' && positionsFetched) {
-        const currentSnapHoldings = normalizeRows<{ id: string; symbol: string }>(
+        const currentSyncedHoldings = normalizeRows<{ id: string; symbol: string }>(
           db
             .prepare(
-              `SELECT id, symbol FROM holdings WHERE workspace = ? AND account_id = ? AND source = 'snaptrade'`,
+              `SELECT id, symbol FROM holdings WHERE workspace = ? AND account_id = ? AND source IN ('snaptrade', 'import')`,
             )
             .all(workspace, internalAccId) as Record<string, unknown>[],
         );
-        for (const h of currentSnapHoldings) {
+        for (const h of currentSyncedHoldings) {
           if (!syncedSymbols.has(h.symbol)) {
             db.prepare(`DELETE FROM holdings WHERE id = ?`).run(h.id);
           }
