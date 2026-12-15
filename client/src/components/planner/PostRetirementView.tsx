@@ -25,6 +25,7 @@ import {
   type WithdrawalOrder,
 } from '@shared/simulation/postRetirement';
 import type { Workspace } from '@shared/types/finance';
+import { RetirementRiskCard } from './RetirementRiskCard';
 import { MoneyText, SegmentedControl, StatusBadge, type SegmentedOption } from '../ui';
 import { formatCompactCurrency, formatPct } from '../../utils/format';
 
@@ -972,6 +973,8 @@ export function PostRetirementView({
             </span>
           </div>
         </section>
+
+        <RetirementRiskCard inputs={inputs} />
 
         {/* Stacked Bucket Runway Chart */}
         <section className="card">

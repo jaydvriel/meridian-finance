@@ -23,6 +23,8 @@ import {
   type SimulationInputs,
   type SimulationResult,
 } from '@shared/simulation/engine';
+import { MonteCarloStrategy } from '@shared/simulation/monteCarlo';
+import { VOLATILITY_PRESETS } from '@shared/simulation/random';
 import {
   splitTotalByProportions,
   type PostRetirementBuckets,
@@ -194,6 +196,8 @@ export function PlannerPage() {
   const [plannerPhase, setPlannerPhase] = useState<'retirement' | 'post-retirement'>('retirement');
   const [valuationMode, setValuationMode] = useState<ValuationMode>('real');
   const [showContributionsLine, setShowContributionsLine] = useState<boolean>(true);
+  const [showRange, setShowRange] = useState<boolean>(false);
+  const [volatilityPct, setVolatilityPct] = useState<number>(VOLATILITY_PRESETS.balanced);
   const [annualRetirementSpending, setAnnualRetirementSpending] = useState<number>(41400);
   const [retirementSpendingSynced, setRetirementSpendingSynced] = useState<boolean>(true);
 
@@ -308,6 +312,12 @@ export function PlannerPage() {
     return runSimulation(inputs);
   }, [inputs]);
 
+  // Monte Carlo percentile bands (computed lazily, only when the range toggle is on)
+  const mcResult = useMemo<SimulationResult | null>(() => {
+    if (!inputs || !showRange) return null;
+    return new MonteCarloStrategy({ volatilityPct, runs: 1000 }).run(inputs);
+  }, [inputs, showRange, volatilityPct]);
+
   // Overlaid comparison simulations (up to 3 saved scenarios alongside Working Model = 4 total)
   const overlayScenarios = useMemo<OverlaySeriesMeta[]>(() => {
     if (!defaults || !inputs) return [];
@@ -351,6 +361,13 @@ export function PlannerPage() {
         contributions: contribVal,
       };
 
+      const mcPt = mcResult?.points[pt.month];
+      if (mcPt && mcPt.p10NetWorthCad !== undefined && mcPt.p90NetWorthCad !== undefined) {
+        const f = valuationMode === 'real' && inflationFactor > 0 ? inflationFactor : 1;
+        row.band = [round2(mcPt.p10NetWorthCad / f), round2(mcPt.p90NetWorthCad / f)] as never;
+        row.p50 = round2((mcPt.p50NetWorthCad ?? 0) / f);
+      }
+
       for (const overlay of overlayScenarios) {
         const overlayPt =
           overlay.result.points.find((p) => p.month === pt.month) ??
@@ -363,7 +380,7 @@ export function PlannerPage() {
 
       return row;
     });
-  }, [primaryResult, overlayScenarios, valuationMode, inputs?.inflationPct]);
+  }, [primaryResult, overlayScenarios, valuationMode, inputs?.inflationPct, mcResult]);
 
   // Debt vs Invest comparison
   const debtVsInvest = useMemo(() => {
@@ -1586,6 +1603,26 @@ export function PlannerPage() {
                       />
                       <span>Show Cumulative Contributions</span>
                     </label>
+                    <label className="checkbox-row" style={{ fontSize: '0.78125rem' }}>
+                      <input
+                        type="checkbox"
+                        checked={showRange}
+                        onChange={(e) => setShowRange(e.target.checked)}
+                      />
+                      <span>Show likely range (P10–P90)</span>
+                    </label>
+                    {showRange ? (
+                      <select
+                        className="input input-sm"
+                        aria-label="Return volatility"
+                        value={volatilityPct}
+                        onChange={(e) => setVolatilityPct(Number(e.target.value))}
+                      >
+                        <option value={VOLATILITY_PRESETS.conservative}>Conservative (8%)</option>
+                        <option value={VOLATILITY_PRESETS.balanced}>Balanced (12%)</option>
+                        <option value={VOLATILITY_PRESETS.aggressive}>Aggressive (16%)</option>
+                      </select>
+                    ) : null}
                   </div>
 
                   <div className="planner-chart-wrap">
@@ -1631,6 +1668,19 @@ export function PlannerPage() {
                             stroke="var(--chart-6)"
                             strokeDasharray="5 4"
                             strokeWidth={1.5}
+                          />
+                        ) : null}
+
+                        {showRange ? (
+                          <Area
+                            type="monotone"
+                            dataKey="band"
+                            name="Likely range (P10–P90)"
+                            stroke="none"
+                            fill="var(--chart-1)"
+                            fillOpacity={0.12}
+                            isAnimationActive={false}
+                            activeDot={false}
                           />
                         ) : null}
 

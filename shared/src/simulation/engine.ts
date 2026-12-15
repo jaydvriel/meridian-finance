@@ -15,6 +15,8 @@ export interface SimulationInputs {
   inflationPct: number;
   horizonYears: number;
   safeWithdrawalRatePct?: number;
+  /** Annual return volatility (stdev, %) used by Monte Carlo. */
+  volatilityPct?: number;
   startDate?: string;
   tfsaAnnualContribution?: number;
   rrspAnnualContribution?: number;
@@ -35,6 +37,7 @@ export interface ProjectionPoint {
   cumulativeContributionsCad: number;
   investmentGrowthCad: number;
   p10NetWorthCad?: number;
+  p50NetWorthCad?: number;
   p90NetWorthCad?: number;
 }
 
@@ -121,7 +124,7 @@ function clampHorizonYears(years: number): number {
   return Math.min(40, Math.max(1, Math.round(years)));
 }
 
-function normalizeInputs(inputs: SimulationInputs): SimulationInputs {
+export function normalizeInputs(inputs: SimulationInputs): SimulationInputs {
   return {
     ...inputs,
     currentCashCad: Number.isFinite(inputs.currentCashCad) ? inputs.currentCashCad : 0,
@@ -179,7 +182,7 @@ function todayIsoDate(): string {
 export class DeterministicCompoundStrategy implements SimulationStrategy {
   readonly id = 'deterministic' as const;
 
-  run(rawInputs: SimulationInputs): SimulationResult {
+  run(rawInputs: SimulationInputs, monthlyReturnRates?: ArrayLike<number>): SimulationResult {
     const inputs = normalizeInputs(rawInputs);
     const totalMonths = inputs.horizonYears * 12;
     const startDate = inputs.startDate ?? todayIsoDate();
@@ -282,7 +285,8 @@ export class DeterministicCompoundStrategy implements SimulationStrategy {
         contributionThisMonth = baseContribution + rolledOverDebtPayment;
       }
 
-      invested = invested * (1 + monthlyReturnRate) + contributionThisMonth;
+      const rateThisMonth = monthlyReturnRates ? monthlyReturnRates[month - 1] : monthlyReturnRate;
+      invested = Math.max(0, invested * (1 + rateThisMonth)) + contributionThisMonth;
       cumulativeContributions += contributionThisMonth;
 
       pushPoint(month);

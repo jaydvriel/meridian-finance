@@ -7,3 +7,6 @@ export * from './simulation/engine';
 export * from './analytics/merchantCleaner';
 export * from './analytics/categorySuggestions';
 export * from './analytics/duplicates';
+export * from './simulation/postRetirement';
+export * from './simulation/random';
+export * from './simulation/monteCarlo';

@@ -239,7 +239,15 @@ export function splitTotalByProportions(
   };
 }
 
-export function runPostRetirementSimulation(inputs: PostRetirementInputs): PostRetirementResult {
+export interface PostRetirementRunOptions {
+  /** Nominal investment return (decimal, e.g. 0.07) for each year index; falls back to expectedReturnPct. */
+  investReturnByYear?: ArrayLike<number>;
+}
+
+export function runPostRetirementSimulation(
+  inputs: PostRetirementInputs,
+  options?: PostRetirementRunOptions,
+): PostRetirementResult {
   const startYear = inputs.startCalendarYear ?? new Date().getFullYear();
   const retireAge = Math.min(85, Math.max(30, Math.round(inputs.retirementAge)));
   const planEndAge = Math.min(105, Math.max(retireAge + 1, Math.round(inputs.planUntilAge)));
@@ -337,9 +345,13 @@ export function runPostRetirementSimulation(inputs: PostRetirementInputs): PostR
 
     if (y > 0) {
       balancesReal.cash *= 1 + cashRealReturn;
-      balancesReal.rrsp *= 1 + invRealReturn;
-      balancesReal.nonReg *= 1 + invRealReturn;
-      balancesReal.tfsa *= 1 + invRealReturn;
+      const yearReal =
+        options?.investReturnByYear && Number.isFinite(options.investReturnByYear[y])
+          ? (1 + options.investReturnByYear[y]) / (1 + infl) - 1
+          : invRealReturn;
+      balancesReal.rrsp *= 1 + yearReal;
+      balancesReal.nonReg *= 1 + yearReal;
+      balancesReal.tfsa *= 1 + yearReal;
     }
 
     const endingTotalReal = sumBuckets(balancesReal);

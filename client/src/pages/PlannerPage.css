@@ -844,3 +844,32 @@
   border-radius: var(--radius-pill);
   background-color: var(--chart-1);
 }
+
+.risk-vol-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.risk-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
+}
+
+.risk-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.risk-stat-value {
+  font-size: var(--text-xl, 1.5rem);
+  font-weight: 700;
+}
+
+@media (max-width: 768px) {
+  .risk-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
