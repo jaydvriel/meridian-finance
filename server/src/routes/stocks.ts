@@ -43,6 +43,10 @@ export interface StockQuoteResponse {
   volume: number | null;
   points: StockChartPoint[];
   fetchedAt: string;
+  /** True when served from the persisted last-known cache because Yahoo failed. */
+  stale?: boolean;
+  /** ISO timestamp the stale snapshot was originally fetched. */
+  asOf?: string;
 }
 
 export interface StockBatchQuote {
@@ -53,6 +57,8 @@ export interface StockBatchQuote {
   previousClose: number;
   change: number;
   changePct: number;
+  stale?: boolean;
+  asOf?: string;
 }
 
 export interface StockDetailsResponse {
@@ -71,6 +77,8 @@ export interface StockDetailsResponse {
   sector: string | null;
   industry: string | null;
   fetchedAt: string;
+  stale?: boolean;
+  asOf?: string;
 }
 
 export interface StockNewsItem {
@@ -143,7 +151,7 @@ function finiteOrNull(v: unknown): number | null {
   return typeof v === 'number' && Number.isFinite(v) ? v : null;
 }
 
-async function fetchYahooJson<T>(url: string): Promise<T> {
+async function fetchYahooOnce<T>(url: string): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
@@ -170,6 +178,67 @@ async function fetchYahooJson<T>(url: string): Promise<T> {
     throw new HttpError(502, 'YAHOO_UNAVAILABLE', 'Unable to reach Yahoo Finance right now.');
   } finally {
     clearTimeout(timer);
+  }
+}
+
+const RETRYABLE_YAHOO_CODES = new Set(['YAHOO_UPSTREAM_ERROR', 'YAHOO_TIMEOUT', 'YAHOO_UNAVAILABLE']);
+
+export interface YahooRetryOptions {
+  retries?: number;
+  baseDelayMs?: number;
+}
+
+/** Fetches Yahoo JSON, retrying transient failures (429/5xx/timeouts/network) with exponential backoff. */
+export async function fetchYahooJson<T>(url: string, options: YahooRetryOptions = {}): Promise<T> {
+  const retries = options.retries ?? 2;
+  const baseDelayMs = options.baseDelayMs ?? 300;
+  let attempt = 0;
+  for (;;) {
+    try {
+      return await fetchYahooOnce<T>(url);
+    } catch (err) {
+      const retryable = err instanceof HttpError && RETRYABLE_YAHOO_CODES.has(err.code);
+      if (!retryable || attempt >= retries) throw err;
+      await new Promise((resolve) => setTimeout(resolve, baseDelayMs * 3 ** attempt));
+      attempt += 1;
+    }
+  }
+}
+
+// ---- Persistent last-known cache (survives Yahoo outages and restarts) ----
+
+function savePersistedCache(
+  db: DatabaseSync,
+  table: 'stock_quote_cache' | 'stock_details_cache',
+  key: string,
+  payload: unknown,
+): void {
+  try {
+    const keyCol = table === 'stock_quote_cache' ? 'cache_key' : 'symbol';
+    db.prepare(
+      `INSERT INTO ${table} (${keyCol}, payload, fetched_at) VALUES (?, ?, ?)
+       ON CONFLICT(${keyCol}) DO UPDATE SET payload = excluded.payload, fetched_at = excluded.fetched_at`,
+    ).run(key, JSON.stringify(payload), new Date().toISOString());
+  } catch {
+    // Persistence is best-effort; never fail a live response because of it.
+  }
+}
+
+export function loadPersistedCache<T>(
+  db: DatabaseSync,
+  table: 'stock_quote_cache' | 'stock_details_cache',
+  key: string,
+): (T & { stale: true; asOf: string }) | null {
+  try {
+    const keyCol = table === 'stock_quote_cache' ? 'cache_key' : 'symbol';
+    const row = db
+      .prepare(`SELECT payload, fetched_at FROM ${table} WHERE ${keyCol} = ?`)
+      .get(key) as { payload: string; fetched_at: string } | undefined;
+    if (!row) return null;
+    const parsed = JSON.parse(row.payload) as T;
+    return { ...parsed, stale: true, asOf: row.fetched_at };
+  } catch {
+    return null;
   }
 }
 
@@ -358,7 +427,7 @@ export function normalizeNewsItems(
   return items;
 }
 
-async function fetchDailySnapshot(symbol: string): Promise<StockBatchQuote> {
+async function fetchDailySnapshot(db: DatabaseSync, symbol: string): Promise<StockBatchQuote> {
   const cached = dailySnapshotCache.get(symbol);
   if (cached && cached.expiresAt > Date.now()) {
     return cached.data;
@@ -366,7 +435,14 @@ async function fetchDailySnapshot(symbol: string): Promise<StockBatchQuote> {
 
   const encoded = encodeURIComponent(symbol);
   const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=5d&interval=1d`;
-  const data = await fetchYahooJson<YahooChartResponse>(url);
+  let data: YahooChartResponse;
+  try {
+    data = await fetchYahooJson<YahooChartResponse>(url);
+  } catch (err) {
+    const fallback = loadPersistedCache<StockBatchQuote>(db, 'stock_quote_cache', `snap|${symbol}`);
+    if (fallback && !(err instanceof HttpError && err.statusCode === 404)) return fallback;
+    throw err;
+  }
   const result = data.chart?.result?.[0];
   if (!result) {
     throw new HttpError(404, 'SYMBOL_NOT_FOUND', `No data found for "${symbol}".`);
@@ -397,6 +473,7 @@ async function fetchDailySnapshot(symbol: string): Promise<StockBatchQuote> {
   };
 
   dailySnapshotCache.set(symbol, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, data: snapshot });
+  savePersistedCache(db, 'stock_quote_cache', `snap|${symbol}`, snapshot);
   return snapshot;
 }
 
@@ -596,7 +673,17 @@ export function createStocksRouter(db: DatabaseSync): Router {
       }
 
       const { url, isIntraday } = buildYahooChartUrl(symbol, range, from, to);
-      const data = await fetchYahooJson<YahooChartResponse>(url);
+      let data: YahooChartResponse;
+      try {
+        data = await fetchYahooJson<YahooChartResponse>(url);
+      } catch (fetchErr) {
+        const fallback = loadPersistedCache<StockQuoteResponse>(db, 'stock_quote_cache', cacheKey);
+        if (fallback && !(fetchErr instanceof HttpError && fetchErr.statusCode === 404)) {
+          res.json(fallback);
+          return;
+        }
+        throw fetchErr;
+      }
 
       if (data.chart?.error) {
         throw new HttpError(
@@ -661,7 +748,7 @@ export function createStocksRouter(db: DatabaseSync): Router {
       );
       if (!isSingleDayView && (finiteOrNull(meta.regularMarketPreviousClose) === null && finiteOrNull(meta.previousClose) === null)) {
         try {
-          const snap = await fetchDailySnapshot(symbol);
+          const snap = await fetchDailySnapshot(db, symbol);
           resolvedPrev = snap.previousClose;
         } catch {
           // Keep bar-based fallback if daily snapshot request fails
@@ -694,6 +781,7 @@ export function createStocksRouter(db: DatabaseSync): Router {
       };
 
       quoteCache.set(cacheKey, { expiresAt: Date.now() + QUOTE_CACHE_TTL_MS, data: payload });
+      savePersistedCache(db, 'stock_quote_cache', cacheKey, payload);
       res.json(payload);
     } catch (err) {
       next(err);
@@ -710,14 +798,14 @@ export function createStocksRouter(db: DatabaseSync): Router {
             .map((s) => s.trim().toUpperCase())
             .filter((s) => Boolean(s) && /^[A-Z0-9._^=-]{1,20}$/.test(s)),
         ),
-      ).slice(0, 15);
+      ).slice(0, 30);
 
       if (symbols.length === 0) {
         res.json({ quotes: [] as StockBatchQuote[] });
         return;
       }
 
-      const settled = await Promise.allSettled(symbols.map((sym) => fetchDailySnapshot(sym)));
+      const settled = await Promise.allSettled(symbols.map((sym) => fetchDailySnapshot(db, sym)));
       const quotes: StockBatchQuote[] = [];
       for (const item of settled) {
         if (item.status === 'fulfilled') {
@@ -754,6 +842,19 @@ export function createStocksRouter(db: DatabaseSync): Router {
         fetchYahooJson<YahooSearchResponse>(searchUrl),
         fetchYahooJson<YahooQuoteSummaryResponse>(summaryUrl),
       ]);
+
+      if (
+        chartRes.status === 'rejected' &&
+        searchRes.status === 'rejected' &&
+        summaryRes.status === 'rejected'
+      ) {
+        const fallback = loadPersistedCache<StockDetailsResponse>(db, 'stock_details_cache', symbol);
+        if (fallback) {
+          res.json(fallback);
+          return;
+        }
+        throw chartRes.reason;
+      }
 
       let fiftyDayAverage: number | null = null;
       let twoHundredDayAverage: number | null = null;
@@ -849,6 +950,7 @@ export function createStocksRouter(db: DatabaseSync): Router {
       };
 
       detailsCache.set(symbol, { expiresAt: Date.now() + DETAILS_CACHE_TTL_MS, data: payload });
+      savePersistedCache(db, 'stock_details_cache', symbol, payload);
       res.json(payload);
     } catch (err) {
       next(err);

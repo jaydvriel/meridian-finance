@@ -65,6 +65,19 @@ const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<StockChartRange>> = [
 const DEFAULT_WATCHLIST = ['AAPL', 'XEQT.TO', 'VFV.TO', 'MSFT', 'NVDA'];
 const WATCHLIST_STORAGE_PREFIX = 'meridian_stock_watchlist_v1_';
 
+type StockTab = 'chart' | 'position' | 'stats' | 'news';
+
+function parseStockTab(raw: string | null): StockTab {
+  return raw === 'position' || raw === 'stats' || raw === 'news' ? raw : 'chart';
+}
+
+function formatStaleTime(iso: string | undefined): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 function readRawLocalWatchlist(workspace: string): string[] | null {
   try {
     const raw = window.localStorage.getItem(`${WATCHLIST_STORAGE_PREFIX}${workspace}`);
@@ -324,6 +337,21 @@ export function StocksPage() {
   );
 
   const initialSymbol = (searchParams.get('symbol') || 'AAPL').trim().toUpperCase();
+  const activeTab = parseStockTab(searchParams.get('tab'));
+  const setActiveTab = useCallback(
+    (tab: StockTab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (tab === 'chart') next.delete('tab');
+          else next.set('tab', tab);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const [activeSymbol, setActiveSymbol] = useState<string>(initialSymbol);
   const [range, setRange] = useState<StockChartRange>('1Y');
   const [customFrom, setCustomFrom] = useState<string>('');
@@ -1427,8 +1455,31 @@ export function StocksPage() {
         </div>
       </section>
 
+      {/* Mobile section tabs (desktop shows every section stacked) */}
+      <div className="stocks-tabs" role="tablist" aria-label="Stock sections">
+        {(
+          [
+            ['chart', 'Chart'],
+            ...(ownedPosition ? ([['position', 'Position']] as Array<[StockTab, string]>) : []),
+            ['stats', 'Stats'],
+            ['news', 'News'],
+          ] as Array<[StockTab, string]>
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            aria-selected={activeTab === id}
+            className={`stocks-tab${activeTab === id ? ' is-active' : ''}`}
+            onClick={() => setActiveTab(id)}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
       {/* Main Quote & Interactive Drag Chart */}
-      <section className="card">
+      <section className={`card stocks-pane${activeTab === 'chart' || (activeTab === 'position' && !ownedPosition) ? ' is-active-pane' : ''}`}>
         <div className="card-header stocks-chart-header">
           <div>
             <div className="stocks-symbol-row">
@@ -1466,6 +1517,14 @@ export function StocksPage() {
             <p className="card-subtitle">
               {quote?.name ?? 'Loading security details from Yahoo Finance…'}
             </p>
+            {quote?.stale ? (
+              <span
+                className="stocks-stale-chip"
+                title="Yahoo Finance is unreachable right now. Showing the last saved data."
+              >
+                Stale · as of {formatStaleTime(quote.asOf)}
+              </span>
+            ) : null}
 
             {quote && periodChange ? (
               <div className="stocks-price-hero">
@@ -1813,7 +1872,10 @@ export function StocksPage() {
 
       {/* Portfolio Position Card (only when owned) */}
       {ownedPosition ? (
-        <section className="card stocks-position-card" aria-label="Your portfolio position">
+        <section
+          className={`card stocks-position-card stocks-pane${activeTab === 'position' ? ' is-active-pane' : ''}`}
+          aria-label="Your portfolio position"
+        >
           <div className="card-header stocks-section-header">
             <div className="stocks-section-title-row">
               <Briefcase size={16} className="stocks-section-icon" aria-hidden="true" />
@@ -1881,7 +1943,10 @@ export function StocksPage() {
 
       {/* Key Stats & Fundamentals */}
       {quote ? (
-        <section className="card" aria-label="Key stats and fundamentals">
+        <section
+          className={`card stocks-pane${activeTab === 'stats' ? ' is-active-pane' : ''}`}
+          aria-label="Key stats and fundamentals"
+        >
           <div className="card-header stocks-section-header">
             <div>
               <h2 className="card-title">Key Stats &amp; Fundamentals</h2>
@@ -1973,7 +2038,10 @@ export function StocksPage() {
       ) : null}
 
       {/* Latest News Headlines */}
-      <section className="card" aria-label="Latest news">
+      <section
+        className={`card stocks-pane${activeTab === 'news' ? ' is-active-pane' : ''}`}
+        aria-label="Latest news"
+      >
         <div className="card-header stocks-section-header">
           <div className="stocks-section-title-row">
             <Newspaper size={16} className="stocks-section-icon" aria-hidden="true" />

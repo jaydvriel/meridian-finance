@@ -140,6 +140,18 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_investment_activities_account ON investment_activities(account_id);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_investment_activities_workspace_external ON investment_activities(workspace, external_activity_id) WHERE external_activity_id IS NOT NULL;
 
+    CREATE TABLE IF NOT EXISTS stock_quote_cache (
+      cache_key TEXT PRIMARY KEY,
+      payload TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS stock_details_cache (
+      symbol TEXT PRIMARY KEY,
+      payload TEXT NOT NULL,
+      fetched_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS market_quotes (
       symbol TEXT PRIMARY KEY,
       name TEXT NOT NULL,

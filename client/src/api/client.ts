@@ -140,6 +140,10 @@ export interface StockQuoteResponse {
   volume: number | null;
   points: StockChartPoint[];
   fetchedAt: string;
+  /** True when served from the persisted last-known cache because Yahoo failed. */
+  stale?: boolean;
+  /** ISO timestamp the stale snapshot was originally fetched. */
+  asOf?: string;
 }
 
 export interface StockBatchQuote {
@@ -150,6 +154,8 @@ export interface StockBatchQuote {
   previousClose: number;
   change: number;
   changePct: number;
+  stale?: boolean;
+  asOf?: string;
 }
 
 export interface StockDetailsResponse {
@@ -168,6 +174,8 @@ export interface StockDetailsResponse {
   sector: string | null;
   industry: string | null;
   fetchedAt: string;
+  stale?: boolean;
+  asOf?: string;
 }
 
 export interface StockNewsItem {
