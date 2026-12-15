@@ -1568,45 +1568,12 @@ export function InvestmentsPage() {
               </div>
 
               <div className="insight-pill-card">
-                <span className="insight-label">USD Exposure</span>
+                <span className="insight-label">CAD / USD Exposure</span>
                 <span className="insight-value tabular-nums">
-                  {formatPct(portfolioInsights.usdExposurePct, false, 1)}
+                  {(100 - portfolioInsights.usdExposurePct).toFixed(1)}% /{' '}
+                  {portfolioInsights.usdExposurePct.toFixed(1)}%
                 </span>
               </div>
-
-              {portfolioInsights.bestPerformer ? (
-                <Link
-                  to={`/stocks?symbol=${encodeURIComponent(portfolioInsights.bestPerformer.symbol)}`}
-                  className="insight-pill-card insight-pill-link"
-                >
-                  <span className="insight-label">Top Performer</span>
-                  <span className="insight-value tabular-nums text-positive">
-                    {portfolioInsights.bestPerformer.symbol}{' '}
-                    {formatPct(portfolioInsights.bestPerformer.unrealizedGainPct, true, 1)}
-                  </span>
-                </Link>
-              ) : null}
-
-              {portfolioInsights.worstPerformer ? (
-                <Link
-                  to={`/stocks?symbol=${encodeURIComponent(portfolioInsights.worstPerformer.symbol)}`}
-                  className="insight-pill-card insight-pill-link"
-                >
-                  <span className="insight-label">Lagging Position</span>
-                  <span
-                    className={`insight-value tabular-nums ${
-                      portfolioInsights.worstPerformer.unrealizedGainPct < 0
-                        ? 'text-negative'
-                        : portfolioInsights.worstPerformer.unrealizedGainPct > 0
-                          ? 'text-positive'
-                          : ''
-                    }`}
-                  >
-                    {portfolioInsights.worstPerformer.symbol}{' '}
-                    {formatPct(portfolioInsights.worstPerformer.unrealizedGainPct, true, 1)}
-                  </span>
-                </Link>
-              ) : null}
             </section>
           ) : null}
 
