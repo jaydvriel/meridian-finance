@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import {
   Area,
   AreaChart,
+  Brush,
   CartesianGrid,
   ReferenceArea,
   ResponsiveContainer,
@@ -947,6 +948,14 @@ export function OverviewPage() {
                           dot={false}
                           activeDot={{ r: 5 }}
                           isAnimationActive={false}
+                        />
+                        <Brush
+                          dataKey="date"
+                          height={22}
+                          travellerWidth={8}
+                          stroke="var(--accent-primary)"
+                          fill="var(--bg-subtle)"
+                          tickFormatter={(val: string) => formatDate(val, 'short')}
                         />
                       </AreaChart>
                     </ResponsiveContainer>

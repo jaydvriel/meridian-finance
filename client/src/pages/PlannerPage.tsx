@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   Area,
   AreaChart,
+  Brush,
   CartesianGrid,
   ReferenceLine,
   ResponsiveContainer,
@@ -1726,6 +1727,13 @@ export function PlannerPage() {
                             stroke: 'var(--bg-surface)',
                             strokeWidth: 2,
                           }}
+                        />
+                        <Brush
+                          dataKey="calendarYear"
+                          height={22}
+                          travellerWidth={8}
+                          stroke="var(--accent-primary)"
+                          fill="var(--bg-subtle)"
                         />
                       </AreaChart>
                     </ResponsiveContainer>

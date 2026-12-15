@@ -5,6 +5,7 @@ import {
   AreaChart,
   Bar,
   BarChart,
+  Brush,
   CartesianGrid,
   Cell,
   Line,
@@ -2014,6 +2015,14 @@ export function InvestmentsPage() {
                               activeDot={{ r: 3.5, fill: 'var(--chart-2)' }}
                               isAnimationActive={false}
                             />
+                            <Brush
+                              dataKey="date"
+                              height={22}
+                              travellerWidth={8}
+                              stroke="var(--accent-primary)"
+                              fill="var(--bg-subtle)"
+                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                            />
                           </AreaChart>
                         ) : (
                           <LineChart
@@ -2125,6 +2134,14 @@ export function InvestmentsPage() {
                                 isAnimationActive={false}
                               />
                             ) : null}
+                            <Brush
+                              dataKey="date"
+                              height={22}
+                              travellerWidth={8}
+                              stroke="var(--accent-primary)"
+                              fill="var(--bg-subtle)"
+                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                            />
                           </LineChart>
                         )}
                       </ResponsiveContainer>
@@ -3532,6 +3549,14 @@ export function InvestmentsPage() {
                             radius={[5, 5, 0, 0]}
                             maxBarSize={38}
                             isAnimationActive={false}
+                          />
+                          <Brush
+                            dataKey="month"
+                            height={22}
+                            travellerWidth={8}
+                            stroke="var(--accent-primary)"
+                            fill="var(--bg-subtle)"
+                            tickFormatter={(val: string) => formatDate(val, 'short')}
                           />
                         </BarChart>
                       </ResponsiveContainer>

@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   Area,
   Bar,
+  Brush,
   CartesianGrid,
   Cell,
   ComposedChart,
@@ -1877,6 +1878,14 @@ export function StocksPage() {
                         }}
                       />
                     ) : null}
+                    <Brush
+                      dataKey="date"
+                      height={22}
+                      travellerWidth={8}
+                      stroke="var(--accent-primary)"
+                      fill="var(--bg-subtle)"
+                      tickFormatter={(val: string) => formatAxisLabel(val, quote.isIntraday)}
+                    />
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>

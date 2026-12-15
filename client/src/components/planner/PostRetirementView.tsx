@@ -4,6 +4,7 @@ import {
   AreaChart,
   Bar,
   BarChart,
+  Brush,
   CartesianGrid,
   Legend,
   ReferenceArea,
@@ -1372,6 +1373,13 @@ export function PostRetirementView({
                     fillOpacity={0.65}
                     isAnimationActive={false}
                   />
+                  <Brush
+                    dataKey="age"
+                    height={22}
+                    travellerWidth={8}
+                    stroke="var(--accent-primary)"
+                    fill="var(--bg-subtle)"
+                  />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
@@ -1422,6 +1430,13 @@ export function PostRetirementView({
                   <Bar dataKey="oas" name="OAS (PSV)" stackId="inc" fill="var(--chart-2)" isAnimationActive={false} />
                   <Bar dataKey="pension" name="Pension" stackId="inc" fill="var(--chart-3)" isAnimationActive={false} />
                   <Bar dataKey="draw" name="Portfolio Draw" stackId="inc" fill="var(--chart-4)" isAnimationActive={false} />
+                  <Brush
+                    dataKey="age"
+                    height={22}
+                    travellerWidth={8}
+                    stroke="var(--accent-primary)"
+                    fill="var(--bg-subtle)"
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>

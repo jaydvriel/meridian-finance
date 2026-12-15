@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Brush, CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { api, type StockChartRange, type StockCompareResponse } from '../../api/client';
 
 const BENCHMARKS = [
@@ -71,6 +71,13 @@ export function StockCompareCard({ symbol, range }: { symbol: string; range: Sto
                 <ReferenceLine y={0} stroke="currentColor" opacity={0.3} />
                 <Line type="monotone" dataKey="stockPct" name={symbol} stroke="var(--accent, #4f8cff)" dot={false} strokeWidth={2} />
                 <Line type="monotone" dataKey="benchPct" name={benchmark} stroke="#f59e0b" dot={false} strokeWidth={2} connectNulls />
+                <Brush
+                  dataKey="date"
+                  height={20}
+                  travellerWidth={8}
+                  stroke="var(--accent-primary)"
+                  fill="var(--bg-subtle)"
+                />
               </LineChart>
             </ResponsiveContainer>
           </div>

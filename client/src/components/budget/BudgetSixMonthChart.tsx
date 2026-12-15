@@ -1,6 +1,7 @@
 import {
   Bar,
   BarChart,
+  Brush,
   CartesianGrid,
   Legend,
   ResponsiveContainer,
@@ -106,6 +107,13 @@ export function BudgetSixMonthChart({ data }: { data: BudgetSixMonthTrendPoint[]
                 fill="var(--accent-primary)"
                 radius={[4, 4, 0, 0]}
                 isAnimationActive={false}
+              />
+              <Brush
+                dataKey="label"
+                height={20}
+                travellerWidth={8}
+                stroke="var(--accent-primary)"
+                fill="var(--bg-subtle)"
               />
             </BarChart>
           </ResponsiveContainer>
