@@ -42,6 +42,7 @@ import {
   SegmentedControl,
   StatusBadge,
   type SegmentedOption,
+  PageBackButton,
 } from '../components/ui';
 import { formatDate } from '../utils/format';
 import { usePwaInstall } from '../utils/pwa';
@@ -663,7 +664,10 @@ export function SettingsPage() {
     <div className="stack-lg">
       <div className="page-header">
         <div className="page-header-copy">
-          <h1 className="page-title">Settings &amp; Backup</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Settings &amp; Backup</h1>
+          </div>
           <p className="page-subtitle">
             Workspace isolation, Phone PWA &amp; remote access, appearance, security, and portable
             backups.

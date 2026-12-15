@@ -36,6 +36,7 @@ import {
   InfoTooltip,
   InstitutionLinkButton,
   MoneyText,
+  PageBackButton,
   SegmentedControl,
   StatusBadge,
   type SegmentedOption,
@@ -1144,7 +1145,10 @@ export function StocksPage() {
 
       <div className="page-header page-header--glass">
         <div>
-          <h1 className="page-title">Stocks</h1>
+          <div className="page-title-row">
+            <PageBackButton fallback="/investments" />
+            <h1 className="page-title">Stocks</h1>
+          </div>
           <p className="page-subtitle">
             Search any stock or ETF via Yahoo Finance with interactive range charts.
           </p>

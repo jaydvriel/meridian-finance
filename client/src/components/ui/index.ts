@@ -36,3 +36,4 @@ export {
   InstitutionLinkButton,
   type InstitutionLinkButtonProps,
 } from './InstitutionLinkButton';
+export { PageBackButton, type PageBackButtonProps } from './PageBackButton';

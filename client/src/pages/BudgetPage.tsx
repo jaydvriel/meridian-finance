@@ -50,6 +50,7 @@ import {
   SegmentedControl,
   StatusBadge,
   type StatusTone,
+  PageBackButton,
 } from '../components/ui';
 import { BudgetSixMonthChart } from '../components/budget/BudgetSixMonthChart';
 import { useApp } from '../context/AppContext';
@@ -1780,7 +1781,10 @@ export function BudgetPage() {
 
       <div className="page-header page-header--glass">
         <div className="page-header-copy">
-          <h1 className="page-title">Budget</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Budget</h1>
+          </div>
           <p className="page-subtitle">
             Paycheque deductions, {formatSplitLabel(budgetSplit).replace(/ \/ /g, '/')} allocation, category pacing for{' '}
             <span className="font-mono">{formatBudgetPeriodLabel(month)}</span>

@@ -54,6 +54,7 @@ import {
   StatusBadge,
   TRANSFER_TOOLTIP_ITEMS,
   type StatusTone,
+  PageBackButton,
 } from '../components/ui';
 import {
   DuplicatesList,
@@ -1987,7 +1988,10 @@ export function TransactionsPage() {
 
       <div className="page-header page-header--glass-wide">
         <div className="page-header-copy">
-          <h1 className="page-title">Transactions</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Transactions</h1>
+          </div>
           <p className="page-subtitle">
             Searchable ledger across NBC &amp; NBDB accounts with inline categorization, transfer deduplication, and merchant rules.
           </p>

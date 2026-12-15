@@ -933,3 +933,40 @@
     padding-right: 0;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Page Title Row & Back Arrow Button
+   --------------------------------------------------------------------------- */
+
+.page-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.page-back-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: color-mix(in srgb, var(--bg-surface) 78%, transparent);
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 140ms ease;
+}
+
+.page-back-btn:hover {
+  background: var(--bg-subtle);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  transform: translateX(-1px);
+}
+
+.page-back-btn:active {
+  transform: translateX(-2px) scale(0.96);
+}

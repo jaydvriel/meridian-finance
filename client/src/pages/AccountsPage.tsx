@@ -60,6 +60,7 @@ import {
   StatusBadge,
   type SegmentedOption,
   type StatusTone,
+  PageBackButton,
 } from '../components/ui';
 import {
   formatDate,
@@ -1214,7 +1215,10 @@ export function AccountsPage() {
 
       <div className="page-header page-header--glass">
         <div className="page-header-copy">
-          <h1 className="page-title">Accounts &amp; Sync</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Accounts &amp; Sync</h1>
+          </div>
           <p className="page-subtitle">
             National Bank &amp; NBDB ledger, CRA registered limits, $0/mo connectors, and CSV/OFX
             import.

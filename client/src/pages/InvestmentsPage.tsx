@@ -68,6 +68,7 @@ import {
   MoneyText,
   SegmentedControl,
   StatusBadge,
+  PageBackButton,
   type SegmentedOption,
   type StatusTone,
 } from '../components/ui';
@@ -1444,7 +1445,10 @@ export function InvestmentsPage() {
 
       <div className="page-header page-header--glass">
         <div className="page-header-copy">
-          <h1 className="page-title">Investments</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Investments</h1>
+          </div>
           <p className="page-subtitle">
             Portfolio holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
           </p>

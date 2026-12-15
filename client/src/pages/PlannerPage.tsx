@@ -44,6 +44,7 @@ import {
   SegmentedControl,
   StatusBadge,
   type SegmentedOption,
+  PageBackButton,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { PostRetirementView } from '../components/planner/PostRetirementView';
@@ -675,7 +676,10 @@ export function PlannerPage() {
     <div className="planner-page">
       <div className="page-header">
         <div className="page-header-copy">
-          <h1 className="page-title">Planning Lab</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Planning Lab</h1>
+          </div>
           <p className="page-subtitle">
             {plannerPhase === 'retirement'
               ? 'Interactive wealth trajectories, FIRE target modeling, and debt-vs-invest tradeoffs powered by your live ledger.'

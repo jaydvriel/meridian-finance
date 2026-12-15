@@ -4,7 +4,7 @@ import { ArrowRight, CreditCard, Landmark, RefreshCw } from 'lucide-react';
 import type { DashboardAccountSummary } from '@shared/types/api';
 import type { Transaction } from '@shared/types/finance';
 import { api, ApiError } from '../api/client';
-import { EmptyState, InstitutionLinkButton, KpiCard, MoneyText, StatusBadge } from '../components/ui';
+import { EmptyState, InstitutionLinkButton, KpiCard, MoneyText, PageBackButton, StatusBadge } from '../components/ui';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatPct } from '../utils/format';
 import { resolveInstitutionLinks } from '../utils/institutions';
@@ -132,7 +132,10 @@ export function BankingPage() {
 
       <div className="page-header page-header--glass">
         <div className="page-header-copy">
-          <h1 className="page-title">Banking</h1>
+          <div className="page-title-row">
+            <PageBackButton />
+            <h1 className="page-title">Banking</h1>
+          </div>
           <p className="page-subtitle">
             Chequing, savings, credit cards, available credit, and recent everyday activity.
           </p>
