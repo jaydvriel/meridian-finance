@@ -59,6 +59,8 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 import type {
+  AlertItem,
+  AlertsResponse,
   AuthActionResponse,
   BackupImportResponse,
   DemoResetResponse,
@@ -978,6 +980,151 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
   router.get('/status', (req, res) => {
     res.json(buildSystemStatus(db, req));
+  });
+
+  router.get('/alerts', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const now = new Date();
+    const todayIso = now.toISOString().slice(0, 10);
+    const currentMonth = todayIso.slice(0, 7);
+    const sevenDaysLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+    const alerts: AlertItem[] = [];
+
+    // 1. Bank/brokerage connections needing re-auth or in error state
+    const badConnections = normalizeRows<{
+      id: string;
+      institution_name: string;
+      status: string;
+      last_error: string | null;
+    }>(
+      db
+        .prepare(
+          `SELECT id, institution_name, status, last_error
+           FROM connections
+           WHERE workspace = ? AND status IN ('needs_reauth', 'error')
+           ORDER BY institution_name ASC`,
+        )
+        .all(workspace) as Record<string, unknown>[],
+    );
+    for (const conn of badConnections) {
+      alerts.push({
+        id: `sync:${conn.id}`,
+        severity: conn.status === 'needs_reauth' ? 'warning' : 'danger',
+        category: 'sync',
+        title:
+          conn.status === 'needs_reauth'
+            ? `${conn.institution_name} needs re-authentication`
+            : `${conn.institution_name} sync error`,
+        detail: conn.last_error || 'Reconnect your institution to resume syncing.',
+        href: '/accounts?tab=sync',
+      });
+    }
+
+    // 2. Budget categories >= 90% utilized this month
+    const categories = normalizeRows<{
+      id: string;
+      name: string;
+      monthly_limit: number;
+    }>(
+      db
+        .prepare(
+          `SELECT id, name, monthly_limit
+           FROM budget_categories
+           WHERE workspace = ? AND monthly_limit > 0
+             AND bucket NOT IN ('income', 'transfer')
+           ORDER BY sort_order ASC, name ASC`,
+        )
+        .all(workspace) as Record<string, unknown>[],
+    );
+    const spendingRows = normalizeRows<{ category: string; spent: number }>(
+      db
+        .prepare(
+          `SELECT LOWER(category) AS category, SUM(ABS(amount_cad)) AS spent
+           FROM transactions
+           WHERE workspace = ?
+             AND date LIKE ?
+             AND amount_cad < 0
+             AND is_transfer = 0
+             AND bucket != 'transfer'
+           GROUP BY LOWER(category)`,
+        )
+        .all(workspace, `${currentMonth}-%`) as Record<string, unknown>[],
+    );
+    const spentByCat = new Map<string, number>();
+    for (const row of spendingRows) {
+      spentByCat.set(String(row.category), Number(row.spent) || 0);
+    }
+    for (const cat of categories) {
+      const limit = Number(cat.monthly_limit);
+      const spent = spentByCat.get(cat.name.toLowerCase()) ?? 0;
+      const pct = limit > 0 ? (spent / limit) * 100 : 0;
+      if (pct >= 90) {
+        const over = pct > 100;
+        alerts.push({
+          id: `budget:${cat.id}`,
+          severity: over ? 'danger' : 'warning',
+          category: 'budget',
+          title: over
+            ? `${cat.name} is over budget (${Math.round(pct)}%)`
+            : `${cat.name} is at ${Math.round(pct)}% of budget`,
+          detail: `$${spent.toFixed(0)} spent of $${limit.toFixed(0)} monthly limit.`,
+          href: '/budget',
+        });
+      }
+    }
+
+    // 3. Upcoming or overdue recurring bills (within 7 days)
+    const dueBills = normalizeRows<{
+      id: string;
+      name: string;
+      amount: number;
+      next_due_date: string;
+    }>(
+      db
+        .prepare(
+          `SELECT id, name, amount, next_due_date
+           FROM recurring_items
+           WHERE workspace = ?
+             AND active = 1
+             AND is_income = 0
+             AND next_due_date <= ?
+           ORDER BY next_due_date ASC, name ASC`,
+        )
+        .all(workspace, sevenDaysLater) as Record<string, unknown>[],
+    );
+    const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+    for (const bill of dueBills) {
+      const dueMs = Date.parse(`${bill.next_due_date}T00:00:00Z`);
+      const diffDays = Number.isFinite(dueMs)
+        ? Math.round((dueMs - todayMs) / (24 * 60 * 60 * 1000))
+        : 0;
+      const isOverdue = diffDays < 0;
+      const whenLabel = isOverdue
+        ? `Overdue by ${Math.abs(diffDays)}d`
+        : diffDays === 0
+          ? 'Due today'
+          : `Due in ${diffDays}d`;
+      alerts.push({
+        id: `bill:${bill.id}`,
+        severity: isOverdue ? 'danger' : 'warning',
+        category: 'bill',
+        title: `${bill.name} · ${whenLabel}`,
+        detail: `$${Math.abs(Number(bill.amount)).toFixed(2)} scheduled for ${bill.next_due_date}.`,
+        href: '/budget',
+      });
+    }
+
+    const severityOrder = { danger: 0, warning: 1, info: 2 };
+    alerts.sort((a, b) => severityOrder[a.severity] - severityOrder[b.severity]);
+
+    const response: AlertsResponse = {
+      alerts,
+      count: alerts.length,
+      generatedAt: now.toISOString(),
+    };
+    res.json(response);
   });
 
   router.post('/workspace', (req, res) => {

@@ -687,6 +687,128 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     res.json(response);
   });
 
+  router.post('/:id/split', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+
+    const splitLineSchema = z.object({
+      amount: z.number().finite().refine((v) => Math.abs(v) > 0, {
+        message: 'Each split amount must be non-zero',
+      }),
+      category: z.string().trim().min(1).max(100),
+      bucket: bucketSchema,
+      notes: z.string().trim().max(500).nullable().optional(),
+    });
+    const body = z
+      .object({
+        splits: z.array(splitLineSchema).min(2, 'At least 2 split lines are required').max(20),
+      })
+      .parse(req.body);
+
+    const existing = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM transactions WHERE id = ? AND workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!existing) {
+      throw new HttpError(404, 'TRANSACTION_NOT_FOUND', 'Transaction not found');
+    }
+
+    const originalAmount = Number(existing.amount);
+    const splitTotal = Math.round(body.splits.reduce((s, item) => s + item.amount, 0) * 100) / 100;
+    if (Math.abs(splitTotal - originalAmount) > 0.01) {
+      throw new HttpError(
+        400,
+        'SPLIT_TOTAL_MISMATCH',
+        `Split amounts (${splitTotal.toFixed(2)}) must sum to the original amount (${originalAmount.toFixed(2)})`,
+      );
+    }
+
+    const fxRate = getEffectiveFxRate(db).rate;
+    const currency = String(existing.currency) as Currency;
+    const fxMult = currency === 'USD' ? fxRate : 1;
+    const nowIso = new Date().toISOString();
+    const totalParts = body.splits.length;
+    const createdIds: string[] = [id];
+
+    runInTransaction(db, () => {
+      const first = body.splits[0];
+      const firstAmount = Math.round(first.amount * 100) / 100;
+      const firstAmountCad = Math.round(firstAmount * fxMult * 100) / 100;
+      const firstNote = first.notes?.trim()
+        ? first.notes.trim()
+        : existing.notes
+          ? String(existing.notes)
+          : `Split 1/${totalParts}`;
+
+      db.prepare(
+        `UPDATE transactions
+         SET amount = ?, amount_cad = ?, category = ?, bucket = ?, is_transfer = ?, notes = ?, updated_at = ?
+         WHERE id = ? AND workspace = ?`,
+      ).run(
+        firstAmount,
+        firstAmountCad,
+        first.category,
+        first.bucket,
+        first.bucket === 'transfer' ? 1 : 0,
+        firstNote,
+        nowIso,
+        id,
+        workspace,
+      );
+
+      const insertStmt = db.prepare(
+        `INSERT INTO transactions (
+           id, workspace, account_id, external_tx_id, date, description, merchant,
+           amount, currency, amount_cad, category, bucket, audit_tag, is_transfer,
+           transfer_pair_id, is_recurring, pending, notes, source, import_batch_id,
+           created_at, updated_at
+         ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)`,
+      );
+
+      for (let i = 1; i < body.splits.length; i += 1) {
+        const part = body.splits[i];
+        const partId = crypto.randomUUID();
+        const partAmount = Math.round(part.amount * 100) / 100;
+        const partAmountCad = Math.round(partAmount * fxMult * 100) / 100;
+        const partNote = part.notes?.trim() ? part.notes.trim() : `Split ${i + 1}/${totalParts}`;
+
+        insertStmt.run(
+          partId,
+          workspace,
+          String(existing.account_id),
+          String(existing.date),
+          String(existing.description),
+          existing.merchant != null ? String(existing.merchant) : '',
+          partAmount,
+          currency,
+          partAmountCad,
+          part.category,
+          part.bucket,
+          existing.audit_tag != null ? String(existing.audit_tag) : null,
+          part.bucket === 'transfer' ? 1 : 0,
+          existing.is_recurring ? 1 : 0,
+          existing.pending ? 1 : 0,
+          partNote,
+          String(existing.source),
+          existing.import_batch_id != null ? String(existing.import_batch_id) : null,
+          nowIso,
+          nowIso,
+        );
+        createdIds.push(partId);
+      }
+    });
+
+    const placeholders = createdIds.map(() => '?').join(', ');
+    const splitRows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM transactions WHERE id IN (${placeholders}) AND workspace = ? ORDER BY id ASC`)
+        .all(...createdIds, workspace) as Record<string, unknown>[],
+    ).map(mapTransactionRow);
+
+    res.json({ transactions: splitRows });
+  });
+
   router.delete('/:id', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const { id } = req.params;

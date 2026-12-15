@@ -8,6 +8,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Split,
   Tag,
   Trash2,
   Undo2,
@@ -19,6 +20,7 @@ import type {
   CreateRuleRequest,
   CreateTransactionRequest,
   DashboardAccountSummary,
+  SplitTransactionLine,
   UpdateTransactionRequest,
 } from '@shared/types/api';
 import type {
@@ -296,6 +298,13 @@ export function TransactionsPage() {
   // Delete Transaction Modal
   const [deleteTxTarget, setDeleteTxTarget] = useState<Transaction | null>(null);
   const [deletingTx, setDeletingTx] = useState<boolean>(false);
+
+  // Split Transaction Modal
+  const [splitTxTarget, setSplitTxTarget] = useState<Transaction | null>(null);
+  const [splitLines, setSplitLines] = useState<
+    Array<{ amount: string; category: string; bucket: TransactionBucket; notes: string }>
+  >([]);
+  const [savingSplit, setSavingSplit] = useState<boolean>(false);
 
   // Undo stack for transaction edits, creations, deletions, and bulk updates
   type UndoEntry =
@@ -1128,6 +1137,67 @@ export function TransactionsPage() {
       notify(err instanceof ApiError ? err.message : 'Failed to delete transaction', 'error');
     } finally {
       setDeletingTx(false);
+    }
+  };
+
+  const openSplitTxModal = (tx: Transaction) => {
+    const absTotal = Math.abs(tx.amount);
+    const half = Math.round((absTotal / 2) * 100) / 100;
+    const remainder = Math.round((absTotal - half) * 100) / 100;
+    setSplitTxTarget(tx);
+    setSplitLines([
+      {
+        amount: half.toFixed(2),
+        category: tx.category,
+        bucket: tx.bucket,
+        notes: tx.notes ?? '',
+      },
+      {
+        amount: remainder.toFixed(2),
+        category: tx.category,
+        bucket: tx.bucket,
+        notes: '',
+      },
+    ]);
+  };
+
+  const splitSummary = useMemo(() => {
+    if (!splitTxTarget) return { targetAbs: 0, allocated: 0, remaining: 0, isValid: false };
+    const targetAbs = Math.round(Math.abs(splitTxTarget.amount) * 100) / 100;
+    const allocated =
+      Math.round(
+        splitLines.reduce((sum, line) => sum + (Number(line.amount) || 0), 0) * 100,
+      ) / 100;
+    const remaining = Math.round((targetAbs - allocated) * 100) / 100;
+    const allPositive = splitLines.every((line) => Number(line.amount) > 0 && line.category.trim().length > 0);
+    return {
+      targetAbs,
+      allocated,
+      remaining,
+      isValid: splitLines.length >= 2 && allPositive && Math.abs(remaining) <= 0.01,
+    };
+  }, [splitLines, splitTxTarget]);
+
+  const handleConfirmSplitTx = async () => {
+    if (!splitTxTarget || !splitSummary.isValid) return;
+    const sign = splitTxTarget.amount < 0 ? -1 : 1;
+    const splits: SplitTransactionLine[] = splitLines.map((line) => ({
+      amount: Math.round(Number(line.amount) * sign * 100) / 100,
+      category: line.category.trim(),
+      bucket: line.bucket,
+      notes: line.notes.trim() || null,
+    }));
+    setSavingSplit(true);
+    try {
+      await api.transactions.split(splitTxTarget.id, { splits });
+      notify(`Transaction split into ${splits.length} entries.`, 'success');
+      setSplitTxTarget(null);
+      setSplitLines([]);
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to split transaction', 'error');
+    } finally {
+      setSavingSplit(false);
     }
   };
 
@@ -2091,6 +2161,15 @@ export function TransactionsPage() {
                           <button
                             type="button"
                             className="btn btn-ghost btn-icon btn-sm"
+                            onClick={() => openSplitTxModal(tx)}
+                            aria-label={`Split ${tx.merchant || tx.description}`}
+                            title="Split transaction"
+                          >
+                            <Split size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
                             onClick={() => openEditTxModal(tx)}
                             aria-label={`Edit ${tx.merchant || tx.description}`}
                             title="Edit transaction"
@@ -2230,6 +2309,14 @@ export function TransactionsPage() {
                       </button>
                     </div>
                     <div className="mobile-list-actions">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon btn-sm"
+                        onClick={() => openSplitTxModal(tx)}
+                        aria-label={`Split ${tx.merchant || tx.description}`}
+                      >
+                        <Split size={14} />
+                      </button>
                       <button
                         type="button"
                         className="btn btn-ghost btn-icon btn-sm"
@@ -3162,6 +3249,189 @@ export function TransactionsPage() {
                 </div>
               ))
             )}
+          </div>
+        </div>
+      </Modal>
+
+      <Modal
+        open={splitTxTarget !== null}
+        onClose={() => {
+          if (!savingSplit) {
+            setSplitTxTarget(null);
+            setSplitLines([]);
+          }
+        }}
+        title="Split Transaction"
+        footer={
+          <>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={savingSplit}
+              onClick={() => {
+                setSplitTxTarget(null);
+                setSplitLines([]);
+              }}
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={savingSplit || !splitSummary.isValid}
+              onClick={() => void handleConfirmSplitTx()}
+            >
+              {savingSplit ? 'Splitting…' : `Save Split (${splitLines.length})`}
+            </button>
+          </>
+        }
+      >
+        <div className="stack-sm">
+          {splitTxTarget ? (
+            <p className="text-secondary" style={{ fontSize: 'var(--text-sm)', margin: 0 }}>
+              <strong>{splitTxTarget.merchant || splitTxTarget.description}</strong> ·{' '}
+              <span className="tabular-nums">
+                {splitTxTarget.currency} {Math.abs(splitTxTarget.amount).toFixed(2)}
+              </span>
+            </p>
+          ) : null}
+          {splitLines.map((line, idx) => (
+            <div
+              key={idx}
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'minmax(88px, 110px) 1fr 110px auto',
+                gap: 8,
+                alignItems: 'center',
+              }}
+            >
+              <input
+                type="number"
+                min="0.01"
+                step="0.01"
+                className="input input-sm tabular-nums"
+                aria-label={`Split line ${idx + 1} amount`}
+                placeholder="Amount"
+                value={line.amount}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setSplitLines((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, amount: val } : item)),
+                  );
+                }}
+              />
+              <select
+                className="select select-sm"
+                aria-label={`Split line ${idx + 1} category`}
+                value={line.category}
+                onChange={(e) => {
+                  const cat = e.target.value;
+                  const mappedBucket = categoryBucketMap.get(cat.toLowerCase());
+                  setSplitLines((prev) =>
+                    prev.map((item, i) =>
+                      i === idx
+                        ? { ...item, category: cat, bucket: mappedBucket ?? item.bucket }
+                        : item,
+                    ),
+                  );
+                }}
+              >
+                {Array.from(new Set([line.category, ...knownCategories]))
+                  .filter(Boolean)
+                  .sort((a, b) => a.localeCompare(b))
+                  .map((cat) => (
+                    <option key={cat} value={cat}>
+                      {cat}
+                    </option>
+                  ))}
+              </select>
+              <select
+                className="select select-sm"
+                aria-label={`Split line ${idx + 1} bucket`}
+                value={line.bucket}
+                onChange={(e) => {
+                  const bucket = e.target.value as TransactionBucket;
+                  setSplitLines((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, bucket } : item)),
+                  );
+                }}
+              >
+                <option value="needs">Needs</option>
+                <option value="wants">Wants</option>
+                <option value="savings">Savings</option>
+                <option value="income">Income</option>
+                <option value="transfer">Transfer</option>
+              </select>
+              <button
+                type="button"
+                className="btn btn-ghost btn-icon btn-sm text-negative"
+                disabled={splitLines.length <= 2}
+                aria-label={`Remove split line ${idx + 1}`}
+                title="Remove split line"
+                onClick={() =>
+                  setSplitLines((prev) => prev.filter((_, i) => i !== idx))
+                }
+              >
+                <Trash2 size={13} />
+              </button>
+              <input
+                type="text"
+                className="input input-sm"
+                style={{ gridColumn: '1 / -1' }}
+                placeholder="Optional note for this line"
+                aria-label={`Split line ${idx + 1} note`}
+                value={line.notes}
+                onChange={(e) => {
+                  const notes = e.target.value;
+                  setSplitLines((prev) =>
+                    prev.map((item, i) => (i === idx ? { ...item, notes } : item)),
+                  );
+                }}
+              />
+            </div>
+          ))}
+
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              flexWrap: 'wrap',
+              gap: 8,
+              paddingTop: 6,
+              borderTop: '1px solid var(--border-hairline)',
+            }}
+          >
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                const rem = Math.max(0, splitSummary.remaining);
+                setSplitLines((prev) => [
+                  ...prev,
+                  {
+                    amount: rem > 0 ? rem.toFixed(2) : '',
+                    category: splitTxTarget?.category ?? 'Other',
+                    bucket: splitTxTarget?.bucket ?? 'wants',
+                    notes: '',
+                  },
+                ]);
+              }}
+            >
+              <Plus size={13} />
+              <span>Add line</span>
+            </button>
+
+            <span
+              className={`tabular-nums ${
+                Math.abs(splitSummary.remaining) <= 0.01 ? 'text-positive' : 'text-negative'
+              }`}
+              style={{ fontSize: 'var(--text-sm)', fontWeight: 600 }}
+            >
+              {Math.abs(splitSummary.remaining) <= 0.01
+                ? `Balanced (${splitSummary.allocated.toFixed(2)})`
+                : `Remaining to allocate: ${splitSummary.remaining.toFixed(2)}`}
+            </span>
           </div>
         </div>
       </Modal>

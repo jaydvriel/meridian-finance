@@ -518,6 +518,203 @@ describe('Multi-user profiles, username login, and data isolation', () => {
     expect(csvRes.text).toContain('"Weekly ""food"" run"');
     expect(csvRes.text).not.toContain('Hydro-Quebec');
   });
+
+  it('splits a transaction into multiple categories, validates total, and isolates between users', async () => {
+    const app = createApp(db);
+    const regA = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'splita', displayName: 'Split A', password: 'split-a-password' })
+      .expect(201);
+    const cookieA = (regA.headers['set-cookie'] as string[])[0];
+
+    const regB = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'splitb', displayName: 'Split B', password: 'split-b-password' })
+      .expect(201);
+    const cookieB = (regB.headers['set-cookie'] as string[])[0];
+
+    const accRes = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookieA)
+      .send({
+        institution: 'RBC',
+        name: 'RBC Chequing',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 2000,
+      })
+      .expect(201);
+    const accountId = accRes.body.account.id as string;
+
+    const txRes = await request(app)
+      .post('/api/transactions')
+      .set('Cookie', cookieA)
+      .send({
+        accountId,
+        date: '2026-12-10',
+        description: 'COSTCO WHOLESALE',
+        merchant: 'Costco',
+        amount: -150,
+        currency: 'CAD',
+        category: 'Groceries',
+        bucket: 'needs',
+      })
+      .expect(201);
+    const txId = txRes.body.transaction.id as string;
+
+    // Rejects mismatched total
+    await request(app)
+      .post(`/api/transactions/${txId}/split`)
+      .set('Cookie', cookieA)
+      .send({
+        splits: [
+          { amount: -100, category: 'Groceries', bucket: 'needs' },
+          { amount: -40, category: 'Shopping', bucket: 'wants' },
+        ],
+      })
+      .expect(400);
+
+    // Isolates across users
+    await request(app)
+      .post(`/api/transactions/${txId}/split`)
+      .set('Cookie', cookieB)
+      .send({
+        splits: [
+          { amount: -100, category: 'Groceries', bucket: 'needs' },
+          { amount: -50, category: 'Shopping', bucket: 'wants' },
+        ],
+      })
+      .expect(404);
+
+    // Splits cleanly when total matches
+    const splitRes = await request(app)
+      .post(`/api/transactions/${txId}/split`)
+      .set('Cookie', cookieA)
+      .send({
+        splits: [
+          { amount: -100, category: 'Groceries', bucket: 'needs', notes: 'Food' },
+          { amount: -50, category: 'Shopping', bucket: 'wants', notes: 'Household' },
+        ],
+      })
+      .expect(200);
+
+    expect(splitRes.body.transactions).toHaveLength(2);
+    const total = splitRes.body.transactions.reduce(
+      (sum: number, t: { amount: number }) => sum + t.amount,
+      0,
+    );
+    expect(total).toBeCloseTo(-150, 2);
+
+    const listRes = await request(app)
+      .get('/api/transactions')
+      .set('Cookie', cookieA)
+      .expect(200);
+    expect(listRes.body.totalCount).toBe(2);
+  });
+
+  it('returns workspace-scoped alerts for over-budget categories and upcoming bills', async () => {
+    const app = createApp(db);
+    const regA = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'alerta', displayName: 'Alert A', password: 'alert-a-password' })
+      .expect(201);
+    const cookieA = (regA.headers['set-cookie'] as string[])[0];
+
+    const regB = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'alertb', displayName: 'Alert B', password: 'alert-b-password' })
+      .expect(201);
+    const cookieB = (regB.headers['set-cookie'] as string[])[0];
+
+    const accRes = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookieA)
+      .send({
+        institution: 'TD',
+        name: 'TD Chequing',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 5000,
+      })
+      .expect(201);
+    const accountId = accRes.body.account.id as string;
+
+    const today = new Date();
+    const todayIso = today.toISOString().slice(0, 10);
+    const inThreeDaysIso = new Date(today.getTime() + 3 * 24 * 60 * 60 * 1000)
+      .toISOString()
+      .slice(0, 10);
+
+    await request(app)
+      .post('/api/budget/categories')
+      .set('Cookie', cookieA)
+      .send({
+        name: 'DiningAlert',
+        bucket: 'wants',
+        monthlyLimit: 100,
+        color: '#e11d48',
+      })
+      .expect(201);
+
+    await request(app)
+      .post('/api/transactions')
+      .set('Cookie', cookieA)
+      .send({
+        accountId,
+        date: todayIso,
+        description: 'DINNER',
+        merchant: 'Bistro',
+        amount: -115,
+        currency: 'CAD',
+        category: 'DiningAlert',
+        bucket: 'wants',
+      })
+      .expect(201);
+
+    await request(app)
+      .post('/api/budget/recurring')
+      .set('Cookie', cookieA)
+      .send({
+        name: 'Internet Bill',
+        merchant: 'Bell',
+        amount: 85,
+        isIncome: false,
+        cadence: 'monthly',
+        category: 'Utilities',
+        bucket: 'needs',
+        nextDueDate: inThreeDaysIso,
+      })
+      .expect(201);
+
+    const alertsA = await request(app)
+      .get('/api/system/alerts')
+      .set('Cookie', cookieA)
+      .expect(200);
+    expect(alertsA.body.count).toBeGreaterThanOrEqual(2);
+    expect(
+      alertsA.body.alerts.some((a: { category: string; title: string }) =>
+        a.category === 'budget' && a.title.includes('DiningAlert'),
+      ),
+    ).toBe(true);
+    expect(
+      alertsA.body.alerts.some((a: { category: string; title: string }) =>
+        a.category === 'bill' && a.title.includes('Internet Bill'),
+      ),
+    ).toBe(true);
+
+    const alertsB = await request(app)
+      .get('/api/system/alerts')
+      .set('Cookie', cookieB)
+      .expect(200);
+    expect(
+      alertsB.body.alerts.some((a: { title: string }) => a.title.includes('DiningAlert')),
+    ).toBe(false);
+    expect(
+      alertsB.body.alerts.some((a: { title: string }) => a.title.includes('Internet Bill')),
+    ).toBe(false);
+  });
 });
 
 

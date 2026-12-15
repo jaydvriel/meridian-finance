@@ -70,6 +70,23 @@ export interface SystemStatusResponse {
   demoGuest?: boolean;
 }
 
+export type AlertSeverity = 'danger' | 'warning' | 'info';
+
+export interface AlertItem {
+  id: string;
+  severity: AlertSeverity;
+  category: 'sync' | 'budget' | 'bill';
+  title: string;
+  detail: string;
+  href: string;
+}
+
+export interface AlertsResponse {
+  alerts: AlertItem[];
+  count: number;
+  generatedAt: string;
+}
+
 export interface SwitchWorkspaceRequest {
   workspace: Workspace;
 }
@@ -393,6 +410,21 @@ export type UpdateTransactionRequest = Partial<CreateTransactionRequest>;
 
 export interface TransactionResponse {
   transaction: Transaction;
+}
+
+export interface SplitTransactionLine {
+  amount: number;
+  category: string;
+  bucket: TransactionBucket;
+  notes?: string | null;
+}
+
+export interface SplitTransactionRequest {
+  splits: SplitTransactionLine[];
+}
+
+export interface SplitTransactionResponse {
+  transactions: Transaction[];
 }
 
 export interface BulkCategorizeRequest {

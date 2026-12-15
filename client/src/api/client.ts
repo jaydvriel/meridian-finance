@@ -1,6 +1,7 @@
 import type {
   AccountResponse,
   AccountsListResponse,
+  AlertsResponse,
   ApplyRulesResponse,
   AuthActionResponse,
   AutoDetectRecurringResponse,
@@ -60,6 +61,8 @@ import type {
   SetPinRequest,
   SnapTradePortalUrlRequest,
   SnapTradePortalUrlResponse,
+  SplitTransactionRequest,
+  SplitTransactionResponse,
   SwitchWorkspaceRequest,
   SystemStatusResponse,
   TransactionResponse,
@@ -296,6 +299,7 @@ async function request<T>(
 export const api = {
   system: {
     status: () => request<SystemStatusResponse>('/api/system/status'),
+    alerts: () => request<AlertsResponse>('/api/system/alerts'),
     switchWorkspace: (req: SwitchWorkspaceRequest) =>
       request<SystemStatusResponse>('/api/system/workspace', {
         method: 'POST',
@@ -469,6 +473,14 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(req),
       }),
+    split: (id: string, req: SplitTransactionRequest) =>
+      request<SplitTransactionResponse>(
+        `/api/transactions/${encodeURIComponent(id)}/split`,
+        {
+          method: 'POST',
+          body: JSON.stringify(req),
+        },
+      ),
     listRules: () => request<RulesListResponse>('/api/transactions/rules'),
     createRule: (req: CreateRuleRequest) =>
       request<RuleResponse>('/api/transactions/rules', {

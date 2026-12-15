@@ -1,8 +1,11 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
+  AlertTriangle,
   ArrowLeftRight,
+  Bell,
   Building2,
+  CalendarClock,
   Compass,
   Eye,
   EyeOff,
@@ -15,12 +18,15 @@ import {
   Monitor,
   Moon,
   PieChart,
+  RefreshCw,
   Settings,
   Sun,
   TrendingUp,
   Upload,
   X,
 } from 'lucide-react';
+import type { AlertItem } from '@shared/types/api';
+import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import { PwaUpdateBanner } from './PwaUpdateBanner';
 
@@ -86,8 +92,46 @@ export function Layout({ children }: { children: ReactNode }) {
   } = useApp();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alerts, setAlerts] = useState<AlertItem[]>([]);
+  const [alertsLoading, setAlertsLoading] = useState(false);
+  const alertsWrapRef = useRef<HTMLDivElement | null>(null);
   const location = useLocation();
   const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
+
+  const loadAlerts = useCallback(async () => {
+    setAlertsLoading(true);
+    try {
+      const res = await api.system.alerts();
+      setAlerts(res.alerts ?? []);
+    } catch {
+      // Non-blocking topbar badge
+    } finally {
+      setAlertsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAlerts();
+  }, [loadAlerts, workspace, currentUser?.id, demoGuest]);
+
+  useEffect(() => {
+    if (!alertsOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (alertsWrapRef.current && !alertsWrapRef.current.contains(e.target as Node)) {
+        setAlertsOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setAlertsOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [alertsOpen]);
 
   // Save current tab scroll position continuously while scrolling
   useEffect(() => {
@@ -171,9 +215,10 @@ export function Layout({ children }: { children: ReactNode }) {
     };
   }, [location.pathname]);
 
-  // Close mobile drawer on route navigation
+  // Close mobile drawer and alerts popover on route navigation
   useEffect(() => {
     setMobileNavOpen(false);
+    setAlertsOpen(false);
   }, [location.pathname, location.search]);
 
   // Close mobile drawer on Escape
@@ -345,6 +390,83 @@ export function Layout({ children }: { children: ReactNode }) {
               <Upload size={14} />
               <span className="topbar-import-label">Import / Sync</span>
             </Link>
+
+            <div className="topbar-alerts-wrap" ref={alertsWrapRef}>
+              <button
+                type="button"
+                className={`topbar-icon-btn ${alertsOpen ? 'is-active' : ''}`}
+                onClick={() => {
+                  const next = !alertsOpen;
+                  setAlertsOpen(next);
+                  if (next) void loadAlerts();
+                }}
+                aria-label={
+                  alerts.length > 0 ? `Alerts (${alerts.length})` : 'Alerts (none)'
+                }
+                aria-expanded={alertsOpen}
+                aria-haspopup="true"
+                title={
+                  alerts.length > 0 ? `${alerts.length} active alert(s)` : 'No active alerts'
+                }
+              >
+                <Bell size={17} />
+                {alerts.length > 0 ? (
+                  <span className="topbar-alerts-badge tabular-nums">
+                    {alerts.length > 9 ? '9+' : alerts.length}
+                  </span>
+                ) : null}
+              </button>
+
+              {alertsOpen ? (
+                <div className="topbar-alerts-popover" role="region" aria-label="Notifications">
+                  <div className="topbar-alerts-header">
+                    <span>Alerts {alerts.length > 0 ? `(${alerts.length})` : ''}</span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-icon btn-sm"
+                      onClick={() => {
+                        void loadAlerts();
+                      }}
+                      disabled={alertsLoading}
+                      aria-label="Refresh alerts"
+                      title="Refresh alerts"
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                  </div>
+                  {alerts.length === 0 ? (
+                    <div className="topbar-alerts-empty">
+                      {alertsLoading ? 'Checking alerts…' : 'All caught up — no alerts right now.'}
+                    </div>
+                  ) : (
+                    <div className="topbar-alerts-list">
+                      {alerts.map((alert) => {
+                        const Icon =
+                          alert.category === 'bill' ? CalendarClock : AlertTriangle;
+                        return (
+                          <Link
+                            key={alert.id}
+                            to={alert.href}
+                            className="topbar-alert-item"
+                            onClick={() => setAlertsOpen(false)}
+                          >
+                            <Icon
+                              size={15}
+                              className={`topbar-alert-icon is-${alert.severity}`}
+                              aria-hidden="true"
+                            />
+                            <div className="topbar-alert-copy">
+                              <span className="topbar-alert-title">{alert.title}</span>
+                              <span className="topbar-alert-detail">{alert.detail}</span>
+                            </div>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
 
             <button
               type="button"

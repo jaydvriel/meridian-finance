@@ -994,6 +994,39 @@ export function BudgetPage() {
     return round2(sum);
   }, [overview]);
 
+  const upcomingBills = useMemo(() => {
+    if (!overview) return { items: [], total7d: 0, total30d: 0, overdueCount: 0 };
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+    const items = overview.recurringItems
+      .filter((r) => r.active && !r.isIncome)
+      .map((r) => {
+        const dueMs = Date.parse(`${r.nextDueDate}T00:00:00Z`);
+        const daysUntil = Number.isFinite(dueMs)
+          ? Math.round((dueMs - todayMs) / (24 * 60 * 60 * 1000))
+          : 0;
+        return { ...r, daysUntil };
+      })
+      .filter((r) => r.daysUntil <= 30)
+      .sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate) || a.name.localeCompare(b.name));
+
+    let total7d = 0;
+    let total30d = 0;
+    let overdueCount = 0;
+    for (const item of items) {
+      const amt = Math.abs(item.amount);
+      total30d += amt;
+      if (item.daysUntil <= 7) total7d += amt;
+      if (item.daysUntil < 0) overdueCount += 1;
+    }
+    return {
+      items,
+      total7d: round2(total7d),
+      total30d: round2(total30d),
+      overdueCount,
+    };
+  }, [overview]);
+
   // Split bar normalized widths
   const splitVisualPcts = useMemo(() => {
     const breakdown = overview?.bucketBreakdown ?? [];
@@ -2362,6 +2395,71 @@ export function BudgetPage() {
               </section>
             );
           })()}
+
+          {/* Upcoming Bills (Next 30 Days) */}
+          {upcomingBills.items.length > 0 ? (
+            <section className="card upcoming-bills-card" aria-labelledby="upcoming-bills-heading">
+              <div className="card-header">
+                <div>
+                  <h2 id="upcoming-bills-heading" className="card-title">
+                    Upcoming Bills (Next 30 Days)
+                  </h2>
+                  <p className="card-subtitle">
+                    Chronological view of scheduled recurring expenses and due dates.
+                  </p>
+                </div>
+                <div className="upcoming-bills-summary tabular-nums">
+                  {upcomingBills.overdueCount > 0 ? (
+                    <StatusBadge
+                      tone="negative"
+                      label={`${upcomingBills.overdueCount} overdue`}
+                    />
+                  ) : null}
+                  <span>
+                    Next 7d: <strong><MoneyText amount={upcomingBills.total7d} /></strong>
+                  </span>
+                  <span>
+                    Next 30d: <strong><MoneyText amount={upcomingBills.total30d} /></strong>
+                  </span>
+                </div>
+              </div>
+              <div className="upcoming-bills-grid">
+                {upcomingBills.items.map((bill) => {
+                  const isOverdue = bill.daysUntil < 0;
+                  const isSoon = bill.daysUntil >= 0 && bill.daysUntil <= 7;
+                  const badgeLabel = isOverdue
+                    ? `Overdue ${Math.abs(bill.daysUntil)}d`
+                    : bill.daysUntil === 0
+                      ? 'Due today'
+                      : `In ${bill.daysUntil}d`;
+                  return (
+                    <div
+                      key={bill.id}
+                      className={`upcoming-bill-chip${isOverdue ? ' is-overdue' : isSoon ? ' is-soon' : ''}`}
+                    >
+                      <div className="upcoming-bill-main">
+                        <span className="upcoming-bill-name" title={bill.name}>
+                          {bill.name}
+                        </span>
+                        <span className="upcoming-bill-meta">
+                          {formatDate(bill.nextDueDate, 'medium')} · {bill.category}
+                        </span>
+                      </div>
+                      <div className="upcoming-bill-right">
+                        <span className="upcoming-bill-amount tabular-nums">
+                          <MoneyText amount={Math.abs(bill.amount)} />
+                        </span>
+                        <StatusBadge
+                          tone={isOverdue ? 'negative' : isSoon ? 'warning' : 'neutral'}
+                          label={badgeLabel}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
 
           {/* Monthly Category Budgets */}
           <section className="card" aria-labelledby="categories-heading">
