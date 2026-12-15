@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -6,6 +6,7 @@ import {
   BarChart,
   CartesianGrid,
   Legend,
+  ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
   Tooltip,
@@ -27,7 +28,7 @@ import {
 import type { Workspace } from '@shared/types/finance';
 import { RetirementRiskCard } from './RetirementRiskCard';
 import { InfoTooltip, MoneyText, SegmentedControl, StatusBadge, type SegmentedOption } from '../ui';
-import { formatCompactCurrency, formatPct } from '../../utils/format';
+import { formatCompactCurrency, formatCurrency, formatPct } from '../../utils/format';
 
 const PENSION_CATEGORY_OPTIONS: ReadonlyArray<{ value: PensionCategory; label: string; defaultName: string }> = [
   { value: 'rregop', label: 'RREGOP / Gov.', defaultName: 'RREGOP' },
@@ -406,6 +407,58 @@ export function PostRetirementView({
       })),
     [result.rows, isReal],
   );
+
+  const runwayChartWrapRef = useRef<HTMLDivElement | null>(null);
+  const lastRunwayMouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [runwayDrag, setRunwayDrag] = useState<{
+    active: boolean;
+    startAge: number;
+    endAge: number;
+    mouseX: number;
+    mouseY: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!runwayDrag?.active) return;
+    const handleUp = () => setRunwayDrag(null);
+    window.addEventListener('mouseup', handleUp);
+    return () => window.removeEventListener('mouseup', handleUp);
+  }, [runwayDrag?.active]);
+
+  const runwayDragSummary = useMemo(() => {
+    if (!runwayDrag || bucketChartData.length === 0) return null;
+    const fromAge = Math.min(runwayDrag.startAge, runwayDrag.endAge);
+    const toAge = Math.max(runwayDrag.startAge, runwayDrag.endAge);
+    if (fromAge === toAge) return null;
+
+    const startRow = bucketChartData.find((r) => r.age === fromAge);
+    const endRow = bucketChartData.find((r) => r.age === toAge);
+    if (!startRow || !endRow) return null;
+
+    const startTotal = startRow.tfsa + startRow.rrsp + startRow.nonReg + startRow.cash;
+    const endTotal = endRow.tfsa + endRow.rrsp + endRow.nonReg + endRow.cash;
+    const diffTotal = endTotal - startTotal;
+    const diffPct = startTotal > 0 ? (diffTotal / startTotal) * 100 : 0;
+    const years = toAge - fromAge;
+
+    return {
+      fromAge,
+      toAge,
+      fromYear: startRow.calendarYear,
+      toYear: endRow.calendarYear,
+      timeGapLabel: `${years} ${years === 1 ? 'year' : 'years'}`,
+      startTotal,
+      endTotal,
+      diffTotal,
+      diffPct,
+      deltas: [
+        { label: 'TFSA', color: 'var(--chart-1)', diff: endRow.tfsa - startRow.tfsa },
+        { label: 'RRSP / RRIF', color: 'var(--chart-2)', diff: endRow.rrsp - startRow.rrsp },
+        { label: 'Non-Reg', color: 'var(--chart-3)', diff: endRow.nonReg - startRow.nonReg },
+        { label: 'Cash', color: 'var(--chart-4)', diff: endRow.cash - startRow.cash },
+      ],
+    };
+  }, [runwayDrag, bucketChartData]);
 
   const incomeChartData = useMemo(
     () =>
@@ -1108,10 +1161,140 @@ export function PostRetirementView({
           </div>
 
           <div className="card-body">
-            <div className="planner-chart-wrap" style={{ height: 300 }}>
+            <div
+              ref={runwayChartWrapRef}
+              className="planner-chart-wrap runway-drag-chart-wrap"
+              style={{ height: 300 }}
+              onMouseMove={(e) => {
+                const bounds = runwayChartWrapRef.current?.getBoundingClientRect();
+                if (!bounds) return;
+                const x = e.clientX - bounds.left;
+                const y = e.clientY - bounds.top;
+                lastRunwayMouseRef.current = { x, y };
+                if (runwayDrag?.active) {
+                  setRunwayDrag((prev) => (prev ? { ...prev, mouseX: x, mouseY: y } : null));
+                }
+              }}
+              onMouseLeave={() => setRunwayDrag(null)}
+            >
+              {runwayDragSummary && runwayDrag ? (
+                <div
+                  className="runway-drag-popup"
+                  style={{
+                    left: Math.max(
+                      8,
+                      Math.min(
+                        (runwayChartWrapRef.current?.clientWidth ?? 600) - 255,
+                        runwayDrag.mouseX + 14,
+                      ),
+                    ),
+                    top: Math.max(
+                      8,
+                      Math.min(
+                        (runwayChartWrapRef.current?.clientHeight ?? 300) - 210,
+                        runwayDrag.mouseY - 24,
+                      ),
+                    ),
+                  }}
+                >
+                  <div className="runway-drag-popup-dates tabular-nums">
+                    Age {runwayDragSummary.fromAge} ({runwayDragSummary.fromYear}) → Age{' '}
+                    {runwayDragSummary.toAge} ({runwayDragSummary.toYear})
+                  </div>
+                  <div className="runway-drag-popup-gap">{runwayDragSummary.timeGapLabel}</div>
+
+                  <div className="runway-drag-popup-delta tabular-nums">
+                    <span
+                      className={
+                        runwayDragSummary.diffTotal > 0
+                          ? 'text-positive'
+                          : runwayDragSummary.diffTotal < 0
+                            ? 'text-negative'
+                            : ''
+                      }
+                    >
+                      {runwayDragSummary.diffTotal >= 0 ? '+' : ''}
+                      {formatCurrency(runwayDragSummary.diffTotal, 'CAD')}
+                    </span>
+                    <span
+                      className={
+                        runwayDragSummary.diffPct > 0
+                          ? 'text-positive'
+                          : runwayDragSummary.diffPct < 0
+                            ? 'text-negative'
+                            : 'text-muted'
+                      }
+                    >
+                      {formatPct(runwayDragSummary.diffPct, true, 2)}
+                    </span>
+                  </div>
+
+                  <div className="runway-drag-popup-endpoints tabular-nums">
+                    <span>{formatCurrency(runwayDragSummary.startTotal, 'CAD')}</span>
+                    <span>→</span>
+                    <span>{formatCurrency(runwayDragSummary.endTotal, 'CAD')}</span>
+                  </div>
+
+                  <div className="runway-drag-popup-buckets">
+                    {runwayDragSummary.deltas.map((b) => (
+                      <div key={b.label} className="runway-drag-bucket-row tabular-nums">
+                        <span className="runway-drag-bucket-label">
+                          <span
+                            className="runway-drag-bucket-dot"
+                            style={{ backgroundColor: b.color }}
+                          />
+                          {b.label}
+                        </span>
+                        <span
+                          className={
+                            b.diff > 0
+                              ? 'text-positive'
+                              : b.diff < 0
+                                ? 'text-negative'
+                                : 'text-muted'
+                          }
+                        >
+                          {b.diff >= 0 ? '+' : ''}
+                          {formatCompactCurrency(b.diff, 'CAD')}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
               <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={bucketChartData} margin={{ top: 10, right: 12, left: 4, bottom: 4 }}>
-                  <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+                <AreaChart
+                  data={bucketChartData}
+                  margin={{ top: 10, right: 12, left: 4, bottom: 4 }}
+                  onMouseDown={(state) => {
+                    if (state?.activeLabel === undefined || state?.activeLabel === null) return;
+                    const age = Number(state.activeLabel);
+                    if (!Number.isFinite(age)) return;
+                    setRunwayDrag({
+                      active: true,
+                      startAge: age,
+                      endAge: age,
+                      mouseX: lastRunwayMouseRef.current.x,
+                      mouseY: lastRunwayMouseRef.current.y,
+                    });
+                  }}
+                  onMouseMove={(state) => {
+                    if (!runwayDrag?.active || state?.activeLabel === undefined || state?.activeLabel === null) {
+                      return;
+                    }
+                    const nextAge = Number(state.activeLabel);
+                    if (!Number.isFinite(nextAge)) return;
+                    setRunwayDrag((prev) => (prev ? { ...prev, endAge: nextAge } : null));
+                  }}
+                  onMouseUp={() => setRunwayDrag(null)}
+                >
+                  <CartesianGrid
+                    stroke="var(--chart-grid)"
+                    vertical={true}
+                    syncWithTicks={true}
+                    strokeDasharray="3 4"
+                  />
                   <XAxis
                     dataKey="age"
                     tickFormatter={(age) => `${age}`}
@@ -1127,7 +1310,27 @@ export function PostRetirementView({
                     width={64}
                   />
                   <ReferenceLine y={0} stroke="var(--border-strong)" strokeDasharray="4 4" />
-                  <Tooltip content={<BucketChartTooltip valuationMode={valuationMode} />} />
+                  {!runwayDrag?.active ? (
+                    <Tooltip content={<BucketChartTooltip valuationMode={valuationMode} />} />
+                  ) : null}
+                  {runwayDragSummary ? (
+                    <ReferenceArea
+                      x1={runwayDragSummary.fromAge}
+                      x2={runwayDragSummary.toAge}
+                      fill={
+                        runwayDragSummary.diffTotal < 0
+                          ? 'var(--negative)'
+                          : 'var(--accent-primary)'
+                      }
+                      fillOpacity={0.14}
+                      stroke={
+                        runwayDragSummary.diffTotal < 0
+                          ? 'var(--negative)'
+                          : 'var(--accent-primary)'
+                      }
+                      strokeOpacity={0.35}
+                    />
+                  ) : null}
                   <Legend wrapperStyle={{ fontSize: 12 }} />
                   <Area
                     type="monotone"

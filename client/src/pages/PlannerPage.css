@@ -894,3 +894,92 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Portfolio Bucket Runway Drag-to-Compare Popup
+   --------------------------------------------------------------------------- */
+
+.runway-drag-chart-wrap {
+  position: relative;
+  user-select: none;
+  cursor: crosshair;
+}
+
+.runway-drag-popup {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  min-width: 225px;
+  max-width: 275px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: 10px 13px;
+  font-size: var(--text-sm);
+}
+
+.runway-drag-popup-dates {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.runway-drag-popup-gap {
+  font-size: var(--text-sm);
+  color: var(--text-muted);
+  margin-top: 2px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.runway-drag-popup-delta {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+
+.runway-drag-popup-endpoints {
+  margin-top: 6px;
+  font-size: var(--text-sm);
+  color: var(--text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.runway-drag-popup-buckets {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.runway-drag-bucket-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: var(--text-sm);
+}
+
+.runway-drag-bucket-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-secondary);
+}
+
+.runway-drag-bucket-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
