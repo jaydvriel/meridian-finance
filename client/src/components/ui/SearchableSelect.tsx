@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import './SearchableSelect.css';
 
@@ -35,9 +36,17 @@ export function SearchableSelect({
   const [open, setOpen] = useState(false);
   const [direction, setDirection] = useState<'bottom' | 'top'>('bottom');
   const [query, setQuery] = useState('');
+  const [menuStyle, setMenuStyle] = useState<{
+    top?: number;
+    bottom?: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+  }>({ left: 0, width: 210, maxHeight: ESTIMATED_MENU_HEIGHT });
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
 
   const filteredOptions = useMemo(() => {
@@ -50,18 +59,40 @@ export function SearchableSelect({
     });
   }, [options, optionMeta, query]);
 
+  const updateMenuPosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const margin = 12;
+    const gap = 4;
+    const spaceBelow = window.innerHeight - rect.bottom - margin - gap;
+    const spaceAbove = rect.top - margin - gap;
+    const nextDir: 'bottom' | 'top' =
+      spaceBelow >= ESTIMATED_MENU_HEIGHT || spaceBelow >= spaceAbove ? 'bottom' : 'top';
+    const maxHeight = Math.max(120, Math.min(280, nextDir === 'bottom' ? spaceBelow : spaceAbove));
+    const width = Math.max(rect.width, 210);
+    const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+
+    setDirection(nextDir);
+    if (nextDir === 'bottom') {
+      setMenuStyle({ top: rect.bottom + gap, left, width, maxHeight });
+    } else {
+      setMenuStyle({ bottom: window.innerHeight - rect.top + gap, left, width, maxHeight });
+    }
+  }, []);
+
   const toggleOpen = () => {
-    if (!open && triggerRef.current) {
-      const rect = triggerRef.current.getBoundingClientRect();
-      const spaceBelow = window.innerHeight - rect.bottom;
-      const spaceAbove = rect.top;
-      setDirection(
-        spaceBelow >= ESTIMATED_MENU_HEIGHT || spaceBelow >= spaceAbove ? 'bottom' : 'top',
-      );
+    if (!open) {
+      updateMenuPosition();
       setQuery('');
     }
     setOpen((prev) => !prev);
   };
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    updateMenuPosition();
+  }, [open, updateMenuPosition]);
 
   useEffect(() => {
     if (!open) return;
@@ -70,7 +101,12 @@ export function SearchableSelect({
     });
 
     const handlePointerDown = (event: PointerEvent) => {
-      if (wrapRef.current && !wrapRef.current.contains(event.target as Node)) {
+      const target = event.target as Node;
+      if (
+        wrapRef.current &&
+        !wrapRef.current.contains(target) &&
+        (!menuRef.current || !menuRef.current.contains(target))
+      ) {
         setOpen(false);
       }
     };
@@ -82,13 +118,24 @@ export function SearchableSelect({
       }
     };
 
+    const handleScrollOrResize = (event: Event) => {
+      if (menuRef.current && event.target instanceof Node && menuRef.current.contains(event.target)) {
+        return;
+      }
+      updateMenuPosition();
+    };
+
     document.addEventListener('pointerdown', handlePointerDown);
     document.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
     return () => {
       document.removeEventListener('pointerdown', handlePointerDown);
       document.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
     };
-  }, [open]);
+  }, [open, updateMenuPosition]);
 
   const handleSelect = (opt: string) => {
     onChange(opt);
@@ -164,21 +211,34 @@ export function SearchableSelect({
         <ChevronDown size={14} className="searchable-select-chevron" />
       </button>
 
-      {open ? (
-        <div className={`searchable-select-menu searchable-select-menu--${direction}`}>
-          {direction === 'bottom' ? (
-            <>
-              {searchBar}
-              {optionsList}
-            </>
-          ) : (
-            <>
-              {optionsList}
-              {searchBar}
-            </>
-          )}
-        </div>
-      ) : null}
+      {open && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={menuRef}
+              className={`searchable-select-menu searchable-select-menu--${direction}`}
+              style={{
+                top: menuStyle.top,
+                bottom: menuStyle.bottom,
+                left: menuStyle.left,
+                width: menuStyle.width,
+                maxHeight: menuStyle.maxHeight,
+              }}
+            >
+              {direction === 'bottom' ? (
+                <>
+                  {searchBar}
+                  {optionsList}
+                </>
+              ) : (
+                <>
+                  {optionsList}
+                  {searchBar}
+                </>
+              )}
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
