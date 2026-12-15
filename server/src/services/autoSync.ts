@@ -2,7 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { isInMemoryDatabase, normalizeRow, normalizeRows } from '../db/connection.js';
 import { syncPlaidConnection } from './plaidService.js';
 import { syncSnapTradeAccount } from './snaptradeService.js';
-import { refreshMarketQuotesAndBenchmarks } from './marketDataService.js';
+import { getEffectiveFxRate, refreshMarketQuotesAndBenchmarks } from './marketDataService.js';
 import type {
   AutoSyncRunDetail,
   AutoSyncRunResponse,
@@ -379,13 +379,20 @@ export async function runAutoSyncNow(
       }
     }
 
-    if (!options.skipQuotes && quoteWorkspaces.size > 0) {
+    if (quoteWorkspaces.size > 0) {
       for (const ws of quoteWorkspaces) {
+        if (!options.skipQuotes) {
+          try {
+            await refreshMarketQuotesAndBenchmarks(db, ws);
+            quotesRefreshed = true;
+          } catch {
+            // Non-fatal: quote refresh can recover on next cycle or offline fallback
+          }
+        }
         try {
-          await refreshMarketQuotesAndBenchmarks(db, ws);
-          quotesRefreshed = true;
+          recordPortfolioSnapshotForWorkspace(db, ws);
         } catch {
-          // Non-fatal: quote refresh can recover on next cycle or offline fallback
+          // Non-fatal: snapshot recording should not fail the sync summary
         }
       }
     }
@@ -414,6 +421,120 @@ export async function runAutoSyncNow(
     details,
     status: getAutoSyncStatus(db, workspaceFilter),
   };
+}
+
+export function recordPortfolioSnapshotForWorkspace(
+  db: DatabaseSync,
+  workspace: Workspace,
+  todayIso: string = new Date().toISOString().slice(0, 10),
+): boolean {
+  if (workspace === 'demo') {
+    return false;
+  }
+
+  const fx = getEffectiveFxRate(db);
+  const fxRate = fx.rate > 0 ? fx.rate : 1.385;
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+
+  const invAccounts = normalizeRows<{ id: string; balance: number; currency: string }>(
+    db
+      .prepare(
+        `SELECT id, balance, currency
+         FROM accounts
+         WHERE workspace = ? AND account_class = 'investment' AND is_hidden = 0`,
+      )
+      .all(workspace) as Record<string, unknown>[],
+  );
+  if (invAccounts.length === 0) {
+    return false;
+  }
+
+  const visibleAccountIds = new Set(invAccounts.map((a) => String(a.id)));
+  let totalCashCad = 0;
+  for (const acc of invAccounts) {
+    const bal = Number(acc.balance) || 0;
+    totalCashCad += acc.currency === 'USD' ? bal * fxRate : bal;
+  }
+
+  const holdings = normalizeRows<{
+    account_id: string;
+    symbol: string;
+    quantity: number;
+    avg_cost: number;
+    currency: string;
+  }>(
+    db
+      .prepare(
+        `SELECT account_id, symbol, quantity, avg_cost, currency
+         FROM holdings
+         WHERE workspace = ?`,
+      )
+      .all(workspace) as Record<string, unknown>[],
+  ).filter((h) => visibleAccountIds.has(String(h.account_id)));
+
+  const quoteRows = normalizeRows<{ symbol: string; price: number }>(
+    db.prepare(`SELECT symbol, price FROM market_quotes`).all() as Record<string, unknown>[],
+  );
+  const quoteMap = new Map<string, number>();
+  for (const q of quoteRows) {
+    quoteMap.set(String(q.symbol).toUpperCase(), Number(q.price));
+  }
+
+  let totalHoldingsCad = 0;
+  let totalCostBasisCad = 0;
+  for (const h of holdings) {
+    const qty = Number(h.quantity) || 0;
+    const avgCost = Number(h.avg_cost) || 0;
+    const sym = String(h.symbol).toUpperCase();
+    const price = quoteMap.get(sym) ?? avgCost;
+    const fxMult = h.currency === 'USD' ? fxRate : 1;
+    totalHoldingsCad += qty * price * fxMult;
+    totalCostBasisCad += qty * avgCost * fxMult;
+  }
+
+  const totalPortfolioCad = round2(totalHoldingsCad + totalCashCad);
+  if (totalPortfolioCad <= 0) {
+    return false;
+  }
+
+  const lastSnap = normalizeRow<{ date: string; contributions_cad: number }>(
+    db
+      .prepare(
+        `SELECT date, contributions_cad
+         FROM portfolio_snapshots
+         WHERE workspace = ? AND date < ?
+         ORDER BY date DESC
+         LIMIT 1`,
+      )
+      .get(workspace, todayIso) as Record<string, unknown> | undefined,
+  );
+
+  const contributionsCad =
+    lastSnap && Number(lastSnap.contributions_cad) > 0
+      ? round2(Number(lastSnap.contributions_cad))
+      : round2(totalCostBasisCad + totalCashCad);
+
+  const snapshotId = `live-snap-${workspace}-${todayIso}`;
+  db.prepare(
+    `INSERT INTO portfolio_snapshots (
+       id, workspace, date, total_value_cad, contributions_cad, cash_cad, fx_rate
+     ) VALUES (?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(workspace, date) DO UPDATE SET
+       total_value_cad = excluded.total_value_cad,
+       contributions_cad = excluded.contributions_cad,
+       cash_cad = excluded.cash_cad,
+       fx_rate = excluded.fx_rate`,
+  ).run(
+    snapshotId,
+    workspace,
+    todayIso,
+    totalPortfolioCad,
+    contributionsCad,
+    round2(totalCashCad),
+    fxRate,
+  );
+
+  return true;
 }
 
 export function startAutoSyncScheduler(

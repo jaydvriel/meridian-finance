@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   ArrowLeftRight,
+  Download,
   Pencil,
   Plus,
   Search,
@@ -1346,6 +1347,24 @@ export function TransactionsPage() {
             <SlidersHorizontal size={15} />
             <span>Rules ({rules.length})</span>
           </button>
+          <a
+            className="btn btn-secondary"
+            href={api.transactions.exportCsvUrl({
+              search: debouncedSearch || undefined,
+              accountId: accountFilter || undefined,
+              category: categoryFilter || undefined,
+              bucket: bucketFilter === 'all' ? undefined : bucketFilter,
+              auditTag: auditFilter === 'all' ? undefined : auditFilter,
+              includeTransfers,
+              from: fromDate || undefined,
+              to: toDate || undefined,
+            })}
+            download
+            title="Download filtered transactions as CSV"
+          >
+            <Download size={15} />
+            <span>Export CSV</span>
+          </a>
           <button
             type="button"
             className="btn btn-secondary"

@@ -443,6 +443,8 @@ export const api = {
       request<TransactionsListResponse>(
         `/api/transactions${buildQuery(query as Record<string, string | number | boolean | undefined>)}`,
       ),
+    exportCsvUrl: (query?: TransactionsQuery) =>
+      `/api/transactions/export${buildQuery(query as Record<string, string | number | boolean | undefined>)}`,
     create: (req: CreateTransactionRequest) =>
       request<TransactionResponse>('/api/transactions', {
         method: 'POST',

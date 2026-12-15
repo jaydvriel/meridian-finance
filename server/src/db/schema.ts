@@ -395,6 +395,20 @@ const USER_HISTORICAL_PORTFOLIO_SNAPSHOTS: ReadonlyArray<readonly [string, numbe
 ];
 
 function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
+  const jayAdmin = db
+    .prepare(
+      `SELECT id FROM users
+       WHERE is_admin = 1 AND LOWER(username) = 'jay'
+       ORDER BY created_at ASC
+       LIMIT 1`,
+    )
+    .get() as { id: string } | undefined;
+
+  const allowedWorkspaces = new Set<string>(['live']);
+  if (jayAdmin?.id) {
+    allowedWorkspaces.add(`u:${jayAdmin.id}:live`);
+  }
+
   const liveWorkspaces = db
     .prepare(
       `SELECT DISTINCT workspace
@@ -403,7 +417,8 @@ function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
     )
     .all() as Array<{ workspace: string }>;
 
-  if (liveWorkspaces.length === 0) return;
+  const targetWorkspaces = liveWorkspaces.filter((row) => allowedWorkspaces.has(row.workspace));
+  if (targetWorkspaces.length === 0) return;
 
   const insertStmt = db.prepare(
     `INSERT OR IGNORE INTO portfolio_snapshots
@@ -411,7 +426,7 @@ function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
      VALUES (?, ?, ?, ?, ?, 0, 1.385)`,
   );
 
-  for (const row of liveWorkspaces) {
+  for (const row of targetWorkspaces) {
     for (const [date, valueCad] of USER_HISTORICAL_PORTFOLIO_SNAPSHOTS) {
       insertStmt.run(`hist-snap-${row.workspace}-${date}`, row.workspace, date, valueCad, valueCad);
     }

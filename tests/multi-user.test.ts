@@ -414,6 +414,110 @@ describe('Multi-user profiles, username login, and data isolation', () => {
     expect(logoutRes.body.status.demoGuest).toBe(false);
     expect(logoutRes.body.status.pinLocked).toBe(true);
   });
+
+  it('does not backfill hardcoded historical snapshots into new non-admin user workspaces', async () => {
+    const app = createApp(db);
+
+    await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Jay', password: 'jay-password-1' })
+      .expect(201);
+
+    const sarahRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Sarah', password: 'sarah-password-1' })
+      .expect(201);
+    const sarahCookie = (sarahRes.headers['set-cookie'] as string[])[0];
+    const sarahWs = `u:${sarahRes.body.user.id}:live`;
+
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', sarahCookie)
+      .send({
+        institution: 'Wealthsimple',
+        name: 'Sarah TFSA',
+        accountClass: 'investment',
+        subtype: 'tfsa',
+        currency: 'CAD',
+        balance: 5000,
+      })
+      .expect(201);
+
+    // Re-run app init (which invokes initSchema -> backfillHistoricalPortfolioSnapshots)
+    createApp(db);
+
+    const sarahHist = db
+      .prepare(`SELECT COUNT(*) AS cnt FROM portfolio_snapshots WHERE workspace = ? AND id LIKE 'hist-snap-%'`)
+      .get(sarahWs) as { cnt: number };
+    expect(Number(sarahHist.cnt)).toBe(0);
+  });
+
+  it('exports filtered transactions as RFC-4180 CSV scoped to the signed-in user', async () => {
+    const app = createApp(db);
+
+    const regRes = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'Alex', password: 'alex-password-1' })
+      .expect(201);
+    const cookie = (regRes.headers['set-cookie'] as string[])[0];
+
+    const accRes = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookie)
+      .send({
+        institution: 'TD',
+        name: 'TD Chequing',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 3000,
+      })
+      .expect(201);
+    const accountId = accRes.body.account.id as string;
+
+    await request(app)
+      .post('/api/transactions')
+      .set('Cookie', cookie)
+      .send({
+        accountId,
+        date: '2026-12-01',
+        description: 'METRO GROCERY',
+        merchant: 'Metro, Inc.',
+        amount: -84.5,
+        currency: 'CAD',
+        category: 'Groceries',
+        bucket: 'needs',
+        notes: 'Weekly "food" run',
+      })
+      .expect(201);
+
+    await request(app)
+      .post('/api/transactions')
+      .set('Cookie', cookie)
+      .send({
+        accountId,
+        date: '2026-12-05',
+        description: 'HYDRO QUEBEC',
+        merchant: 'Hydro-Quebec',
+        amount: -120,
+        currency: 'CAD',
+        category: 'Utilities',
+        bucket: 'needs',
+      })
+      .expect(201);
+
+    const csvRes = await request(app)
+      .get('/api/transactions/export?category=Groceries&from=2026-12-01&to=2026-12-31')
+      .set('Cookie', cookie)
+      .expect(200);
+
+    expect(csvRes.headers['content-type']).toContain('text/csv');
+    expect(csvRes.headers['content-disposition']).toContain('meridian-transactions-');
+    expect(csvRes.text).toContain('Date,Merchant,Description,Account,Category,Bucket,Audit Tag,Amount,Currency,Amount (CAD),Transfer,Pending,Notes');
+    expect(csvRes.text).toContain('"Metro, Inc."');
+    expect(csvRes.text).toContain('"Weekly ""food"" run"');
+    expect(csvRes.text).not.toContain('Hydro-Quebec');
+  });
 });
 
 

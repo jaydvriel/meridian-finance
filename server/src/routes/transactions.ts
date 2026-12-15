@@ -121,8 +121,131 @@ const createRuleSchema = z.object({
   enabled: z.boolean().optional().default(true),
 });
 
+function csvEscape(value: unknown): string {
+  if (value === null || value === undefined) return '';
+  const str = String(value);
+  if (/[",\r\n]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
 export function createTransactionsRouter(db: DatabaseSync): Router {
   const router = Router();
+
+  router.get('/export', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const query = listQuerySchema.parse(req.query);
+
+    const conditions: string[] = ['t.workspace = ?'];
+    const params: SQLInputValue[] = [workspace];
+
+    if (query.search && query.search.trim() !== '') {
+      const term = `%${query.search.trim().toLowerCase()}%`;
+      conditions.push(
+        `(LOWER(t.description) LIKE ? OR LOWER(t.merchant) LIKE ? OR LOWER(t.category) LIKE ? OR LOWER(COALESCE(t.notes, '')) LIKE ?)`,
+      );
+      params.push(term, term, term, term);
+    }
+
+    if (query.accountId && query.accountId.trim() !== '') {
+      conditions.push(`t.account_id = ?`);
+      params.push(query.accountId.trim());
+    }
+
+    if (query.category && query.category.trim() !== '') {
+      conditions.push(`t.category = ?`);
+      params.push(query.category.trim());
+    }
+
+    if (query.bucket) {
+      conditions.push(`t.bucket = ?`);
+      params.push(query.bucket);
+    }
+
+    const includeTransfers =
+      query.includeTransfers === undefined
+        ? true
+        : query.includeTransfers === 'true' || query.includeTransfers === '1';
+    if (!includeTransfers) {
+      conditions.push(`t.is_transfer = 0 AND t.bucket != 'transfer'`);
+    }
+
+    if (query.from) {
+      conditions.push(`t.date >= ?`);
+      params.push(query.from);
+    }
+
+    if (query.to) {
+      conditions.push(`t.date <= ?`);
+      params.push(query.to);
+    }
+
+    if (query.auditTag === 'untagged') {
+      conditions.push(`t.audit_tag IS NULL`);
+    } else if (query.auditTag) {
+      conditions.push(`t.audit_tag = ?`);
+      params.push(query.auditTag);
+    }
+
+    const rows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT t.date, t.merchant, t.description, a.name AS account_name,
+                  t.category, t.bucket, t.audit_tag, t.amount, t.currency,
+                  t.amount_cad, t.is_transfer, t.pending, t.notes
+           FROM transactions t
+           LEFT JOIN accounts a ON a.id = t.account_id
+           WHERE ${conditions.join(' AND ')}
+           ORDER BY t.date DESC, t.created_at DESC, t.id ASC`,
+        )
+        .all(...params) as Record<string, unknown>[],
+    );
+
+    const header = [
+      'Date',
+      'Merchant',
+      'Description',
+      'Account',
+      'Category',
+      'Bucket',
+      'Audit Tag',
+      'Amount',
+      'Currency',
+      'Amount (CAD)',
+      'Transfer',
+      'Pending',
+      'Notes',
+    ].join(',');
+
+    const lines = rows.map((r) =>
+      [
+        r.date,
+        r.merchant,
+        r.description,
+        r.account_name ?? '',
+        r.category,
+        r.bucket,
+        r.audit_tag ?? '',
+        Number(r.amount).toFixed(2),
+        r.currency,
+        Number(r.amount_cad).toFixed(2),
+        r.is_transfer ? 'Yes' : 'No',
+        r.pending ? 'Yes' : 'No',
+        r.notes ?? '',
+      ]
+        .map(csvEscape)
+        .join(','),
+    );
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="meridian-transactions-${todayIso}.csv"`,
+    );
+    res.send([header, ...lines].join('\r\n'));
+  });
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
