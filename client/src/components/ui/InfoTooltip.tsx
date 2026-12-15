@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Info } from 'lucide-react';
 import './InfoTooltip.css';
 
@@ -102,10 +103,74 @@ export function InfoTooltip({
   placement = 'bottom',
 }: InfoTooltipProps) {
   const [visible, setVisible] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popupRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: 0,
+    left: 0,
+    ready: false,
+  });
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current;
+    const popup = popupRef.current;
+    if (!trigger || !popup) return;
+
+    const margin = 12;
+    const gap = 8;
+    const rect = trigger.getBoundingClientRect();
+    const popWidth = popup.offsetWidth || Math.min(300, window.innerWidth - margin * 2);
+    const popHeight = popup.offsetHeight || 120;
+
+    let left: number;
+    if (align === 'right') {
+      left = rect.right - popWidth;
+    } else if (align === 'center') {
+      left = rect.left + rect.width / 2 - popWidth / 2;
+    } else {
+      left = rect.left;
+    }
+    left = Math.max(margin, Math.min(left, window.innerWidth - popWidth - margin));
+
+    const spaceBelow = window.innerHeight - rect.bottom - margin;
+    const spaceAbove = rect.top - margin;
+    let resolvedPlacement = placement;
+    if (placement === 'bottom' && spaceBelow < popHeight + gap && spaceAbove > spaceBelow) {
+      resolvedPlacement = 'top';
+    } else if (placement === 'top' && spaceAbove < popHeight + gap && spaceBelow > spaceAbove) {
+      resolvedPlacement = 'bottom';
+    }
+
+    let top =
+      resolvedPlacement === 'top' ? rect.top - popHeight - gap : rect.bottom + gap;
+    top = Math.max(margin, Math.min(top, window.innerHeight - popHeight - margin));
+
+    setCoords({ top, left, ready: true });
+  }, [align, placement]);
+
+  useLayoutEffect(() => {
+    if (!visible) {
+      setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      return;
+    }
+    updatePosition();
+  }, [visible, updatePosition, title, description, items]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const handleScrollOrResize = () => updatePosition();
+    window.addEventListener('scroll', handleScrollOrResize, true);
+    window.addEventListener('resize', handleScrollOrResize);
+    return () => {
+      window.removeEventListener('scroll', handleScrollOrResize, true);
+      window.removeEventListener('resize', handleScrollOrResize);
+    };
+  }, [visible, updatePosition]);
 
   return (
     <span className="info-tooltip-wrap">
       <button
+        ref={triggerRef}
         type="button"
         className="info-tooltip-trigger"
         aria-label={ariaLabel}
@@ -122,33 +187,42 @@ export function InfoTooltip({
         <Info size={14} />
       </button>
 
-      {visible ? (
-        <div
-          className={`info-tooltip-popup info-tooltip-popup--${placement} info-tooltip-popup--${align}`}
-          role="tooltip"
-        >
-          {title ? <div className="info-tooltip-title">{title}</div> : null}
-          {description ? <div className="info-tooltip-item-desc">{description}</div> : null}
-          {items && items.length > 0 ? (
-            <div className="info-tooltip-list">
-              {items.map((item) => (
-                <div key={item.label} className="info-tooltip-item">
-                  <span className="info-tooltip-item-label">
-                    {item.dotColor ? (
-                      <span
-                        className="info-tooltip-dot"
-                        style={{ backgroundColor: item.dotColor }}
-                      />
-                    ) : null}
-                    <span>{item.label}</span>
-                  </span>
-                  <span className="info-tooltip-item-desc">{item.description}</span>
+      {visible && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={popupRef}
+              className="info-tooltip-popup"
+              role="tooltip"
+              style={{
+                top: coords.top,
+                left: coords.left,
+                visibility: coords.ready ? 'visible' : 'hidden',
+              }}
+            >
+              {title ? <div className="info-tooltip-title">{title}</div> : null}
+              {description ? <div className="info-tooltip-item-desc">{description}</div> : null}
+              {items && items.length > 0 ? (
+                <div className="info-tooltip-list">
+                  {items.map((item) => (
+                    <div key={item.label} className="info-tooltip-item">
+                      <span className="info-tooltip-item-label">
+                        {item.dotColor ? (
+                          <span
+                            className="info-tooltip-dot"
+                            style={{ backgroundColor: item.dotColor }}
+                          />
+                        ) : null}
+                        <span>{item.label}</span>
+                      </span>
+                      <span className="info-tooltip-item-desc">{item.description}</span>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
+              ) : null}
+            </div>,
+            document.body,
+          )
+        : null}
     </span>
   );
 }
