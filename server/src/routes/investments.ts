@@ -22,6 +22,7 @@ import {
   computeRebalancePlan,
   toCad,
 } from '@shared/analytics/portfolio';
+import { computeCanadianTaxSummary } from '@shared/analytics/canadianTax';
 import type {
   BenchmarkPoint,
   Currency,
@@ -106,6 +107,29 @@ const updateTargetWeightsSchema = z.object({
 
 export function createInvestmentsRouter(db: DatabaseSync): Router {
   const router = Router();
+
+  router.get('/tax-summary', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const currentYear = new Date().getUTCFullYear();
+    const rawYear = typeof req.query.year === 'string' ? Number(req.query.year) : currentYear;
+    const taxYear =
+      Number.isInteger(rawYear) && rawYear >= 1990 && rawYear <= 2100 ? rawYear : currentYear;
+
+    const fxRate = getEffectiveFxRate(db).rate;
+    const { accounts } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
+    const activities = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT * FROM investment_activities
+           WHERE workspace = ?
+           ORDER BY date ASC, created_at ASC`,
+        )
+        .all(workspace) as Record<string, unknown>[],
+    ).map(mapActivityRow);
+
+    const summary = computeCanadianTaxSummary(accounts, activities, fxRate, taxYear);
+    res.json(summary);
+  });
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);

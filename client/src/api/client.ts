@@ -14,6 +14,7 @@ import type {
   BulkAuditResponse,
   BulkCategorizeRequest,
   BulkCategorizeResponse,
+  CanadianTaxSummaryResponse,
   CopyMonthLimitsRequest,
   CopyMonthLimitsResponse,
   ConnectionSyncResponse,
@@ -586,6 +587,8 @@ export const api = {
   },
 
   investments: {
+    taxSummary: (year?: number) =>
+      request<CanadianTaxSummaryResponse>(`/api/investments/tax-summary${buildQuery({ year })}`),
     overview: (range: TimeRange = '1Y', customRange?: { from?: string; to?: string }) =>
       request<InvestmentsOverviewResponse>(
         `/api/investments${buildQuery({

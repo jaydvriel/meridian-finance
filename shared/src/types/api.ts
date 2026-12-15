@@ -125,6 +125,56 @@ export interface HouseholdSummaryResponse {
   categoryTotals: HouseholdCategorySummary[];
 }
 
+export interface TaxAcbPosition {
+  symbol: string;
+  shares: number;
+  acbTotalCad: number;
+  acbPerShareCad: number;
+  accountNames: string[];
+}
+
+export interface TaxRealizedGainEntry {
+  id: string;
+  date: string;
+  symbol: string;
+  accountName: string;
+  quantity: number;
+  proceedsCad: number;
+  adjustedCostBaseCad: number;
+  feesCad: number;
+  gainOrLossCad: number;
+  currency: Currency;
+}
+
+export interface TaxIncomeEntry {
+  symbol: string;
+  incomeType: 'dividend' | 'interest';
+  totalCad: number;
+  totalOriginal: number;
+  currency: Currency;
+  isForeignUsd: boolean;
+  count: number;
+}
+
+export interface CanadianTaxSummaryResponse {
+  taxYear: number;
+  availableYears: number[];
+  inclusionRate: number;
+  fxRate: number;
+  nonRegisteredAccountCount: number;
+  totalProceedsCad: number;
+  totalAdjustedCostBaseCad: number;
+  netCapitalGainCad: number;
+  taxableCapitalGainCad: number;
+  taxableDividendsCad: number;
+  taxableInterestCad: number;
+  foreignUsdDividendsCad: number;
+  registeredIncomeExcludedCad: number;
+  realizedGains: TaxRealizedGainEntry[];
+  incomeEntries: TaxIncomeEntry[];
+  acbPositions: TaxAcbPosition[];
+}
+
 export interface SwitchWorkspaceRequest {
   workspace: Workspace;
 }

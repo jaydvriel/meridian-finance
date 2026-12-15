@@ -63,6 +63,7 @@ import {
   type SegmentedOption,
   type StatusTone,
 } from '../components/ui';
+import { CanadianTaxCard } from '../components/CanadianTaxCard';
 import { useApp } from '../context/AppContext';
 import { resolveInstitutionLinks } from '../utils/institutions';
 import {
@@ -2956,6 +2957,8 @@ export function InvestmentsPage() {
       ) : null}
 
       {/* Add / Edit Holding Modal */}
+      <CanadianTaxCard workspace={workspace} />
+
       <Modal
         open={holdingModalOpen}
         onClose={() => {

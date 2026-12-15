@@ -793,3 +793,37 @@
   font-size: var(--text-sm);
   font-weight: 500;
 }
+
+.tax-kpi-box {
+  padding: 12px;
+  border-radius: var(--radius-md);
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.tax-kpi-val {
+  font-size: 1.125rem;
+  font-weight: 700;
+  margin-top: 4px;
+}
+
+@media print {
+  .app-sidebar,
+  .app-topbar,
+  .mobile-bottom-nav,
+  .no-print {
+    display: none !important;
+  }
+
+  .app-main-column,
+  .app-content {
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  .canadian-tax-card {
+    border: none !important;
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
+}
