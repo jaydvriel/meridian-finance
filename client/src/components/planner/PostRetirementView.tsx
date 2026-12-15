@@ -982,84 +982,92 @@ export function PostRetirementView({
       {/* Right Live Canvas */}
       <div className="planner-results-column">
         {/* KPI Strip */}
-        <section className="kpi-grid" aria-label="Post-retirement summary">
+        <section className="kpi-grid pr-kpi-grid" aria-label="Post-retirement summary">
           <div className="kpi-card">
-            <span className="kpi-label title-with-info">
-              <span>Portfolio Runway</span>
-              <InfoTooltip
-                ariaLabel="About Portfolio Runway"
-                title="Portfolio Runway"
-                description={`The age your combined buckets reach $0 under your steady expected return. "Age ${inputs.planUntilAge}+" means money lasts through the entire plan horizon.`}
-                align="left"
-              />
-            </span>
-            <span className={`kpi-value tabular-nums ${lastsFullPlan ? 'text-positive' : 'text-negative'}`}>
+            <div className="kpi-card-top">
+              <span className="kpi-card-label title-with-info">
+                <span>Portfolio Runway</span>
+                <InfoTooltip
+                  ariaLabel="About Portfolio Runway"
+                  title="Portfolio Runway"
+                  description={`The age your combined buckets reach $0 under your steady expected return. "Age ${inputs.planUntilAge}+" means money lasts through the entire plan horizon.`}
+                  align="left"
+                />
+              </span>
+            </div>
+            <div className={`kpi-card-value tabular-nums ${lastsFullPlan ? 'text-positive' : 'text-negative'}`}>
               {lastsFullPlan ? `Age ${inputs.planUntilAge}+` : `Age ${result.depletedAge}`}
-            </span>
-            <span className="kpi-sub">
+            </div>
+            <div className="kpi-card-meta text-muted">
               {lastsFullPlan
                 ? `Covers all ${result.horizonYears} years of retirement`
                 : `Depletes ${inputs.planUntilAge - (result.depletedAge ?? inputs.planUntilAge)} yrs early`}
-            </span>
+            </div>
           </div>
 
           <div className="kpi-card">
-            <span className="kpi-label title-with-info">
-              <span>Balance at Age {inputs.planUntilAge}</span>
-              <InfoTooltip
-                ariaLabel="About ending balance KPI"
-                title={`Balance at Age ${inputs.planUntilAge}`}
-                description="Projected total left across TFSA, RRSP/RRIF, Non-Reg, and Cash at the end of the plan. Switch Today's $ vs Future $ below to compare purchasing power."
-                align="right"
-              />
-            </span>
-            <span className="kpi-value tabular-nums">
+            <div className="kpi-card-top">
+              <span className="kpi-card-label title-with-info">
+                <span>Balance at Age {inputs.planUntilAge}</span>
+                <InfoTooltip
+                  ariaLabel="About ending balance KPI"
+                  title={`Balance at Age ${inputs.planUntilAge}`}
+                  description="Projected total left across TFSA, RRSP/RRIF, Non-Reg, and Cash at the end of the plan. Switch Today's $ vs Future $ below to compare purchasing power."
+                  align="right"
+                />
+              </span>
+            </div>
+            <div className="kpi-card-value tabular-nums">
               <MoneyText
                 amount={isReal ? result.endingTotalReal : result.endingTotalNominal}
                 currency="CAD"
               />
-            </span>
-            <span className="kpi-sub">
+            </div>
+            <div className="kpi-card-meta text-muted">
               {isReal ? "In today's purchasing power" : 'Future nominal dollars'}
-            </span>
+            </div>
           </div>
 
           <div className="kpi-card">
-            <span className="kpi-label title-with-info">
-              <span>Year-1 Monthly Draw</span>
-              <InfoTooltip
-                ariaLabel="About Year-1 Monthly Draw"
-                title="Year-1 Monthly Draw"
-                description="Average monthly gross amount withdrawn from your portfolio in the first year of retirement (includes extra pulled to cover income taxes). The draw rate is the annual draw divided by your starting balance."
-                align="left"
-              />
-            </span>
-            <span className="kpi-value tabular-nums">
-              <MoneyText amount={result.yearOneNetMonthlyDraw} currency="CAD" />
-            </span>
-            <span className="kpi-sub">
-              {formatPct(result.initialDrawRatePct, false, 1)} initial draw rate
-            </span>
-          </div>
-
-          <div className="kpi-card">
-            <span className="kpi-label title-with-info">
-              <span>
-                {inputs.taxMode === 'quebec_auto' ? 'Avg Tax Rate (QC+Fed)' : 'Custom Tax Rate'}
+            <div className="kpi-card-top">
+              <span className="kpi-card-label title-with-info">
+                <span>Year-1 Monthly Draw</span>
+                <InfoTooltip
+                  ariaLabel="About Year-1 Monthly Draw"
+                  title="Year-1 Monthly Draw"
+                  description="Average monthly gross amount withdrawn from your portfolio in the first year of retirement (includes extra pulled to cover income taxes). The draw rate is the annual draw divided by your starting balance."
+                  align="left"
+                />
               </span>
-              <InfoTooltip
-                ariaLabel="About average tax rate"
-                title="Average Effective Tax Rate"
-                description="Total estimated Quebec + Federal income taxes paid over retirement divided by total taxable income (QPP, OAS, pensions, and taxable withdrawals). Lifetime tax is shown in today's dollars."
-                align="right"
-              />
-            </span>
-            <span className="kpi-value tabular-nums">
+            </div>
+            <div className="kpi-card-value tabular-nums">
+              <MoneyText amount={result.yearOneNetMonthlyDraw} currency="CAD" />
+            </div>
+            <div className="kpi-card-meta text-muted">
+              {formatPct(result.initialDrawRatePct, false, 1)} initial draw rate
+            </div>
+          </div>
+
+          <div className="kpi-card">
+            <div className="kpi-card-top">
+              <span className="kpi-card-label title-with-info">
+                <span>
+                  {inputs.taxMode === 'quebec_auto' ? 'Avg Tax Rate (QC+Fed)' : 'Custom Tax Rate'}
+                </span>
+                <InfoTooltip
+                  ariaLabel="About average tax rate"
+                  title="Average Effective Tax Rate"
+                  description="Total estimated Quebec + Federal income taxes paid over retirement divided by total taxable income (QPP, OAS, pensions, and taxable withdrawals). Lifetime tax is shown in today's dollars."
+                  align="right"
+                />
+              </span>
+            </div>
+            <div className="kpi-card-value tabular-nums">
               {formatPct(result.avgEffectiveTaxRatePct, false, 1)}
-            </span>
-            <span className="kpi-sub">
+            </div>
+            <div className="kpi-card-meta text-muted">
               <MoneyText amount={result.totalTaxesPaidReal} currency="CAD" compact /> est. lifetime tax
-            </span>
+            </div>
           </div>
         </section>
 
