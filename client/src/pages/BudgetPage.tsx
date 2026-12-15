@@ -2555,40 +2555,42 @@ export function BudgetPage() {
                   </span>
                 </div>
               </div>
-              <div className="upcoming-bills-grid">
-                {upcomingBills.items.map((bill) => {
-                  const isOverdue = bill.daysUntil < 0;
-                  const isSoon = bill.daysUntil >= 0 && bill.daysUntil <= 7;
-                  const badgeLabel = isOverdue
-                    ? `Overdue ${Math.abs(bill.daysUntil)}d`
-                    : bill.daysUntil === 0
-                      ? 'Due today'
-                      : `In ${bill.daysUntil}d`;
-                  return (
-                    <div
-                      key={bill.id}
-                      className={`upcoming-bill-chip${isOverdue ? ' is-overdue' : isSoon ? ' is-soon' : ''}`}
-                    >
-                      <div className="upcoming-bill-main">
-                        <span className="upcoming-bill-name" title={bill.name}>
-                          {bill.name}
-                        </span>
-                        <span className="upcoming-bill-meta">
-                          {formatDate(bill.nextDueDate, 'medium')} · {bill.category}
-                        </span>
+              <div className="card-body">
+                <div className="upcoming-bills-grid">
+                  {upcomingBills.items.map((bill) => {
+                    const isOverdue = bill.daysUntil < 0;
+                    const isSoon = bill.daysUntil >= 0 && bill.daysUntil <= 7;
+                    const badgeLabel = isOverdue
+                      ? `Overdue ${Math.abs(bill.daysUntil)}d`
+                      : bill.daysUntil === 0
+                        ? 'Due today'
+                        : `In ${bill.daysUntil}d`;
+                    return (
+                      <div
+                        key={bill.id}
+                        className={`upcoming-bill-chip${isOverdue ? ' is-overdue' : isSoon ? ' is-soon' : ''}`}
+                      >
+                        <div className="upcoming-bill-main">
+                          <span className="upcoming-bill-name" title={bill.name}>
+                            {bill.name}
+                          </span>
+                          <span className="upcoming-bill-meta">
+                            {formatDate(bill.nextDueDate, 'medium')} · {bill.category}
+                          </span>
+                        </div>
+                        <div className="upcoming-bill-right">
+                          <span className="upcoming-bill-amount tabular-nums">
+                            <MoneyText amount={Math.abs(bill.amount)} />
+                          </span>
+                          <StatusBadge
+                            tone={isOverdue ? 'negative' : isSoon ? 'warning' : 'neutral'}
+                            label={badgeLabel}
+                          />
+                        </div>
                       </div>
-                      <div className="upcoming-bill-right">
-                        <span className="upcoming-bill-amount tabular-nums">
-                          <MoneyText amount={Math.abs(bill.amount)} />
-                        </span>
-                        <StatusBadge
-                          tone={isOverdue ? 'negative' : isSoon ? 'warning' : 'neutral'}
-                          label={badgeLabel}
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
             </section>
           ) : null}

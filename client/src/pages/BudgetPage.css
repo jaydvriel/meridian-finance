@@ -1257,12 +1257,13 @@
 .upcoming-bills-card {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: 0;
 }
 
 .upcoming-bills-summary {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
   flex-wrap: wrap;
   font-size: var(--text-sm);
@@ -1275,19 +1276,20 @@
 
 .upcoming-bills-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
 }
 
 .upcoming-bill-chip {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  padding: 10px 12px;
+  gap: 12px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
   background-color: var(--bg-subtle);
+  min-width: 0;
 }
 
 .upcoming-bill-chip.is-overdue {
@@ -1540,5 +1542,3 @@
     margin-left: auto;
   }
 }
-
->>>>>>> 1bde57c (Add Budget Phase 1: pill tabs, per-month limits, filters, MoM deltas, and 6-month chart)
