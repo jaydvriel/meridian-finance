@@ -12,9 +12,11 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { RotateCcw } from 'lucide-react';
+import { Plus, RotateCcw, Trash2 } from 'lucide-react';
 import {
   runPostRetirementSimulation,
+  type AdditionalPension,
+  type PensionCategory,
   type PostRetirementBuckets,
   type PostRetirementInputs,
   type PostRetirementTaxMode,
@@ -25,6 +27,16 @@ import {
 import type { Workspace } from '@shared/types/finance';
 import { MoneyText, SegmentedControl, StatusBadge, type SegmentedOption } from '../ui';
 import { formatCompactCurrency, formatPct } from '../../utils/format';
+
+const PENSION_CATEGORY_OPTIONS: ReadonlyArray<{ value: PensionCategory; label: string; defaultName: string }> = [
+  { value: 'rregop', label: 'RREGOP / Gov.', defaultName: 'RREGOP' },
+  { value: 'employer_db', label: 'Employer DB', defaultName: 'Employer DB Pension' },
+  { value: 'employer_dc', label: 'Employer DC', defaultName: 'Employer DC Pension' },
+  { value: 'cpp', label: 'CPP', defaultName: 'CPP' },
+  { value: 'annuity', label: 'Annuity', defaultName: 'Annuity' },
+  { value: 'foreign', label: 'Foreign Pension', defaultName: 'Foreign Pension' },
+  { value: 'other', label: 'Other', defaultName: 'Other Pension' },
+];
 
 type ValuationMode = 'real' | 'nominal';
 
@@ -89,6 +101,7 @@ function buildDefaults(
     oasStartAge: 65,
     pensionMonthly: 0,
     pensionStartAge: 65,
+    additionalPensions: [],
     expectedReturnPct: 5.0,
     cashReturnPct: 2.5,
     inflationPct: Math.min(10, Math.max(0, Number(props.defaultInflationPct.toFixed(1)))),
@@ -107,7 +120,30 @@ function loadSavedInputs(key: string): PostRetirementInputs | null {
     if (!parsed || !parsed.startingBalances || typeof parsed.monthlySpendingCad !== 'number') {
       return null;
     }
-    return parsed as PostRetirementInputs;
+    const existingList = Array.isArray(parsed.additionalPensions) ? parsed.additionalPensions : [];
+    const legacyMonthly = typeof parsed.pensionMonthly === 'number' ? parsed.pensionMonthly : 0;
+    const legacyStartAge = typeof parsed.pensionStartAge === 'number' ? parsed.pensionStartAge : 65;
+    if (legacyMonthly > 0) {
+      return {
+        ...(parsed as PostRetirementInputs),
+        pensionMonthly: 0,
+        additionalPensions: [
+          {
+            id: 'legacy-pension-1',
+            name: 'Other Pension',
+            category: 'other',
+            monthlyAmount: legacyMonthly,
+            startAge: legacyStartAge,
+            indexed: true,
+          },
+          ...existingList,
+        ],
+      };
+    }
+    return {
+      ...(parsed as PostRetirementInputs),
+      additionalPensions: existingList,
+    };
   } catch {
     return null;
   }
@@ -296,6 +332,47 @@ export function PostRetirementView({
         ...prev.startingBalances,
         [bucket]: Math.max(0, Math.round(value)),
       },
+    }));
+  };
+
+  const additionalPensions = inputs.additionalPensions ?? [];
+  const totalAdditionalPensionMonthly = additionalPensions.reduce(
+    (sum, p) => sum + (Number.isFinite(p.monthlyAmount) ? Math.max(0, p.monthlyAmount) : 0),
+    0,
+  );
+
+  const addPension = (category: PensionCategory = 'employer_db') => {
+    const meta =
+      PENSION_CATEGORY_OPTIONS.find((opt) => opt.value === category) ??
+      PENSION_CATEGORY_OPTIONS[PENSION_CATEGORY_OPTIONS.length - 1];
+    const newItem: AdditionalPension = {
+      id: `pension-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name: meta.defaultName,
+      category: meta.value,
+      monthlyAmount: 0,
+      startAge: Math.max(50, Math.min(75, inputs.retirementAge)),
+      indexed: true,
+    };
+    setInputs((prev) => ({
+      ...prev,
+      pensionMonthly: 0,
+      additionalPensions: [...(prev.additionalPensions ?? []), newItem],
+    }));
+  };
+
+  const updatePension = (id: string, patch: Partial<AdditionalPension>) => {
+    setInputs((prev) => ({
+      ...prev,
+      additionalPensions: (prev.additionalPensions ?? []).map((p) =>
+        p.id === id ? { ...p, ...patch } : p,
+      ),
+    }));
+  };
+
+  const removePension = (id: string) => {
+    setInputs((prev) => ({
+      ...prev,
+      additionalPensions: (prev.additionalPensions ?? []).filter((p) => p.id !== id),
     }));
   };
 
@@ -583,34 +660,133 @@ export function PostRetirementView({
                 />
               </label>
             </div>
-            <div className="pr-income-row">
-              <label className="pr-field">
-                <span>Other Pension ($/mo)</span>
-                <input
-                  type="number"
-                  min={0}
-                  step={50}
-                  className="input input-sm tabular-nums"
-                  value={inputs.pensionMonthly}
-                  onChange={(e) =>
-                    updateField('pensionMonthly', Math.max(0, Number(e.target.value) || 0))
-                  }
-                />
-              </label>
-              <label className="pr-field">
-                <span>Start Age</span>
-                <input
-                  type="number"
-                  min={50}
-                  max={75}
-                  className="input input-sm tabular-nums"
-                  value={inputs.pensionStartAge}
-                  onChange={(e) =>
-                    updateField('pensionStartAge', Math.min(75, Math.max(50, Number(e.target.value) || 65)))
-                  }
-                />
-              </label>
+            <div className="pr-pensions-header">
+              <span className="control-label" style={{ marginBottom: 0 }}>
+                Pensions
+              </span>
+              {totalAdditionalPensionMonthly > 0 ? (
+                <span className="pr-pension-total tabular-nums">
+                  ${totalAdditionalPensionMonthly.toLocaleString('en-CA', { maximumFractionDigits: 0 })}/mo total
+                </span>
+              ) : null}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => addPension('employer_db')}
+              >
+                <Plus size={14} />
+                <span>Add Pension</span>
+              </button>
             </div>
+
+            {additionalPensions.length === 0 ? (
+              <div className="pr-pensions-empty">
+                No extra pensions added. Click <strong>Add Pension</strong> for RREGOP, employer DB/DC, bridge benefits, annuities, or CPP.
+              </div>
+            ) : (
+              <div className="pr-pensions-list">
+                {additionalPensions.map((pension) => (
+                  <div key={pension.id} className="pr-pension-card">
+                    <div className="pr-pension-card-top">
+                      <input
+                        type="text"
+                        className="input input-sm pr-pension-name"
+                        value={pension.name}
+                        placeholder="Pension name"
+                        aria-label="Pension name"
+                        onChange={(e) => updatePension(pension.id, { name: e.target.value })}
+                      />
+                      <select
+                        className="input input-sm"
+                        value={pension.category}
+                        aria-label="Pension category"
+                        onChange={(e) =>
+                          updatePension(pension.id, {
+                            category: e.target.value as PensionCategory,
+                          })
+                        }
+                      >
+                        {PENSION_CATEGORY_OPTIONS.map((opt) => (
+                          <option key={opt.value} value={opt.value}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="pr-pension-remove"
+                        onClick={() => removePension(pension.id)}
+                        aria-label={`Remove ${pension.name || 'pension'}`}
+                        title="Remove pension"
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    </div>
+                    <div className="pr-pension-row">
+                      <label className="pr-field">
+                        <span>Monthly ($/mo)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50}
+                          className="input input-sm tabular-nums"
+                          value={pension.monthlyAmount}
+                          onChange={(e) =>
+                            updatePension(pension.id, {
+                              monthlyAmount: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="pr-field">
+                        <span>Start Age</span>
+                        <input
+                          type="number"
+                          min={45}
+                          max={85}
+                          className="input input-sm tabular-nums"
+                          value={pension.startAge}
+                          onChange={(e) =>
+                            updatePension(pension.id, {
+                              startAge: Math.min(85, Math.max(45, Number(e.target.value) || 65)),
+                            })
+                          }
+                        />
+                      </label>
+                      <label className="pr-field">
+                        <span>End Age</span>
+                        <input
+                          type="number"
+                          min={pension.startAge}
+                          max={105}
+                          placeholder="Lifetime"
+                          className="input input-sm tabular-nums"
+                          value={pension.endAge ?? ''}
+                          onChange={(e) => {
+                            const raw = e.target.value.trim();
+                            updatePension(pension.id, {
+                              endAge: raw === '' ? undefined : Math.min(105, Math.max(pension.startAge, Number(raw) || pension.startAge)),
+                            });
+                          }}
+                        />
+                      </label>
+                    </div>
+                    <div className="pr-pension-meta">
+                      <label className="pr-pension-indexed">
+                        <input
+                          type="checkbox"
+                          checked={pension.indexed !== false}
+                          onChange={(e) =>
+                            updatePension(pension.id, { indexed: e.target.checked })
+                          }
+                        />
+                        <span>Indexed to inflation</span>
+                      </label>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* 4. Withdrawal Order & Quebec Tax */}
@@ -897,7 +1073,7 @@ export function PostRetirementView({
             <div>
               <h2 className="card-title">Annual Income Mix</h2>
               <p className="card-subtitle">
-                QPP (RRQ), OAS (PSV), Other Pension &amp; gross portfolio withdrawals (
+                QPP (RRQ), OAS (PSV), Pensions &amp; gross portfolio withdrawals (
                 {isReal ? "today's CAD" : 'nominal CAD'})
               </p>
             </div>

@@ -164,4 +164,54 @@ describe('Quebec Post-Retirement Tax & Drawdown Engine', () => {
     expect(result.depletedAge!).toBeLessThan(65);
     expect(result.endingTotalReal).toBe(0);
   });
+
+  it('supports multiple categorized pensions with optional endAge and inflation indexing', () => {
+    const result = runPostRetirementSimulation(
+      baseInputs({
+        retirementAge: 60,
+        qppMonthly: 0,
+        oasMonthly: 0,
+        pensionMonthly: 0,
+        inflationPct: 2.0,
+        additionalPensions: [
+          {
+            id: 'p-rregop',
+            name: 'RREGOP',
+            category: 'rregop',
+            monthlyAmount: 2000,
+            startAge: 60,
+            indexed: true,
+          },
+          {
+            id: 'p-bridge',
+            name: 'Bridge Benefit',
+            category: 'employer_db',
+            monthlyAmount: 500,
+            startAge: 60,
+            endAge: 64,
+            indexed: true,
+          },
+          {
+            id: 'p-annuity',
+            name: 'Fixed Annuity',
+            category: 'annuity',
+            monthlyAmount: 1000,
+            startAge: 60,
+            indexed: false,
+          },
+        ],
+      }),
+    );
+
+    const age60 = result.rows.find((r) => r.age === 60)!;
+    const age64 = result.rows.find((r) => r.age === 64)!;
+    const age65 = result.rows.find((r) => r.age === 65)!;
+
+    // Year 0: 24,000 + 6,000 + 12,000 = 42,000
+    expect(age60.pensionReal).toBe(42_000);
+    // Age 64 (yearIndex 4): bridge still active, unindexed annuity eroded by 1.02^4
+    expect(age64.pensionReal).toBeCloseTo(24_000 + 6_000 + 12_000 / Math.pow(1.02, 4), 1);
+    // Age 65 (yearIndex 5): bridge ended, only RREGOP + eroded annuity remain
+    expect(age65.pensionReal).toBeCloseTo(24_000 + 12_000 / Math.pow(1.02, 5), 1);
+  });
 });

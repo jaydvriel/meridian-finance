@@ -119,6 +119,100 @@
   color: var(--text-secondary);
 }
 
+.pr-pensions-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pr-pensions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr-pension-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+}
+
+.pr-pension-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pr-pension-name {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.pr-pension-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.pr-pension-remove:hover {
+  background-color: var(--negative-soft);
+  color: var(--negative);
+}
+
+.pr-pension-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.7fr) minmax(0, 0.7fr);
+  gap: 6px;
+}
+
+.pr-pension-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pr-pension-indexed {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.pr-pension-total {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.pr-pensions-empty {
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px dashed var(--border-strong);
+  text-align: center;
+}
+
 @media (max-width: 640px) {
   .pr-phase-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

@@ -11,6 +11,28 @@ export interface PostRetirementBuckets {
   cash: number;
 }
 
+export type PensionCategory =
+  | 'rregop'
+  | 'employer_db'
+  | 'employer_dc'
+  | 'cpp'
+  | 'annuity'
+  | 'foreign'
+  | 'other';
+
+export interface AdditionalPension {
+  id: string;
+  name: string;
+  category: PensionCategory;
+  /** Monthly payout in CAD (today's CAD when indexed, nominal CAD otherwise). */
+  monthlyAmount: number;
+  startAge: number;
+  /** Optional end age (e.g. bridge benefit ending at 65). Omit for lifetime. */
+  endAge?: number;
+  /** When false, monthly amount stays flat in nominal dollars and erodes with inflation. Defaults to true. */
+  indexed?: boolean;
+}
+
 export interface PostRetirementInputs {
   startingBalances: PostRetirementBuckets;
   retirementAge: number;
@@ -28,9 +50,11 @@ export interface PostRetirementInputs {
   /** Old Age Security (OAS / PSV) in today's CAD, starting ages 65-70. */
   oasMonthly: number;
   oasStartAge: number;
-  /** Optional employer / DB pension (e.g. RREGOP) in today's CAD. */
+  /** Legacy single employer / DB pension (e.g. RREGOP) in today's CAD. */
   pensionMonthly: number;
   pensionStartAge: number;
+  /** Optional list of categorized pensions (supports multiple pensions, bridge end ages, and indexing). */
+  additionalPensions?: AdditionalPension[];
   expectedReturnPct: number;
   cashReturnPct: number;
   inflationPct: number;
@@ -259,7 +283,19 @@ export function runPostRetirementSimulation(inputs: PostRetirementInputs): PostR
 
     const qppReal = age >= inputs.qppStartAge ? Math.max(0, inputs.qppMonthly) * 12 : 0;
     const oasReal = age >= inputs.oasStartAge ? Math.max(0, inputs.oasMonthly) * 12 : 0;
-    const pensionReal = age >= inputs.pensionStartAge ? Math.max(0, inputs.pensionMonthly) * 12 : 0;
+    const legacyPensionReal =
+      age >= inputs.pensionStartAge ? Math.max(0, inputs.pensionMonthly) * 12 : 0;
+    let additionalPensionReal = 0;
+    if (Array.isArray(inputs.additionalPensions)) {
+      for (const p of inputs.additionalPensions) {
+        if (!p || !(p.monthlyAmount > 0)) continue;
+        if (age < p.startAge) continue;
+        if (p.endAge != null && Number.isFinite(p.endAge) && age > p.endAge) continue;
+        const annual = Math.max(0, p.monthlyAmount) * 12;
+        additionalPensionReal += p.indexed === false ? annual / inflFactor : annual;
+      }
+    }
+    const pensionReal = legacyPensionReal + additionalPensionReal;
     const guaranteedIncomeReal = qppReal + oasReal + pensionReal;
 
     // Solve for gross withdrawal needed to hit after-tax spending target
