@@ -11,6 +11,17 @@ const APP_SHELL_URLS = [
   '/icons/shortcut-planner.png',
 ];
 
+const NAV_TIMEOUT_MS = 4000;
+
+function fetchWithTimeout(request, timeoutMs) {
+  if (typeof AbortController === 'undefined') {
+    return fetch(request);
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+}
+
 const OFFLINE_FALLBACK_HTML = `<!doctype html>
 <html lang="en">
   <head>
@@ -120,10 +131,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Network-first for HTML navigation requests, falling back to cached shell or offline page.
+  // Network-first for HTML navigation requests with 4s timeout, falling back to cached shell or offline page.
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetchWithTimeout(request, NAV_TIMEOUT_MS)
         .then((response) => {
           if (response && response.status === 200 && response.type === 'basic') {
             const copy = response.clone();

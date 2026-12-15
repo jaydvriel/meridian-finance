@@ -218,17 +218,45 @@ function buildQuery(params?: Record<string, string | number | boolean | undefine
   return qs ? `?${qs}` : '';
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+const DEFAULT_TIMEOUT_MS = 12_000;
+const LONG_TIMEOUT_MS = 60_000;
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
 
-  const response = await fetch(path, {
-    ...init,
-    headers,
-    credentials: 'include',
-  });
+  const canUseAbort = !init.signal && typeof AbortController !== 'undefined' && timeoutMs > 0;
+  const controller = canUseAbort ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers,
+      credentials: 'include',
+      signal: init.signal ?? controller?.signal,
+    });
+  } catch (err) {
+    if (controller?.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+      throw new ApiError(
+        408,
+        'TIMEOUT',
+        'Server took too long to respond. Check your connection and try again.',
+      );
+    }
+    throw err;
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer);
+    }
+  }
 
   const text = await response.text();
   let parsed: unknown = undefined;
@@ -631,6 +659,7 @@ export const api = {
         {
           method: 'POST',
         },
+        LONG_TIMEOUT_MS,
       ),
     createSnapTradePortalUrl: (req: SnapTradePortalUrlRequest = {}) =>
       request<SnapTradePortalUrlResponse>('/api/connections/snaptrade/portal-url', {
@@ -638,9 +667,13 @@ export const api = {
         body: JSON.stringify(req),
       }),
     syncSnapTrade: () =>
-      request<ConnectionSyncResponse>('/api/connections/snaptrade/sync', {
-        method: 'POST',
-      }),
+      request<ConnectionSyncResponse>(
+        '/api/connections/snaptrade/sync',
+        {
+          method: 'POST',
+        },
+        LONG_TIMEOUT_MS,
+      ),
     autoSyncStatus: () => request<AutoSyncStatusResponse>('/api/connections/auto-sync'),
     updateAutoSync: (req: UpdateAutoSyncConfigRequest) =>
       request<AutoSyncStatusResponse>('/api/connections/auto-sync', {
@@ -648,9 +681,13 @@ export const api = {
         body: JSON.stringify(req),
       }),
     runAutoSyncNow: () =>
-      request<AutoSyncRunResponse>('/api/connections/auto-sync/run', {
-        method: 'POST',
-      }),
+      request<AutoSyncRunResponse>(
+        '/api/connections/auto-sync/run',
+        {
+          method: 'POST',
+        },
+        LONG_TIMEOUT_MS,
+      ),
     remove: (id: string) =>
       request<{ ok?: boolean }>(`/api/connections/${encodeURIComponent(id)}`, {
         method: 'DELETE',
@@ -661,9 +698,13 @@ export const api = {
         body: JSON.stringify(req),
       }),
     confirmImport: (req: ImportConfirmRequest) =>
-      request<ImportConfirmResponse>('/api/connections/import/confirm', {
-        method: 'POST',
-        body: JSON.stringify(req),
-      }),
+      request<ImportConfirmResponse>(
+        '/api/connections/import/confirm',
+        {
+          method: 'POST',
+          body: JSON.stringify(req),
+        },
+        LONG_TIMEOUT_MS,
+      ),
   },
 };

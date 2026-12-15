@@ -54,6 +54,7 @@ export interface AppContextValue {
   currentUser: UserProfile | null;
   profiles: UserProfile[];
   loading: boolean;
+  startupError: string | null;
   refreshKey: number;
   toasts: ToastItem[];
   switchWorkspace: (workspace: Workspace) => Promise<void>;
@@ -61,6 +62,7 @@ export interface AppContextValue {
   toggleTheme: () => Promise<void>;
   togglePrivacyBlur: () => Promise<void>;
   refreshAll: () => Promise<void>;
+  retryStartup: () => Promise<void>;
   unlockPin: (pin: string) => Promise<boolean>;
   loginUser: (username: string, password: string) => Promise<boolean>;
   loginWithPasskey: (username?: string) => Promise<void>;
@@ -126,6 +128,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [currentUser, setCurrentUser] = useState<UserProfile | null>(null);
   const [profiles, setProfiles] = useState<UserProfile[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [startupError, setStartupError] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, number>>(new Map());
@@ -377,6 +380,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [applyStatus, triggerBackgroundAutoSync]);
 
+  const retryStartup = useCallback(async () => {
+    setLoading(true);
+    setStartupError(null);
+    try {
+      const status = await api.system.status();
+      applyStatus(status);
+      setStartupError(null);
+      void triggerBackgroundAutoSync(status);
+    } catch (err) {
+      if (err instanceof ApiError && err.code === 'PIN_LOCKED') {
+        setPinLocked(true);
+        setPinEnabled(true);
+        setStartupError(null);
+      } else {
+        setStartupError(
+          err instanceof Error ? err.message : 'Unable to reach your Meridian server.',
+        );
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, [applyStatus, triggerBackgroundAutoSync]);
+
   // Initial status fetch + auto-sync on app open / browser refresh
   useEffect(() => {
     let active = true;
@@ -385,12 +411,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
         const status = await api.system.status();
         if (active) {
           applyStatus(status);
+          setStartupError(null);
           void triggerBackgroundAutoSync(status);
         }
       } catch (err) {
-        if (active && err instanceof ApiError && err.code === 'PIN_LOCKED') {
+        if (!active) return;
+        if (err instanceof ApiError && err.code === 'PIN_LOCKED') {
           setPinLocked(true);
           setPinEnabled(true);
+          setStartupError(null);
+        } else {
+          setStartupError(
+            err instanceof Error ? err.message : 'Unable to reach your Meridian server.',
+          );
         }
       } finally {
         if (active) setLoading(false);
@@ -615,6 +648,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       currentUser,
       profiles,
       loading,
+      startupError,
       refreshKey,
       toasts,
       switchWorkspace,
@@ -622,6 +656,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleTheme,
       togglePrivacyBlur,
       refreshAll,
+      retryStartup,
       unlockPin,
       loginUser,
       loginWithPasskey,
@@ -650,6 +685,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       currentUser,
       profiles,
       loading,
+      startupError,
       refreshKey,
       toasts,
       switchWorkspace,
@@ -657,6 +693,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       toggleTheme,
       togglePrivacyBlur,
       refreshAll,
+      retryStartup,
       unlockPin,
       loginUser,
       loginWithPasskey,
