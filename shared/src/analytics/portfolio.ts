@@ -664,3 +664,143 @@ export function computeDividendSummary(
     monthlyDividends,
   };
 }
+
+export interface YahooDividendEvent {
+  amount?: number;
+  date?: number;
+}
+
+export function computeTrailingAnnualDividendPerShare(
+  dividends: Record<string, YahooDividendEvent> | undefined | null,
+  nowEpochSec: number = Math.floor(Date.now() / 1000),
+): number {
+  if (!dividends || typeof dividends !== 'object') return 0;
+  const cutoffSec = nowEpochSec - 365 * 24 * 60 * 60;
+  let total = 0;
+  for (const event of Object.values(dividends)) {
+    if (!event || typeof event.amount !== 'number' || !Number.isFinite(event.amount) || event.amount <= 0) {
+      continue;
+    }
+    const ts = typeof event.date === 'number' && Number.isFinite(event.date) ? event.date : null;
+    if (ts !== null && ts < cutoffSec) {
+      continue;
+    }
+    if (ts !== null && ts > nowEpochSec + 7 * 24 * 60 * 60) {
+      continue;
+    }
+    total += event.amount;
+  }
+  return round4(total);
+}
+
+export interface PortfolioPerformer {
+  symbol: string;
+  name: string;
+  unrealizedGainPct: number;
+  unrealizedGainCad: number;
+}
+
+export interface PortfolioInsights {
+  portfolioReturnPct: number;
+  sp500ReturnPct: number | null;
+  tsxReturnPct: number | null;
+  alphaVsSp500Pct: number | null;
+  alphaVsTsxPct: number | null;
+  maxDrawdownPct: number;
+  usdExposurePct: number;
+  bestPerformer: PortfolioPerformer | null;
+  worstPerformer: PortfolioPerformer | null;
+}
+
+export function computePortfolioInsights(
+  performanceSeries: PortfolioPerformancePoint[],
+  holdings: EnrichedHolding[],
+  totalCashUsdCad: number,
+  totalPortfolioCad: number,
+): PortfolioInsights {
+  const latest = performanceSeries.length > 0 ? performanceSeries[performanceSeries.length - 1] : null;
+  const portfolioReturnPct = latest ? round2(latest.portfolioReturnPct) : 0;
+  const sp500ReturnPct =
+    latest && latest.sp500ReturnPct !== null ? round2(latest.sp500ReturnPct) : null;
+  const tsxReturnPct =
+    latest && latest.tsxReturnPct !== null ? round2(latest.tsxReturnPct) : null;
+
+  const alphaVsSp500Pct =
+    sp500ReturnPct !== null ? round2(portfolioReturnPct - sp500ReturnPct) : null;
+  const alphaVsTsxPct =
+    tsxReturnPct !== null ? round2(portfolioReturnPct - tsxReturnPct) : null;
+
+  // Max peak-to-trough drawdown across the visible performance series
+  let peakValue = 0;
+  let maxDrawdownPct = 0;
+  for (const pt of performanceSeries) {
+    if (!Number.isFinite(pt.portfolioValueCad) || pt.portfolioValueCad <= 0) continue;
+    if (pt.portfolioValueCad > peakValue) {
+      peakValue = pt.portfolioValueCad;
+    } else if (peakValue > 0) {
+      const dd = ((pt.portfolioValueCad - peakValue) / peakValue) * 100;
+      if (dd < maxDrawdownPct) {
+        maxDrawdownPct = dd;
+      }
+    }
+  }
+
+  const safeTotal = Number.isFinite(totalPortfolioCad) && totalPortfolioCad > 0 ? totalPortfolioCad : 0;
+  const usdHoldingsCad = holdings
+    .filter((h) => h.currency === 'USD')
+    .reduce((sum, h) => sum + h.marketValueCad, 0);
+  const usdExposureCad = usdHoldingsCad + (Number.isFinite(totalCashUsdCad) ? Math.max(0, totalCashUsdCad) : 0);
+  const usdExposurePct = safeTotal > 0 ? round2((usdExposureCad / safeTotal) * 100) : 0;
+
+  // Aggregate unrealized gain % by symbol for multi-account holdings
+  const bySymbol = new Map<
+    string,
+    { symbol: string; name: string; costBasisCad: number; gainCad: number }
+  >();
+  for (const h of holdings) {
+    const key = h.symbol.toUpperCase();
+    const existing = bySymbol.get(key);
+    if (existing) {
+      existing.costBasisCad += h.costBasisCad;
+      existing.gainCad += h.unrealizedGainCad;
+    } else {
+      bySymbol.set(key, {
+        symbol: h.symbol,
+        name: h.name,
+        costBasisCad: h.costBasisCad,
+        gainCad: h.unrealizedGainCad,
+      });
+    }
+  }
+
+  const performers: PortfolioPerformer[] = Array.from(bySymbol.values())
+    .filter((p) => p.costBasisCad > 0)
+    .map((p) => ({
+      symbol: p.symbol,
+      name: p.name,
+      unrealizedGainCad: round2(p.gainCad),
+      unrealizedGainPct: round2((p.gainCad / p.costBasisCad) * 100),
+    }))
+    .sort((a, b) => b.unrealizedGainPct - a.unrealizedGainPct);
+
+  const bestPerformer = performers.length > 0 ? performers[0] : null;
+  const worstPerformer =
+    performers.length > 1
+      ? performers[performers.length - 1]
+      : performers.length === 1
+        ? null
+        : null;
+
+  return {
+    portfolioReturnPct,
+    sp500ReturnPct,
+    tsxReturnPct,
+    alphaVsSp500Pct,
+    alphaVsTsxPct,
+    maxDrawdownPct: round2(maxDrawdownPct),
+    usdExposurePct,
+    bestPerformer,
+    worstPerformer,
+  };
+}
+

@@ -748,6 +748,33 @@ export interface RefreshQuotesResponse {
   updatedQuotes: MarketQuote[];
   fxRate: number;
   refreshedAt: string;
+  updatedDividendsCount?: number;
+}
+
+export interface ContributionRoomBucket {
+  accountType: 'tfsa' | 'rrsp' | 'fhsa';
+  label: string;
+  annualLimit: number;
+  carryForwardRoom: number;
+  totalRoom: number;
+  ytdContributed: number;
+  remainingRoom: number;
+  utilizationPct: number;
+}
+
+export interface ContributionRoomResponse {
+  taxYear: number;
+  buckets: ContributionRoomBucket[];
+  updatedAt: string;
+}
+
+export interface UpdateContributionRoomRequest {
+  taxYear?: number;
+  buckets: Array<{
+    accountType: 'tfsa' | 'rrsp' | 'fhsa';
+    annualLimit: number;
+    carryForwardRoom: number;
+  }>;
 }
 
 export interface RebalanceCalculateRequest {

@@ -19,23 +19,30 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Calculator,
+  Check,
   ChevronDown,
   ChevronRight,
   Edit3,
   Plus,
   RefreshCw,
   Scale,
+  Search,
   Trash2,
   TrendingUp,
   Upload,
 } from 'lucide-react';
 import {
   computeDividendSummary,
+  computePortfolioInsights,
   computeRebalancePlan,
   getDetailedAssetSlice,
 } from '@shared/analytics/portfolio';
 import type {
+  ContributionRoomResponse,
   CreateHoldingRequest,
   InvestmentsOverviewResponse,
   RebalanceCalculateResponse,
@@ -80,6 +87,17 @@ import './InvestmentsPage.css';
 type PerformanceMode = 'value' | 'benchmark';
 type AllocationAngle = 'account' | 'currency' | 'asset' | 'sector' | 'holdings';
 type RebalanceMode = 'buy_only' | 'full';
+type HoldingsSortKey =
+  | 'symbol'
+  | 'quantity'
+  | 'avgCost'
+  | 'currentPrice'
+  | 'marketValueCad'
+  | 'unrealizedGainCad'
+  | 'actualWeight';
+type SortDirection = 'asc' | 'desc';
+type LowerTab = 'dividends' | 'contribution' | 'activity';
+type ActivityTypeFilter = 'all' | 'buy' | 'sell' | 'dividend' | 'deposit' | 'withdrawal' | 'fee';
 
 const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<TimeRange>> = [
   { value: '1D', label: '1D' },
@@ -360,12 +378,36 @@ export function InvestmentsPage() {
   // Rebalancer state
   const [contributionInput, setContributionInput] = useState<string>('1000');
   const [rebalanceMode, setRebalanceMode] = useState<RebalanceMode>('buy_only');
+  const [rebalanceAccountId, setRebalanceAccountId] = useState<string>('ALL');
   const [draftTargetWeights, setDraftTargetWeights] = useState<Record<string, string>>({});
   const [weightsDirty, setWeightsDirty] = useState<boolean>(false);
   const [savingWeights, setSavingWeights] = useState<boolean>(false);
   const [calculatingTrades, setCalculatingTrades] = useState<boolean>(false);
   const [serverRebalancePlan, setServerRebalancePlan] =
     useState<RebalanceCalculateResponse | null>(null);
+
+  // Holdings table sorting & inline target edit state
+  const [holdingsSort, setHoldingsSort] = useState<{ key: HoldingsSortKey; dir: SortDirection }>({
+    key: 'marketValueCad',
+    dir: 'desc',
+  });
+  const [inlineTargetId, setInlineTargetId] = useState<string | null>(null);
+  const [inlineTargetValue, setInlineTargetValue] = useState<string>('');
+  const [savingInlineTarget, setSavingInlineTarget] = useState<boolean>(false);
+
+  // Lower tabbed section state
+  const [lowerTab, setLowerTab] = useState<LowerTab>('dividends');
+  const [contributionRoom, setContributionRoom] = useState<ContributionRoomResponse | null>(null);
+  const [contributionDraft, setContributionDraft] = useState<
+    Record<'tfsa' | 'rrsp' | 'fhsa', { annualLimit: string; carryForwardRoom: string }>
+  >({
+    tfsa: { annualLimit: '7000', carryForwardRoom: '0' },
+    rrsp: { annualLimit: '0', carryForwardRoom: '0' },
+    fhsa: { annualLimit: '8000', carryForwardRoom: '0' },
+  });
+  const [savingContributionRoom, setSavingContributionRoom] = useState<boolean>(false);
+  const [activitySearch, setActivitySearch] = useState<string>('');
+  const [activityTypeFilter, setActivityTypeFilter] = useState<ActivityTypeFilter>('all');
 
   const overviewSeqRef = useRef(0);
   const loadOverview = useCallback(
@@ -401,8 +443,33 @@ export function InvestmentsPage() {
     [],
   );
 
+  const loadContributionRoom = useCallback(async () => {
+    try {
+      const resp = await api.investments.getContributionRoom();
+      setContributionRoom(resp);
+      const nextDraft: Record<
+        'tfsa' | 'rrsp' | 'fhsa',
+        { annualLimit: string; carryForwardRoom: string }
+      > = {
+        tfsa: { annualLimit: '7000', carryForwardRoom: '0' },
+        rrsp: { annualLimit: '0', carryForwardRoom: '0' },
+        fhsa: { annualLimit: '8000', carryForwardRoom: '0' },
+      };
+      for (const b of resp.buckets) {
+        nextDraft[b.accountType] = {
+          annualLimit: String(b.annualLimit),
+          carryForwardRoom: String(b.carryForwardRoom),
+        };
+      }
+      setContributionDraft(nextDraft);
+    } catch {
+      // Non-blocking: lower tab gracefully shows fallback if unavailable
+    }
+  }, []);
+
   useEffect(() => {
     setAccountFilter('ALL');
+    setRebalanceAccountId('ALL');
   }, [workspace]);
 
   useEffect(() => {
@@ -413,7 +480,14 @@ export function InvestmentsPage() {
     ) {
       setAccountFilter('ALL');
     }
-  }, [data, accountFilter]);
+    if (
+      data &&
+      rebalanceAccountId !== 'ALL' &&
+      !data.investmentAccounts.some((a) => a.id === rebalanceAccountId)
+    ) {
+      setRebalanceAccountId('ALL');
+    }
+  }, [data, accountFilter, rebalanceAccountId]);
 
   useEffect(() => {
     const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
@@ -421,7 +495,17 @@ export function InvestmentsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [range, customFrom, customTo, refreshKey, workspace]);
 
-  // Sync draft target weights per symbol whenever holdings refresh
+  useEffect(() => {
+    void loadContributionRoom();
+  }, [loadContributionRoom, refreshKey, workspace]);
+
+  const rebalanceScopedHoldings = useMemo(() => {
+    if (!data) return [];
+    if (rebalanceAccountId === 'ALL') return data.holdings;
+    return data.holdings.filter((h) => h.accountId === rebalanceAccountId);
+  }, [data, rebalanceAccountId]);
+
+  // Sync draft target weights per symbol whenever holdings or rebalance account scope refresh
   const symbolHoldingSummary = useMemo(() => {
     if (!data) return [];
     const map = new Map<
@@ -436,7 +520,7 @@ export function InvestmentsPage() {
       }
     >();
 
-    for (const h of data.holdings) {
+    for (const h of rebalanceScopedHoldings) {
       const existing = map.get(h.symbol);
       if (existing) {
         existing.holdings.push(h);
@@ -454,7 +538,7 @@ export function InvestmentsPage() {
       }
     }
     return Array.from(map.values());
-  }, [data]);
+  }, [data, rebalanceScopedHoldings]);
 
   useEffect(() => {
     const nextWeights: Record<string, string> = {};
@@ -495,12 +579,12 @@ export function InvestmentsPage() {
   }, [contributionInput]);
 
   const liveRebalancePlan = useMemo<RebalanceCalculateResponse | null>(() => {
-    if (!data || data.holdings.length === 0) return null;
+    if (!data || rebalanceScopedHoldings.length === 0) return null;
     if (!weightsDirty && serverRebalancePlan) {
       return serverRebalancePlan;
     }
     return computeRebalancePlan(
-      data.holdings,
+      rebalanceScopedHoldings,
       quotesBySymbol,
       parsedContributionCad,
       rebalanceMode === 'full',
@@ -509,6 +593,7 @@ export function InvestmentsPage() {
     );
   }, [
     data,
+    rebalanceScopedHoldings,
     quotesBySymbol,
     parsedContributionCad,
     rebalanceMode,
@@ -517,15 +602,46 @@ export function InvestmentsPage() {
     serverRebalancePlan,
   ]);
 
+  const portfolioInsights = useMemo(() => {
+    if (!data) return null;
+    const totalCashUsdCad = data.investmentAccounts
+      .filter((a) => !a.isHidden && a.currency === 'USD' && a.balance > 0)
+      .reduce((sum, a) => sum + a.balance * data.fxRate, 0);
+    return computePortfolioInsights(
+      data.performanceSeries,
+      data.holdings,
+      totalCashUsdCad,
+      data.totalPortfolioCad,
+    );
+  }, [data]);
+
   const dividendSummary = useMemo(() => {
     if (!data) return null;
     return computeDividendSummary(data.activities, data.holdings, data.fxRate);
+  }, [data]);
+
+  const dividendHoldings = useMemo(() => {
+    if (!data) return [];
+    return [...data.holdings]
+      .filter((h) => h.estimatedAnnualDividendCad > 0 || h.annualDividendPerShare > 0)
+      .sort((a, b) => b.estimatedAnnualDividendCad - a.estimatedAnnualDividendCad);
   }, [data]);
 
   const recentDividends = useMemo(() => {
     if (!data) return [];
     return data.activities.filter((a) => a.type === 'dividend').slice(0, 5);
   }, [data]);
+
+  const filteredActivities = useMemo(() => {
+    if (!data) return [];
+    const q = activitySearch.trim().toLowerCase();
+    return data.activities.filter((act) => {
+      if (activityTypeFilter !== 'all' && act.type !== activityTypeFilter) return false;
+      if (!q) return true;
+      const hay = `${act.symbol ?? ''} ${act.description} ${act.type}`.toLowerCase();
+      return hay.includes(q);
+    });
+  }, [data, activitySearch, activityTypeFilter]);
 
   const allocationSlices = useMemo<
     Array<{ key: string; label: string; detail?: string; valueCad: number; pct: number }>
@@ -696,11 +812,51 @@ export function InvestmentsPage() {
     return data.investmentAccounts.some((a) => a.id === accountFilter) ? accountFilter : 'ALL';
   }, [data, accountFilter]);
 
+  const toggleHoldingsSort = (key: HoldingsSortKey) => {
+    setHoldingsSort((prev) =>
+      prev.key === key
+        ? { key, dir: prev.dir === 'asc' ? 'desc' : 'asc' }
+        : { key, dir: key === 'symbol' ? 'asc' : 'desc' },
+    );
+  };
+
+  const renderSortIcon = (key: HoldingsSortKey) => {
+    if (holdingsSort.key !== key) {
+      return <ArrowUpDown size={12} className="sort-icon" aria-hidden="true" />;
+    }
+    return holdingsSort.dir === 'asc' ? (
+      <ArrowUp size={12} className="sort-icon is-active" aria-hidden="true" />
+    ) : (
+      <ArrowDown size={12} className="sort-icon is-active" aria-hidden="true" />
+    );
+  };
+
   const filteredHoldings = useMemo(() => {
     if (!data) return [];
-    if (effectiveAccountFilter === 'ALL') return data.holdings;
-    return data.holdings.filter((h) => h.accountId === effectiveAccountFilter);
-  }, [data, effectiveAccountFilter]);
+    const base =
+      effectiveAccountFilter === 'ALL'
+        ? data.holdings
+        : data.holdings.filter((h) => h.accountId === effectiveAccountFilter);
+    const mult = holdingsSort.dir === 'asc' ? 1 : -1;
+    return [...base].sort((a, b) => {
+      switch (holdingsSort.key) {
+        case 'symbol':
+          return a.symbol.localeCompare(b.symbol) * mult;
+        case 'quantity':
+          return (a.quantity - b.quantity) * mult;
+        case 'avgCost':
+          return (a.avgCost - b.avgCost) * mult;
+        case 'currentPrice':
+          return (a.currentPrice - b.currentPrice) * mult;
+        case 'marketValueCad':
+          return (a.marketValueCad - b.marketValueCad) * mult;
+        case 'unrealizedGainCad':
+          return (a.unrealizedGainCad - b.unrealizedGainCad) * mult;
+        case 'actualWeight':
+          return (a.actualWeight - b.actualWeight) * mult;
+      }
+    });
+  }, [data, effectiveAccountFilter, holdingsSort]);
 
   const filteredCashAccounts = useMemo(() => {
     if (!data) return [];
@@ -886,9 +1042,17 @@ export function InvestmentsPage() {
   const handleRefreshQuotes = async () => {
     setRefreshingQuotes(true);
     try {
-      await api.investments.refreshQuotes();
+      const resp = await api.investments.refreshQuotes();
       await loadOverview(range, false);
       await refreshAll();
+      if (resp.updatedDividendsCount && resp.updatedDividendsCount > 0) {
+        notify(
+          `Quotes refreshed · synced trailing dividends for ${resp.updatedDividendsCount} ${
+            resp.updatedDividendsCount === 1 ? 'holding' : 'holdings'
+          }`,
+          'success',
+        );
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to refresh market quotes', 'error');
     } finally {
@@ -1091,6 +1255,7 @@ export function InvestmentsPage() {
         const calc = await api.investments.calculateRebalance({
           contributionCad: parsedContributionCad,
           allowSells: rebalanceMode === 'full',
+          accountId: rebalanceAccountId === 'ALL' ? null : rebalanceAccountId,
         });
         setServerRebalancePlan(calc);
       } catch (calcErr) {
@@ -1126,11 +1291,94 @@ export function InvestmentsPage() {
     setServerRebalancePlan(null);
   };
 
+  const handleApplyTargetPreset = (preset: 'equal' | 'current' | 'clear') => {
+    if (symbolHoldingSummary.length === 0) return;
+    const next: Record<string, string> = {};
+    if (preset === 'clear') {
+      for (const entry of symbolHoldingSummary) {
+        next[entry.symbol] = '0';
+      }
+    } else if (preset === 'equal') {
+      const n = symbolHoldingSummary.length;
+      const base = Math.floor((100 / n) * 10) / 10;
+      let running = 0;
+      symbolHoldingSummary.forEach((entry, idx) => {
+        if (idx === n - 1) {
+          next[entry.symbol] = String(Math.max(0, Math.round((100 - running) * 10) / 10));
+        } else {
+          next[entry.symbol] = String(base);
+          running += base;
+        }
+      });
+    } else {
+      const totalVal = symbolHoldingSummary.reduce((sum, e) => sum + e.currentValueCad, 0);
+      let running = 0;
+      symbolHoldingSummary.forEach((entry, idx) => {
+        if (idx === symbolHoldingSummary.length - 1) {
+          next[entry.symbol] = String(Math.max(0, Math.round((100 - running) * 10) / 10));
+        } else {
+          const pct = totalVal > 0 ? Math.round((entry.currentValueCad / totalVal) * 1000) / 10 : 0;
+          next[entry.symbol] = String(pct);
+          running += pct;
+        }
+      });
+    }
+    setDraftTargetWeights(next);
+    setWeightsDirty(true);
+    setServerRebalancePlan(null);
+  };
+
+  const handleInlineTargetSave = async (holdingId: string) => {
+    const parsed = Number(inlineTargetValue);
+    if (!Number.isFinite(parsed) || parsed < 0 || parsed > 100) {
+      notify('Target weight must be between 0% and 100%', 'warning');
+      return;
+    }
+    setSavingInlineTarget(true);
+    try {
+      await api.investments.updateTargetWeights({
+        weights: [{ holdingId, targetWeight: Math.round(parsed * 100) / 100 }],
+      });
+      setInlineTargetId(null);
+      await loadOverview(range, false);
+      notify('Updated holding target weight', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update target weight', 'error');
+    } finally {
+      setSavingInlineTarget(false);
+    }
+  };
+
+  const handleSaveContributionRoom = async () => {
+    setSavingContributionRoom(true);
+    try {
+      const buckets: Array<{
+        accountType: 'tfsa' | 'rrsp' | 'fhsa';
+        annualLimit: number;
+        carryForwardRoom: number;
+      }> = (['tfsa', 'rrsp', 'fhsa'] as const).map((accountType) => ({
+        accountType,
+        annualLimit: Math.max(0, Number(contributionDraft[accountType].annualLimit) || 0),
+        carryForwardRoom: Math.max(0, Number(contributionDraft[accountType].carryForwardRoom) || 0),
+      }));
+      const saved = await api.investments.saveContributionRoom({
+        taxYear: contributionRoom?.taxYear,
+        buckets,
+      });
+      setContributionRoom(saved);
+      notify('Saved registered contribution room', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save contribution room', 'error');
+    } finally {
+      setSavingContributionRoom(false);
+    }
+  };
+
   const handleCalculateTrades = async () => {
     if (!data) return;
     if (weightsDirty) {
       const plan = computeRebalancePlan(
-        data.holdings,
+        rebalanceScopedHoldings,
         quotesBySymbol,
         parsedContributionCad,
         rebalanceMode === 'full',
@@ -1147,6 +1395,7 @@ export function InvestmentsPage() {
       const plan = await api.investments.calculateRebalance({
         contributionCad: parsedContributionCad,
         allowSells: rebalanceMode === 'full',
+        accountId: rebalanceAccountId === 'ALL' ? null : rebalanceAccountId,
       });
       setServerRebalancePlan(plan);
       notify('Rebalance trade plan updated', 'success');
@@ -1261,6 +1510,101 @@ export function InvestmentsPage() {
         </div>
       ) : data ? (
         <>
+          {/* Portfolio Insights & Risk Strip */}
+          {portfolioInsights ? (
+            <section className="portfolio-insights-strip" aria-label="Portfolio analytics and risk insights">
+              <div className="insight-pill-card">
+                <span className="insight-label">Alpha vs. S&amp;P 500 ({range})</span>
+                <span
+                  className={`insight-value tabular-nums ${
+                    portfolioInsights.alphaVsSp500Pct === null
+                      ? 'text-muted'
+                      : portfolioInsights.alphaVsSp500Pct > 0
+                        ? 'text-positive'
+                        : portfolioInsights.alphaVsSp500Pct < 0
+                          ? 'text-negative'
+                          : ''
+                  }`}
+                >
+                  {portfolioInsights.alphaVsSp500Pct === null
+                    ? '—'
+                    : formatPct(portfolioInsights.alphaVsSp500Pct, true, 2)}
+                </span>
+              </div>
+
+              <div className="insight-pill-card">
+                <span className="insight-label">Alpha vs. TSX ({range})</span>
+                <span
+                  className={`insight-value tabular-nums ${
+                    portfolioInsights.alphaVsTsxPct === null
+                      ? 'text-muted'
+                      : portfolioInsights.alphaVsTsxPct > 0
+                        ? 'text-positive'
+                        : portfolioInsights.alphaVsTsxPct < 0
+                          ? 'text-negative'
+                          : ''
+                  }`}
+                >
+                  {portfolioInsights.alphaVsTsxPct === null
+                    ? '—'
+                    : formatPct(portfolioInsights.alphaVsTsxPct, true, 2)}
+                </span>
+              </div>
+
+              <div className="insight-pill-card">
+                <span className="insight-label">Max Drawdown ({range})</span>
+                <span
+                  className={`insight-value tabular-nums ${
+                    portfolioInsights.maxDrawdownPct < 0 ? 'text-negative' : ''
+                  }`}
+                >
+                  {formatPct(portfolioInsights.maxDrawdownPct, false, 2)}
+                </span>
+              </div>
+
+              <div className="insight-pill-card">
+                <span className="insight-label">USD Exposure</span>
+                <span className="insight-value tabular-nums">
+                  {formatPct(portfolioInsights.usdExposurePct, false, 1)}
+                </span>
+              </div>
+
+              {portfolioInsights.bestPerformer ? (
+                <Link
+                  to={`/stocks?symbol=${encodeURIComponent(portfolioInsights.bestPerformer.symbol)}`}
+                  className="insight-pill-card insight-pill-link"
+                >
+                  <span className="insight-label">Top Performer</span>
+                  <span className="insight-value tabular-nums text-positive">
+                    {portfolioInsights.bestPerformer.symbol}{' '}
+                    {formatPct(portfolioInsights.bestPerformer.unrealizedGainPct, true, 1)}
+                  </span>
+                </Link>
+              ) : null}
+
+              {portfolioInsights.worstPerformer ? (
+                <Link
+                  to={`/stocks?symbol=${encodeURIComponent(portfolioInsights.worstPerformer.symbol)}`}
+                  className="insight-pill-card insight-pill-link"
+                >
+                  <span className="insight-label">Lagging Position</span>
+                  <span
+                    className={`insight-value tabular-nums ${
+                      portfolioInsights.worstPerformer.unrealizedGainPct < 0
+                        ? 'text-negative'
+                        : portfolioInsights.worstPerformer.unrealizedGainPct > 0
+                          ? 'text-positive'
+                          : ''
+                    }`}
+                  >
+                    {portfolioInsights.worstPerformer.symbol}{' '}
+                    {formatPct(portfolioInsights.worstPerformer.unrealizedGainPct, true, 1)}
+                  </span>
+                </Link>
+              ) : null}
+            </section>
+          ) : null}
+
           {/* Performance Chart & Multi-Angle Allocation */}
           <section className="investments-top-grid">
             <div className="card">
@@ -2092,14 +2436,77 @@ export function InvestmentsPage() {
               <table className="data-table">
                 <thead>
                   <tr>
-                    <th>Symbol</th>
+                    <th>
+                      <button
+                        type="button"
+                        className="sortable-th-btn"
+                        onClick={() => toggleHoldingsSort('symbol')}
+                      >
+                        <span>Symbol</span>
+                        {renderSortIcon('symbol')}
+                      </button>
+                    </th>
                     <th>Security &amp; Account</th>
-                    <th className="num">Shares</th>
-                    <th className="num">Avg Cost</th>
-                    <th className="num">Live Price</th>
-                    <th className="num">Market Value</th>
-                    <th className="num">Unrealized G/L</th>
-                    <th className="num">Weight / Target</th>
+                    <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('quantity')}
+                      >
+                        <span>Shares</span>
+                        {renderSortIcon('quantity')}
+                      </button>
+                    </th>
+                    <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('avgCost')}
+                      >
+                        <span>Avg Cost</span>
+                        {renderSortIcon('avgCost')}
+                      </button>
+                    </th>
+                    <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('currentPrice')}
+                      >
+                        <span>Live Price</span>
+                        {renderSortIcon('currentPrice')}
+                      </button>
+                    </th>
+                    <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('marketValueCad')}
+                      >
+                        <span>Market Value</span>
+                        {renderSortIcon('marketValueCad')}
+                      </button>
+                    </th>
+                    <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('unrealizedGainCad')}
+                      >
+                        <span>Unrealized G/L</span>
+                        {renderSortIcon('unrealizedGainCad')}
+                      </button>
+                    </th>
+                    <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('actualWeight')}
+                      >
+                        <span>Weight / Target</span>
+                        {renderSortIcon('actualWeight')}
+                      </button>
+                    </th>
                     <th className="num">Actions</th>
                   </tr>
                 </thead>
@@ -2113,6 +2520,13 @@ export function InvestmentsPage() {
                   ) : (
                     filteredHoldings.map((h) => {
                       const isExpanded = expandedHoldingId === h.id;
+                      const isBest =
+                        portfolioInsights?.bestPerformer?.symbol.toUpperCase() ===
+                        h.symbol.toUpperCase();
+                      const isWorst =
+                        portfolioInsights?.worstPerformer?.symbol.toUpperCase() ===
+                        h.symbol.toUpperCase();
+                      const isEditingTarget = inlineTargetId === h.id;
                       const dayTone =
                         h.dayChangePct > 0
                           ? 'text-positive'
@@ -2136,7 +2550,9 @@ export function InvestmentsPage() {
                       return (
                         <Fragment key={h.id}>
                           <tr
-                            className={`holding-row-clickable${isExpanded ? ' is-expanded' : ''}`}
+                            className={`holding-row-clickable${isExpanded ? ' is-expanded' : ''}${
+                              isBest ? ' is-top-performer' : isWorst ? ' is-worst-performer' : ''
+                            }`}
                             onClick={() =>
                               setExpandedHoldingId((prev) => (prev === h.id ? null : h.id))
                             }
@@ -2150,7 +2566,14 @@ export function InvestmentsPage() {
                                   ) : (
                                     <ChevronRight size={14} className="holding-chevron" aria-hidden="true" />
                                   )}
-                                  <span className="holding-ticker">{h.symbol}</span>
+                                  <Link
+                                    to={`/stocks?symbol=${encodeURIComponent(h.symbol)}`}
+                                    className="holding-ticker holding-ticker-link"
+                                    onClick={(e) => e.stopPropagation()}
+                                    title={`Open ${h.symbol} in Stocks`}
+                                  >
+                                    {h.symbol}
+                                  </Link>
                                 </span>
                                 <span className="holding-meta-line">
                                   {getAssetClassLabel(h.assetClass)} · {h.sector}
@@ -2211,9 +2634,53 @@ export function InvestmentsPage() {
                                 <span className="tabular-nums">
                                   {formatPct(h.actualWeight, false, 1)}
                                 </span>
-                                <span className={`holding-sub-num tabular-nums ${driftTone}`}>
-                                  Target {formatPct(h.targetWeight, false, 1)}
-                                </span>
+                                {isEditingTarget ? (
+                                  <div
+                                    className="inline-target-edit"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <input
+                                      type="number"
+                                      min="0"
+                                      max="100"
+                                      step="0.1"
+                                      className="input input-sm tabular-nums inline-target-input"
+                                      aria-label={`Target weight for ${h.symbol}`}
+                                      value={inlineTargetValue}
+                                      autoFocus
+                                      onChange={(e) => setInlineTargetValue(e.target.value)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          void handleInlineTargetSave(h.id);
+                                        } else if (e.key === 'Escape') {
+                                          setInlineTargetId(null);
+                                        }
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-icon btn-sm"
+                                      aria-label={`Save target weight for ${h.symbol}`}
+                                      disabled={savingInlineTarget}
+                                      onClick={() => void handleInlineTargetSave(h.id)}
+                                    >
+                                      <Check size={13} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className={`holding-target-edit-btn holding-sub-num tabular-nums ${driftTone}`}
+                                    title={`Click to edit ${h.symbol} target weight`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setInlineTargetId(h.id);
+                                      setInlineTargetValue(String(Math.round(h.targetWeight * 100) / 100));
+                                    }}
+                                  >
+                                    Target {formatPct(h.targetWeight, false, 1)}
+                                  </button>
+                                )}
                               </div>
                             </td>
                             <td className="num">
@@ -2518,6 +2985,24 @@ export function InvestmentsPage() {
                 </div>
 
                 <div className="row-sm row-wrap">
+                  {data.investmentAccounts.length > 1 ? (
+                    <select
+                      className="select select-sm rebalance-account-select"
+                      aria-label="Scope rebalance to account"
+                      value={rebalanceAccountId}
+                      onChange={(e) => {
+                        setRebalanceAccountId(e.target.value);
+                        setServerRebalancePlan(null);
+                      }}
+                    >
+                      <option value="ALL">All Accounts</option>
+                      {data.investmentAccounts.map((acct) => (
+                        <option key={acct.id} value={acct.id}>
+                          {acct.name} ({acct.currency})
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
                   <StatusBadge
                     dot
                     tone={isTargetSumValid ? 'positive' : 'warning'}
@@ -2540,6 +3025,31 @@ export function InvestmentsPage() {
               </div>
 
               <div className="card-body">
+                <div className="rebalance-preset-bar">
+                  <span className="rebalance-preset-label">Target Presets</span>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => handleApplyTargetPreset('equal')}
+                  >
+                    Equal Weight
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => handleApplyTargetPreset('current')}
+                  >
+                    Match Current
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => handleApplyTargetPreset('clear')}
+                  >
+                    Clear
+                  </button>
+                </div>
+
                 <div className="rebalance-controls">
                   <div className="rebalance-control-group">
                     <div className="field rebalance-cash-field">
@@ -2798,29 +3308,58 @@ export function InvestmentsPage() {
             </section>
           ) : null}
 
-          {/* Dividend Income Tracker */}
-          {dividendSummary ? (
-            <section className="card">
-              <div className="card-header">
-                <div>
-                  <h2 className="card-title title-with-info">
-                    <span>Dividend Income Tracker</span>
-                    <InfoTooltip
-                      ariaLabel="About Dividend Income Tracker chart"
-                      title="Dividend Income Tracker"
-                      description="Tracks monthly dividend distributions converted to CAD across your registered and non-registered accounts."
-                    />
-                  </h2>
-                  <p className="card-subtitle">
-                    Monthly CAD-equivalent distributions across TFSA, RRSP, FHSA, and Non-Registered accounts
-                  </p>
-                </div>
+          {/* Lower Tabbed Section: Dividend Tracker | Contribution Room | Activity Log */}
+          <section className="card">
+            <div className="card-header investments-lower-header">
+              <div className="investments-lower-tabs" role="tablist" aria-label="Portfolio details tabs">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={lowerTab === 'dividends'}
+                  className={`lower-tab-btn${lowerTab === 'dividends' ? ' is-active' : ''}`}
+                  onClick={() => setLowerTab('dividends')}
+                >
+                  Dividend Tracker
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={lowerTab === 'contribution'}
+                  className={`lower-tab-btn${lowerTab === 'contribution' ? ' is-active' : ''}`}
+                  onClick={() => setLowerTab('contribution')}
+                >
+                  Contribution Room
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={lowerTab === 'activity'}
+                  className={`lower-tab-btn${lowerTab === 'activity' ? ' is-active' : ''}`}
+                  onClick={() => setLowerTab('activity')}
+                >
+                  Activity Log
+                  <span className="lower-tab-count tabular-nums">{data.activities.length}</span>
+                </button>
+              </div>
+
+              {lowerTab === 'dividends' && dividendSummary ? (
                 <StatusBadge
                   tone="positive"
                   label={`Portfolio Yield ${formatPct(dividendSummary.portfolioYieldPct, false, 2)}`}
                 />
-              </div>
+              ) : lowerTab === 'contribution' ? (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={savingContributionRoom}
+                  onClick={() => void handleSaveContributionRoom()}
+                >
+                  {savingContributionRoom ? 'Saving…' : 'Save Limits'}
+                </button>
+              ) : null}
+            </div>
 
+            {lowerTab === 'dividends' && dividendSummary ? (
               <div className="card-body dividend-layout">
                 <div>
                   <div className="dividend-metrics-grid">
@@ -2861,6 +3400,55 @@ export function InvestmentsPage() {
                     </div>
                   </div>
 
+                  {dividendHoldings.length > 0 ? (
+                    <div className="dividend-holdings-wrap">
+                      <div className="micro-label" style={{ marginBottom: 8 }}>
+                        Per-Holding Dividend Yield &amp; Annual Payout
+                      </div>
+                      <div className="table-wrap">
+                        <table className="data-table">
+                          <thead>
+                            <tr>
+                              <th>Symbol</th>
+                              <th className="num">Annual / Share</th>
+                              <th className="num">Yield</th>
+                              <th className="num">Est. Annual (CAD)</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {dividendHoldings.map((h) => (
+                              <tr key={h.id}>
+                                <td>
+                                  <Link
+                                    to={`/stocks?symbol=${encodeURIComponent(h.symbol)}`}
+                                    className="holding-ticker holding-ticker-link"
+                                  >
+                                    {h.symbol}
+                                  </Link>
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={h.annualDividendPerShare} currency={h.currency} />
+                                </td>
+                                <td className="num tabular-nums">
+                                  {formatPct(
+                                    h.marketValueCad > 0
+                                      ? (h.estimatedAnnualDividendCad / h.marketValueCad) * 100
+                                      : 0,
+                                    false,
+                                    2,
+                                  )}
+                                </td>
+                                <td className="num">
+                                  <MoneyText amount={h.estimatedAnnualDividendCad} currency="CAD" />
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  ) : null}
+
                   {recentDividends.length > 0 ? (
                     <div className="dividend-recent-list">
                       <div className="micro-label" style={{ marginBottom: 8 }}>
@@ -2873,7 +3461,7 @@ export function InvestmentsPage() {
                               <span style={{ fontWeight: 500, fontSize: '0.84375rem' }}>
                                 {act.symbol ?? 'Dividend'} · {formatDate(act.date, 'medium')}
                               </span>
-                              <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                              <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
                                 {act.description}
                               </span>
                             </div>
@@ -2894,7 +3482,7 @@ export function InvestmentsPage() {
                 <div>
                   <div className="row-between" style={{ marginBottom: 12 }}>
                     <span className="micro-label">Monthly Dividend Cashflow (CAD)</span>
-                    <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                    <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
                       {dividendSummary.monthlyDividends.length} months tracked
                     </span>
                   </div>
@@ -2903,7 +3491,7 @@ export function InvestmentsPage() {
                     <EmptyState
                       compact
                       title="No dividend distributions recorded yet"
-                      description="Import NBDB activity CSVs or sync SnapTrade to plot historical monthly dividend cashflows."
+                      description="Import brokerage activity CSVs or sync SnapTrade to plot historical monthly dividend cashflows."
                     />
                   ) : (
                     <div className="dividend-chart-wrap">
@@ -2951,8 +3539,212 @@ export function InvestmentsPage() {
                   )}
                 </div>
               </div>
-            </section>
-          ) : null}
+            ) : lowerTab === 'contribution' ? (
+              <div className="card-body">
+                <p className="card-subtitle" style={{ marginBottom: 16 }}>
+                  {contributionRoom?.taxYear ?? 2026} Canadian registered account limits. YTD contributions are
+                  auto-summed from deposit entries in your TFSA, RRSP, and FHSA activity logs.
+                </p>
+                <div className="contribution-room-grid">
+                  {(['tfsa', 'rrsp', 'fhsa'] as const).map((accountType) => {
+                    const bucket = contributionRoom?.buckets.find((b) => b.accountType === accountType);
+                    const draft = contributionDraft[accountType];
+                    const annualLimit = Math.max(0, Number(draft.annualLimit) || 0);
+                    const carryForward = Math.max(0, Number(draft.carryForwardRoom) || 0);
+                    const totalRoom = annualLimit + carryForward;
+                    const ytdContributed = bucket?.ytdContributed ?? 0;
+                    const remainingRoom = totalRoom - ytdContributed;
+                    const utilPct =
+                      totalRoom > 0 ? Math.min(100, (ytdContributed / totalRoom) * 100) : 0;
+                    const isOver = remainingRoom < 0;
+                    const label = accountType.toUpperCase();
+
+                    return (
+                      <div key={accountType} className="contribution-room-card">
+                        <div className="row-between">
+                          <span className="contribution-room-title">{label}</span>
+                          <StatusBadge
+                            tone={isOver ? 'negative' : utilPct >= 90 ? 'warning' : 'positive'}
+                            label={
+                              isOver
+                                ? `Over by ${formatCurrency(Math.abs(remainingRoom), 'CAD')}`
+                                : `${formatCurrency(remainingRoom, 'CAD')} left`
+                            }
+                          />
+                        </div>
+
+                        <div className="contribution-progress-track" aria-label={`${label} contribution progress`}>
+                          <div
+                            className={`contribution-progress-fill${isOver ? ' is-over' : ''}`}
+                            style={{ width: `${utilPct}%` }}
+                          />
+                        </div>
+
+                        <div className="contribution-room-stats">
+                          <div className="contribution-stat-row">
+                            <span>YTD Contributed</span>
+                            <MoneyText amount={ytdContributed} currency="CAD" />
+                          </div>
+                          <div className="contribution-stat-row">
+                            <span>Total Room</span>
+                            <MoneyText amount={totalRoom} currency="CAD" />
+                          </div>
+                        </div>
+
+                        <div className="contribution-room-inputs">
+                          <label className="field">
+                            <span className="field-label">{contributionRoom?.taxYear ?? 2026} Limit (CAD)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="input input-sm tabular-nums"
+                              value={draft.annualLimit}
+                              onChange={(e) =>
+                                setContributionDraft((prev) => ({
+                                  ...prev,
+                                  [accountType]: {
+                                    ...prev[accountType],
+                                    annualLimit: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                          </label>
+                          <label className="field">
+                            <span className="field-label">Carry-Forward (CAD)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="input input-sm tabular-nums"
+                              value={draft.carryForwardRoom}
+                              onChange={(e) =>
+                                setContributionDraft((prev) => ({
+                                  ...prev,
+                                  [accountType]: {
+                                    ...prev[accountType],
+                                    carryForwardRoom: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                          </label>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (
+              <div className="card-body">
+                <div className="activity-log-toolbar">
+                  <div className="activity-search-wrap">
+                    <Search size={15} className="activity-search-icon" aria-hidden="true" />
+                    <input
+                      type="text"
+                      className="input input-sm activity-search-input"
+                      placeholder="Search symbol or description…"
+                      aria-label="Search investment activities"
+                      value={activitySearch}
+                      onChange={(e) => setActivitySearch(e.target.value)}
+                    />
+                  </div>
+
+                  <div className="activity-filter-pills" role="group" aria-label="Filter activities by type">
+                    {(
+                      [
+                        ['all', 'All'],
+                        ['buy', 'Buy'],
+                        ['sell', 'Sell'],
+                        ['dividend', 'Dividend'],
+                        ['deposit', 'Deposit'],
+                        ['withdrawal', 'Withdrawal'],
+                        ['fee', 'Fee'],
+                      ] as const
+                    ).map(([value, label]) => (
+                      <button
+                        key={value}
+                        type="button"
+                        className={`btn btn-sm ${
+                          activityTypeFilter === value ? 'btn-secondary' : 'btn-ghost'
+                        }`}
+                        onClick={() => setActivityTypeFilter(value)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {filteredActivities.length === 0 ? (
+                  <EmptyState
+                    compact
+                    title="No matching investment activities"
+                    description="Try clearing the search query or selecting a different activity type."
+                  />
+                ) : (
+                  <div className="table-wrap">
+                    <table className="data-table">
+                      <thead>
+                        <tr>
+                          <th>Date</th>
+                          <th>Type</th>
+                          <th>Symbol</th>
+                          <th>Description</th>
+                          <th className="num">Qty</th>
+                          <th className="num">Price</th>
+                          <th className="num">Amount</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {filteredActivities.map((act) => (
+                          <tr key={act.id}>
+                            <td className="tabular-nums">{formatDate(act.date, 'medium')}</td>
+                            <td>
+                              <span className="activity-type-pill">{act.type}</span>
+                            </td>
+                            <td>
+                              {act.symbol ? (
+                                <Link
+                                  to={`/stocks?symbol=${encodeURIComponent(act.symbol)}`}
+                                  className="holding-ticker holding-ticker-link"
+                                >
+                                  {act.symbol}
+                                </Link>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </td>
+                            <td className="activity-desc-cell">{act.description}</td>
+                            <td className="num tabular-nums">
+                              {act.quantity !== null ? formatNumber(act.quantity, act.quantity % 1 === 0 ? 0 : 4) : '—'}
+                            </td>
+                            <td className="num">
+                              {act.price !== null ? (
+                                <MoneyText amount={act.price} currency={act.currency} />
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </td>
+                            <td className="num">
+                              <MoneyText
+                                amount={act.amount}
+                                currency={act.currency}
+                                showCurrencyCode={act.currency === 'USD'}
+                                signed={act.type === 'dividend' || act.type === 'deposit'}
+                                colorize={act.type === 'dividend' || act.type === 'deposit'}
+                              />
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
         </>
       ) : null}
 

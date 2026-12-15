@@ -11,6 +11,10 @@ import {
   enrichHoldings,
   toCad,
 } from '@shared/index';
+import {
+  computePortfolioInsights,
+  computeTrailingAnnualDividendPerShare,
+} from '@shared/analytics/portfolio';
 import type {
   Account,
   BenchmarkPoint,
@@ -865,5 +869,118 @@ describe('computePerformanceSeries short ranges (1D & 1W)', () => {
     expect(oneWeek.map((p) => p.date)).toEqual(['2026-12-04', '2026-12-10', '2026-12-11']);
   });
 });
+
+describe('computeTrailingAnnualDividendPerShare', () => {
+  it('sums positive dividend events within the trailing 365 days', () => {
+    const nowSec = Math.floor(Date.UTC(2026, 11, 15) / 1000);
+    const daysAgo = (d: number) => nowSec - d * 24 * 60 * 60;
+
+    const total = computeTrailingAnnualDividendPerShare(
+      {
+        old: { amount: 0.5, date: daysAgo(400) },
+        q1: { amount: 0.25, date: daysAgo(300) },
+        q2: { amount: 0.25, date: daysAgo(210) },
+        q3: { amount: 0.3, date: daysAgo(120) },
+        q4: { amount: 0.3, date: daysAgo(30) },
+        bad: { amount: -1, date: daysAgo(10) },
+      },
+      nowSec,
+    );
+    expect(total).toBeCloseTo(1.1, 4);
+  });
+
+  it('returns 0 for missing or empty dividends map', () => {
+    expect(computeTrailingAnnualDividendPerShare(undefined)).toBe(0);
+    expect(computeTrailingAnnualDividendPerShare({})).toBe(0);
+  });
+});
+
+describe('computePortfolioInsights', () => {
+  it('computes alpha, max drawdown, USD exposure, and top/lagging performers', () => {
+    const series = [
+      {
+        date: '2026-01-01',
+        portfolioValueCad: 10000,
+        contributionsCad: 10000,
+        portfolioReturnPct: 0,
+        sp500ReturnPct: 0,
+        tsxReturnPct: 0,
+      },
+      {
+        date: '2026-02-01',
+        portfolioValueCad: 12000,
+        contributionsCad: 10000,
+        portfolioReturnPct: 20,
+        sp500ReturnPct: 10,
+        tsxReturnPct: 8,
+      },
+      {
+        date: '2026-03-01',
+        portfolioValueCad: 9600,
+        contributionsCad: 10000,
+        portfolioReturnPct: -4,
+        sp500ReturnPct: 5,
+        tsxReturnPct: -1,
+      },
+    ];
+
+    const holdings = enrichHoldings(
+      [
+        {
+          id: 'h1',
+          workspace: 'demo',
+          accountId: 'a1',
+          symbol: 'AAPL',
+          name: 'Apple',
+          quantity: 10,
+          avgCost: 100,
+          currency: 'USD',
+          assetClass: 'equity',
+          sector: 'Technology',
+          geography: 'US',
+          targetWeight: 50,
+          annualDividendPerShare: 1,
+          source: 'manual',
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        },
+        {
+          id: 'h2',
+          workspace: 'demo',
+          accountId: 'a1',
+          symbol: 'XEQT.TO',
+          name: 'iShares XEQT',
+          quantity: 100,
+          avgCost: 30,
+          currency: 'CAD',
+          assetClass: 'equity',
+          sector: 'Broad Market',
+          geography: 'Global',
+          targetWeight: 50,
+          annualDividendPerShare: 0.6,
+          source: 'manual',
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      {
+        AAPL: { symbol: 'AAPL', name: 'Apple', price: 150, previousClose: 145, changePct: 3.4, currency: 'USD', assetType: 'equity', source: 'yahoo', fetchedAt: '' },
+        'XEQT.TO': { symbol: 'XEQT.TO', name: 'iShares XEQT', price: 27, previousClose: 28, changePct: -3.5, currency: 'CAD', assetType: 'etf', source: 'yahoo', fetchedAt: '' },
+      },
+      { a1: { id: 'a1', workspace: 'demo', institution: 'Test', name: 'TFSA', mask: null, accountClass: 'investment', subtype: 'tfsa', currency: 'CAD', balance: 0, creditLimit: null, apr: null, minimumPayment: null, isHidden: false, externalAccountId: null, connectionId: null, lastSyncedAt: null, createdAt: '', updatedAt: '' } },
+      1.4,
+    );
+
+    const insights = computePortfolioInsights(series, holdings, 0, 2100 + 2700);
+    expect(insights.portfolioReturnPct).toBe(-4);
+    expect(insights.alphaVsSp500Pct).toBe(-9);
+    expect(insights.alphaVsTsxPct).toBe(-3);
+    expect(insights.maxDrawdownPct).toBe(-20);
+    expect(insights.usdExposurePct).toBeCloseTo((2100 / 4800) * 100, 1);
+    expect(insights.bestPerformer?.symbol).toBe('AAPL');
+    expect(insights.worstPerformer?.symbol).toBe('XEQT.TO');
+  });
+});
+
 
 

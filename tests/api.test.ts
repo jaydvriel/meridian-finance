@@ -1039,6 +1039,82 @@ describe('Meridian Backend API & Services', () => {
       expect(untagged.auditSummary?.okayCount).toBe(2);
       expect(untagged.auditSummary?.okayCad).toBeCloseTo(43.53, 2);
     });
+
+    it('supports GET and PUT /api/investments/contribution-room with 2026 defaults and YTD deposit auto-sum', async () => {
+      const initial = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as {
+        taxYear: number;
+        buckets: Array<{
+          accountType: string;
+          annualLimit: number;
+          carryForwardRoom: number;
+          ytdContributed: number;
+          remainingRoom: number;
+        }>;
+      };
+
+      const tfsa = initial.buckets.find((b) => b.accountType === 'tfsa');
+      const fhsa = initial.buckets.find((b) => b.accountType === 'fhsa');
+      const rrsp = initial.buckets.find((b) => b.accountType === 'rrsp');
+      expect(tfsa?.annualLimit).toBe(7000);
+      expect(fhsa?.annualLimit).toBe(8000);
+      expect(rrsp?.annualLimit).toBe(0);
+      const baselineTfsaYtd = tfsa?.ytdContributed ?? 0;
+
+      // Seed a TFSA deposit in the current tax year inside the active workspace
+      const statusRes = await request(app).get('/api/system/status').expect(200);
+      const activeWorkspace = statusRes.body.activeWorkspace as string;
+      const acctRes = await request(app)
+        .post('/api/accounts')
+        .send({
+          institution: 'Test Broker',
+          name: 'My TFSA',
+          accountClass: 'investment',
+          subtype: 'tfsa',
+          currency: 'CAD',
+          balance: 1500,
+        })
+        .expect(201);
+      const acctId = acctRes.body.account.id as string;
+
+      db.prepare(
+        `INSERT INTO investment_activities
+          (id, workspace, account_id, date, type, symbol, description, quantity, price, amount, currency, fees, source, created_at)
+         VALUES (?, ?, ?, ?, 'deposit', NULL, 'TFSA contribution', NULL, NULL, 1500, 'CAD', 0, 'manual', ?)`,
+      ).run('act-tfsa-1', activeWorkspace, acctId, `${initial.taxYear}-02-15`, new Date().toISOString());
+
+      const updated = (
+        await request(app)
+          .put('/api/investments/contribution-room')
+          .send({
+            taxYear: initial.taxYear,
+            buckets: [
+              { accountType: 'tfsa', annualLimit: 7000, carryForwardRoom: 5000 },
+              { accountType: 'rrsp', annualLimit: 18000, carryForwardRoom: 2000 },
+              { accountType: 'fhsa', annualLimit: 8000, carryForwardRoom: 0 },
+            ],
+          })
+          .expect(200)
+      ).body as {
+        taxYear: number;
+        buckets: Array<{
+          accountType: string;
+          totalRoom: number;
+          ytdContributed: number;
+          remainingRoom: number;
+        }>;
+      };
+
+      const updatedTfsa = updated.buckets.find((b) => b.accountType === 'tfsa');
+      expect(updatedTfsa?.totalRoom).toBe(12000);
+      expect(updatedTfsa?.ytdContributed).toBeCloseTo(baselineTfsaYtd + 1500, 2);
+      expect(updatedTfsa?.remainingRoom).toBeCloseTo(12000 - (baselineTfsaYtd + 1500), 2);
+
+      const updatedRrsp = updated.buckets.find((b) => b.accountType === 'rrsp');
+      expect(updatedRrsp?.totalRoom).toBe(20000);
+      expect(updatedRrsp?.remainingRoom).toBeCloseTo(20000 - (rrsp?.ytdContributed ?? 0), 2);
+    });
   });
 });
 

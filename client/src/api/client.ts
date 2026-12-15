@@ -28,6 +28,7 @@ import type {
   ConnectionSyncResponse,
   SetCategoryMonthLimitRequest,
   ConnectionsListResponse,
+  ContributionRoomResponse,
   CreateAccountRequest,
   CreateBudgetCategoryRequest,
   CreateHoldingRequest,
@@ -85,6 +86,7 @@ import type {
   UpdateAccountRequest,
   UpdateAutoSyncConfigRequest,
   UpdateBudgetCategoryRequest,
+  UpdateContributionRoomRequest,
   UpdateHoldingRequest,
   UpdatePlanningScenarioRequest,
   UpdateRecurringItemRequest,
@@ -709,6 +711,13 @@ export const api = {
       }),
     updateTargetWeights: (req: UpdateTargetWeightsRequest) =>
       request<{ ok?: boolean; updated?: number }>('/api/investments/target-weights', {
+        method: 'PUT',
+        body: JSON.stringify(req),
+      }),
+    getContributionRoom: () =>
+      request<ContributionRoomResponse>('/api/investments/contribution-room'),
+    saveContributionRoom: (req: UpdateContributionRoomRequest) =>
+      request<ContributionRoomResponse>('/api/investments/contribution-room', {
         method: 'PUT',
         body: JSON.stringify(req),
       }),

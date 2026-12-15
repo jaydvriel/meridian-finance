@@ -2,6 +2,10 @@ import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
 import type { RefreshQuotesResponse } from '@shared/types/api';
 import type { Currency, MarketQuote, Workspace } from '@shared/types/finance';
+import {
+  computeTrailingAnnualDividendPerShare,
+  type YahooDividendEvent,
+} from '@shared/analytics/portfolio';
 
 export interface EffectiveFxRate {
   rate: number;
@@ -163,6 +167,9 @@ interface YahooChartResponse {
           close?: Array<number | null>;
         }>;
       };
+      events?: {
+        dividends?: Record<string, YahooDividendEvent>;
+      };
     }>;
   };
 }
@@ -231,13 +238,14 @@ export async function refreshMarketQuotesAndBenchmarks(
   // 3. Fetch Yahoo Finance chart endpoints in parallel with graceful fallback
   const yahooResults = await Promise.allSettled(
     symbolTargets.map(async (target) => {
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(target.symbol)}?range=1y&interval=1d`;
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(target.symbol)}?range=1y&interval=1d&events=div`;
       const data = await fetchJsonWithTimeout<YahooChartResponse>(url);
       return { target, data };
     }),
   );
 
   // 4. Persist any successful updates inside a transaction
+  let updatedDividendsCount = 0;
   runInTransaction(db, () => {
     const upsertQuoteStmt = db.prepare(`
       INSERT INTO market_quotes
@@ -280,6 +288,14 @@ export async function refreshMarketQuotesAndBenchmarks(
       INSERT INTO benchmark_history (symbol, date, close)
       VALUES (?, ?, ?)
       ON CONFLICT(symbol, date) DO UPDATE SET close = excluded.close
+    `);
+
+    const updateHoldingDivStmt = db.prepare(`
+      UPDATE holdings
+      SET annual_dividend_per_share = ?, updated_at = ?
+      WHERE workspace = ?
+        AND UPPER(symbol) = UPPER(?)
+        AND (annual_dividend_per_share = 0 OR source != 'manual')
     `);
 
     for (const settled of yahooResults) {
@@ -349,6 +365,12 @@ export async function refreshMarketQuotesAndBenchmarks(
         for (const pt of validCloses) {
           upsertBenchStmt.run(target.symbol, pt.date, pt.close);
         }
+      } else if (!target.symbol.startsWith('^') && target.assetType !== 'fx') {
+        const trailingDiv = computeTrailingAnnualDividendPerShare(chartResult.events?.dividends);
+        if (trailingDiv > 0) {
+          const divResult = updateHoldingDivStmt.run(trailingDiv, now, workspace, target.symbol);
+          updatedDividendsCount += Number(divResult.changes);
+        }
       }
     }
   });
@@ -366,5 +388,6 @@ export async function refreshMarketQuotesAndBenchmarks(
     updatedQuotes: quoteRows.map(mapQuoteRow),
     fxRate: getEffectiveFxRate(db).rate,
     refreshedAt: now,
+    updatedDividendsCount,
   };
 }
