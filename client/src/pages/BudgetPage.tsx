@@ -2157,6 +2157,14 @@ export function BudgetPage() {
                             onChange={(e) =>
                               setSplitDraft((prev) => ({ ...prev, needs: e.target.value }))
                             }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && draftValid) {
+                                e.preventDefault();
+                                saveSplitEditor();
+                              } else if (e.key === 'Escape') {
+                                setEditingSplit(false);
+                              }
+                            }}
                           />
                         </label>
                         <label className="split-editor-field">
@@ -2172,6 +2180,14 @@ export function BudgetPage() {
                             onChange={(e) =>
                               setSplitDraft((prev) => ({ ...prev, wants: e.target.value }))
                             }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && draftValid) {
+                                e.preventDefault();
+                                saveSplitEditor();
+                              } else if (e.key === 'Escape') {
+                                setEditingSplit(false);
+                              }
+                            }}
                           />
                         </label>
                         <label className="split-editor-field">
@@ -2187,6 +2203,14 @@ export function BudgetPage() {
                             onChange={(e) =>
                               setSplitDraft((prev) => ({ ...prev, savings: e.target.value }))
                             }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && draftValid) {
+                                e.preventDefault();
+                                saveSplitEditor();
+                              } else if (e.key === 'Escape') {
+                                setEditingSplit(false);
+                              }
+                            }}
                           />
                         </label>
                         <span
