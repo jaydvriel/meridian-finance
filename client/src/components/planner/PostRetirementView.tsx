@@ -1119,7 +1119,7 @@ export function PostRetirementView({
               </p>
             </div>
           </div>
-          <div className="table-scroll">
+          <div className="table-wrap">
             <table className="data-table">
               <thead>
                 <tr>
