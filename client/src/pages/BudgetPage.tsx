@@ -1858,7 +1858,7 @@ export function BudgetPage() {
                   ? 100
                   : 0;
             const expectedTrackPct = Math.min(100, Math.max(0, monthPacing.elapsedPct));
-            const tagAnchorPct = Math.min(82, Math.max(18, expectedTrackPct));
+            const tagAnchorPct = Math.min(88, Math.max(12, expectedTrackPct));
             const remainingBudget = round2(totalBudgeted - totalSpent);
 
             const periodDayLabel = customRange
