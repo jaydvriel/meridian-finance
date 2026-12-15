@@ -14,7 +14,10 @@ import type {
   BulkAuditResponse,
   BulkCategorizeRequest,
   BulkCategorizeResponse,
+  CopyMonthLimitsRequest,
+  CopyMonthLimitsResponse,
   ConnectionSyncResponse,
+  SetCategoryMonthLimitRequest,
   ConnectionsListResponse,
   CreateAccountRequest,
   CreateBudgetCategoryRequest,
@@ -523,6 +526,19 @@ export const api = {
     deleteCategory: (id: string) =>
       request<{ ok?: boolean }>(`/api/budget/categories/${encodeURIComponent(id)}`, {
         method: 'DELETE',
+      }),
+    setCategoryMonthLimit: (id: string, req: SetCategoryMonthLimitRequest) =>
+      request<{ ok: boolean; categoryId: string; month: string; monthlyLimit: number }>(
+        `/api/budget/categories/${encodeURIComponent(id)}/limit`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(req),
+        },
+      ),
+    copyMonthLimits: (req: CopyMonthLimitsRequest) =>
+      request<CopyMonthLimitsResponse>('/api/budget/limits/copy-month', {
+        method: 'POST',
+        body: JSON.stringify(req),
       }),
     createRecurring: (req: CreateRecurringItemRequest) =>
       request<{ item: RecurringItem }>('/api/budget/recurring', {

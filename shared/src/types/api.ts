@@ -478,6 +478,16 @@ export interface BudgetCategoryStatus extends BudgetCategory {
   spentCad: number;
   remainingCad: number;
   utilizationPct: number;
+  hasLimitOverride?: boolean;
+  prevMonthSpentCad?: number;
+  momDeltaPct?: number | null;
+}
+
+export interface BudgetSixMonthTrendPoint {
+  month: string;
+  label: string;
+  budgetedCad: number;
+  spentCad: number;
 }
 
 export interface BudgetOverviewResponse {
@@ -494,6 +504,24 @@ export interface BudgetOverviewResponse {
   monthlyRecurringTotalCad: number;
   savingsGoals: SavingsGoal[];
   auditSummary?: AuditTagSummary;
+  sixMonthTrend?: BudgetSixMonthTrendPoint[];
+}
+
+export interface SetCategoryMonthLimitRequest {
+  month: string;
+  monthlyLimit: number;
+  applyAsDefault?: boolean;
+}
+
+export interface CopyMonthLimitsRequest {
+  fromMonth: string;
+  toMonth: string;
+}
+
+export interface CopyMonthLimitsResponse {
+  fromMonth: string;
+  toMonth: string;
+  copiedCount: number;
 }
 
 export interface UpsertSalaryProfileRequest {

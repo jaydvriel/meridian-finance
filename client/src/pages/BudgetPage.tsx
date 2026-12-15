@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Calculator,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Pencil,
   Plus,
+  Search,
   Sparkles,
   Trash2,
   X,
@@ -49,6 +51,7 @@ import {
   StatusBadge,
   type StatusTone,
 } from '../components/ui';
+import { BudgetSixMonthChart } from '../components/budget/BudgetSixMonthChart';
 import { useApp } from '../context/AppContext';
 import {
   formatDate,
@@ -499,7 +502,35 @@ function formatMonthsToGoal(months: number): string {
   return rem === 0 ? `${years} yr` : `${years} yr ${rem} mo`;
 }
 
+type BudgetTab = 'overview' | 'categories' | 'bills' | 'salary';
 type CategoryFilter = 'all' | 'needs' | 'wants' | 'savings';
+type CategoryStatusFilter = 'all' | 'over' | 'watch';
+
+const BUDGET_TABS: Array<{ id: BudgetTab; label: string }> = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'categories', label: 'Categories' },
+  { id: 'bills', label: 'Bills & Goals' },
+  { id: 'salary', label: 'Salary' },
+];
+
+const SINGLE_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+function isSingleMonthPeriod(period: string): boolean {
+  return SINGLE_MONTH_RE.test(period);
+}
+
+function shiftMonthYYYYMM(ym: string, deltaMonths: number): string {
+  const [y, m] = ym.split('-').map(Number);
+  const dt = new Date(Date.UTC(y!, m! - 1 + deltaMonths, 1));
+  return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
+}
+
+function parseBudgetTab(raw: string | null): BudgetTab {
+  if (raw === 'categories' || raw === 'bills' || raw === 'salary' || raw === 'overview') {
+    return raw;
+  }
+  return 'overview';
+}
 
 interface SalaryDraft {
   name: string;
@@ -584,7 +615,29 @@ export function BudgetPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Category UI state
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = parseBudgetTab(searchParams.get('tab'));
+  const setActiveTab = useCallback(
+    (tab: BudgetTab) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          if (tab === 'overview') {
+            next.delete('tab');
+          } else {
+            next.set('tab', tab);
+          }
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
+  const [categorySearch, setCategorySearch] = useState<string>('');
+  const [categoryStatusFilter, setCategoryStatusFilter] = useState<CategoryStatusFilter>('all');
+  const [copyingLimits, setCopyingLimits] = useState<boolean>(false);
   const [inlineLimitId, setInlineLimitId] = useState<string | null>(null);
   const [inlineLimitValue, setInlineLimitValue] = useState<string>('');
   const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
@@ -948,16 +1001,51 @@ export function BudgetPage() {
         roots.push(cat);
       }
     }
+
+    const q = categorySearch.trim().toLowerCase();
+    const matchesSearch = (cat: (typeof base)[number]) =>
+      !q || cat.name.toLowerCase().includes(q);
+    const matchesStatus = (cat: (typeof base)[number]) => {
+      if (categoryStatusFilter === 'all') return true;
+      const pacingStatus =
+        'pacingStatus' in cat
+          ? (cat as Partial<PacingBudgetCategoryStatus>).pacingStatus
+          : undefined;
+      if (categoryStatusFilter === 'over') {
+        return cat.remainingCad < 0 || cat.utilizationPct > 100 || pacingStatus === 'over';
+      }
+      // 'watch'
+      return (
+        pacingStatus === 'watch' ||
+        (cat.utilizationPct >= 80 && cat.utilizationPct <= 100)
+      );
+    };
+    const matchesBoth = (cat: (typeof base)[number]) =>
+      matchesSearch(cat) && matchesStatus(cat);
+
+    const isFiltered = Boolean(q) || categoryStatusFilter !== 'all';
     const ordered: typeof base = [];
     for (const root of roots) {
-      ordered.push(root);
-      const children = childrenByParent.get(root.id);
-      if (children) {
-        ordered.push(...children);
+      const children = childrenByParent.get(root.id) ?? [];
+      if (!isFiltered) {
+        ordered.push(root, ...children);
+        continue;
+      }
+      const rootMatches = matchesBoth(root);
+      const matchingChildren = children.filter(matchesBoth);
+      if (rootMatches) {
+        // When root matches search/status, keep its matching children (or all children if only search matched root name).
+        const keepChildren =
+          categoryStatusFilter === 'all' && q && root.name.toLowerCase().includes(q)
+            ? children
+            : matchingChildren;
+        ordered.push(root, ...keepChildren);
+      } else if (matchingChildren.length > 0) {
+        ordered.push(root, ...matchingChildren);
       }
     }
     return ordered;
-  }, [categoryFilter, overview]);
+  }, [categoryFilter, categorySearch, categoryStatusFilter, overview]);
 
   const filteredCategoryTotals = useMemo(() => {
     const multiplier = getPeriodLimitMultiplier(month, defaultAsOfDate);
@@ -1269,14 +1357,38 @@ export function BudgetPage() {
     }
     setSavingInlineId(catId);
     try {
-      await api.budget.updateCategory(catId, { monthlyLimit: round2(parsed) });
+      const value = round2(parsed);
+      if (isSingleMonthPeriod(month)) {
+        await api.budget.setCategoryMonthLimit(catId, { month, monthlyLimit: value });
+        notify(`Saved limit for ${formatDate(month, 'short')}.`, 'success');
+      } else {
+        await api.budget.updateCategory(catId, { monthlyLimit: value });
+        notify('Category limit updated.', 'success');
+      }
       setInlineLimitId(null);
-      notify('Category limit updated.', 'success');
       await loadBudgetData(month);
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to update category limit', 'error');
     } finally {
       setSavingInlineId(null);
+    }
+  };
+
+  const handleCopyLastMonthLimits = async () => {
+    if (!isSingleMonthPeriod(month)) return;
+    const fromMonth = shiftMonthYYYYMM(month, -1);
+    setCopyingLimits(true);
+    try {
+      const res = await api.budget.copyMonthLimits({ fromMonth, toMonth: month });
+      notify(
+        `Copied ${res.copiedCount} ${res.copiedCount === 1 ? 'limit' : 'limits'} from ${formatDate(fromMonth, 'short')}.`,
+        'success',
+      );
+      await loadBudgetData(month);
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to copy last month limits', 'error');
+    } finally {
+      setCopyingLimits(false);
     }
   };
 
@@ -1675,6 +1787,24 @@ export function BudgetPage() {
         </div>
       </div>
 
+      <div className="budget-phase-tabs" role="tablist" aria-label="Budget sections">
+        {BUDGET_TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              className={`budget-phase-tab${isActive ? ' is-active' : ''}`}
+              onClick={() => setActiveTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
       {error ? (
         <div className="card">
           <div className="card-body row-between row-wrap">
@@ -1709,6 +1839,8 @@ export function BudgetPage() {
         </div>
       ) : overview ? (
         <>
+          {activeTab === 'overview' ? (
+          <>
           {/* First-Glance Budget Pace Slider */}
           {(() => {
             const customRange = parseCustomRangePeriod(month);
@@ -2461,7 +2593,12 @@ export function BudgetPage() {
             </section>
           ) : null}
 
+          <BudgetSixMonthChart data={overview.sixMonthTrend ?? []} />
+          </>
+          ) : null}
+
           {/* Monthly Category Budgets */}
+          {activeTab === 'categories' ? (
           <section className="card" aria-labelledby="categories-heading">
             <div className="card-header">
               <div>
@@ -2620,6 +2757,47 @@ export function BudgetPage() {
               </div>
             ) : null}
 
+            <div className="budget-cat-toolbar" role="region" aria-label="Category search and quick filters">
+              <div className="budget-cat-search-wrap">
+                <Search size={14} className="budget-cat-search-icon" aria-hidden="true" />
+                <input
+                  type="search"
+                  className="input input-sm budget-cat-search"
+                  placeholder="Search categories…"
+                  value={categorySearch}
+                  onChange={(e) => setCategorySearch(e.target.value)}
+                  aria-label="Search categories"
+                />
+              </div>
+
+              <div className="budget-status-pills" role="group" aria-label="Filter categories by status">
+                {(['all', 'over', 'watch'] as const).map((statusKey) => (
+                  <button
+                    key={statusKey}
+                    type="button"
+                    className={`budget-status-pill${categoryStatusFilter === statusKey ? ' is-active' : ''}${statusKey === 'over' ? ' is-over' : statusKey === 'watch' ? ' is-watch' : ''}`}
+                    aria-pressed={categoryStatusFilter === statusKey}
+                    onClick={() => setCategoryStatusFilter(statusKey)}
+                  >
+                    {statusKey === 'all' ? 'All' : statusKey === 'over' ? 'Over' : 'Watch'}
+                  </button>
+                ))}
+              </div>
+
+              {isSingleMonthPeriod(month) ? (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm budget-copy-month-btn"
+                  onClick={() => void handleCopyLastMonthLimits()}
+                  disabled={copyingLimits}
+                  title={`Copy effective limits from ${formatDate(shiftMonthYYYYMM(month, -1), 'short')} to ${formatDate(month, 'short')}`}
+                >
+                  <Copy size={13} aria-hidden="true" />
+                  <span>{copyingLimits ? 'Copying…' : 'Copy Last Month'}</span>
+                </button>
+              ) : null}
+            </div>
+
             {visibleCategories.length === 0 ? (
               <EmptyState
                 compact
@@ -2702,6 +2880,25 @@ export function BudgetPage() {
                               tone={getBucketTone(cat.bucket)}
                               label={getBucketLabel(cat.bucket)}
                             />
+                            {cat.hasLimitOverride ? (
+                              <span
+                                className="budget-saved-pill"
+                                title={`Custom limit saved for ${formatDate(month, 'short')}`}
+                              >
+                                Saved
+                              </span>
+                            ) : null}
+                            {cat.momDeltaPct !== null &&
+                            cat.momDeltaPct !== undefined &&
+                            Number.isFinite(cat.momDeltaPct) ? (
+                              <span
+                                className={`budget-mom-pill${cat.momDeltaPct > 0 ? ' is-up' : cat.momDeltaPct < 0 ? ' is-down' : ''}`}
+                                title="Change vs previous month spending"
+                              >
+                                {cat.momDeltaPct > 0 ? '▲' : cat.momDeltaPct < 0 ? '▼' : '·'}{' '}
+                                {Math.abs(cat.momDeltaPct).toFixed(0)}%
+                              </span>
+                            ) : null}
                           </button>
 
                           <div className="budget-cat-numbers">
@@ -2982,8 +3179,11 @@ export function BudgetPage() {
               </>
             )}
           </section>
+          ) : null}
 
           {/* Recurring Bills & Subscriptions */}
+          {activeTab === 'bills' ? (
+          <>
           <section className="card" aria-labelledby="recurring-heading">
             <div className="card-header">
               <div>
@@ -3285,8 +3485,11 @@ export function BudgetPage() {
               )}
             </div>
           </section>
+          </>
+          ) : null}
 
           {/* Salary & Paycheque Studio */}
+          {activeTab === 'salary' ? (
           <section className="card" aria-labelledby="salary-studio-heading">
             <div className="card-header">
               <div>
@@ -3480,6 +3683,7 @@ export function BudgetPage() {
               )}
             </div>
           </section>
+          ) : null}
 
         </>
       ) : null}

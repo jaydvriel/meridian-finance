@@ -22,7 +22,12 @@ import type {
   TransactionBucket,
   Workspace,
 } from '@shared/types/finance';
-import type { AutoDetectRecurringResponse, BudgetOverviewResponse } from '@shared/types/api';
+import type {
+  AutoDetectRecurringResponse,
+  BudgetOverviewResponse,
+  BudgetSixMonthTrendPoint,
+  CopyMonthLimitsResponse,
+} from '@shared/types/api';
 
 function mapSalaryProfileRow(row: Record<string, unknown>): SalaryProfile {
   let deductions: SalaryDeduction[] = [];
@@ -244,6 +249,101 @@ const createGoalSchema = z.object({
 
 const updateGoalSchema = createGoalSchema.partial();
 
+const yearMonthRegex = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+const setCategoryMonthLimitSchema = z.object({
+  month: z.string().regex(yearMonthRegex, 'Expected YYYY-MM format'),
+  monthlyLimit: z.number().finite().min(0).max(1_000_000),
+  applyAsDefault: z.boolean().optional(),
+});
+
+const copyMonthLimitsSchema = z.object({
+  fromMonth: z.string().regex(yearMonthRegex, 'Expected YYYY-MM format'),
+  toMonth: z.string().regex(yearMonthRegex, 'Expected YYYY-MM format'),
+});
+
+const SHORT_MONTH_NAMES = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function shiftYearMonth(ym: string, deltaMonths: number): string {
+  const [yStr, mStr] = ym.split('-');
+  const total = Number(yStr) * 12 + (Number(mStr) - 1) + deltaMonths;
+  const targetYear = Math.floor(total / 12);
+  const targetMonth = (((total % 12) + 12) % 12) + 1;
+  return `${targetYear}-${String(targetMonth).padStart(2, '0')}`;
+}
+
+function formatMonthShortLabel(ym: string): string {
+  const [yStr, mStr] = ym.split('-');
+  const mIdx = Number(mStr) - 1;
+  const shortMonth = SHORT_MONTH_NAMES[mIdx] ?? ym;
+  return `${shortMonth} '${yStr.slice(-2)}`;
+}
+
+function loadMonthLimitOverrides(
+  db: DatabaseSync,
+  workspace: Workspace,
+): Map<string, Map<string, number>> {
+  // key: month -> (categoryId -> monthlyLimit)
+  const byMonth = new Map<string, Map<string, number>>();
+  const rows = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(
+        `SELECT category_id, month, monthly_limit FROM budget_category_limits WHERE workspace = ?`,
+      )
+      .all(workspace) as Record<string, unknown>[],
+  );
+  for (const row of rows) {
+    const m = String(row.month);
+    const catId = String(row.category_id);
+    const limit = Number(row.monthly_limit) || 0;
+    let catMap = byMonth.get(m);
+    if (!catMap) {
+      catMap = new Map<string, number>();
+      byMonth.set(m, catMap);
+    }
+    catMap.set(catId, limit);
+  }
+  return byMonth;
+}
+
+function applyMonthOverrides(
+  categories: BudgetCategory[],
+  month: string,
+  overridesByMonth: Map<string, Map<string, number>>,
+): BudgetCategory[] {
+  const catMap = overridesByMonth.get(month);
+  if (!catMap || catMap.size === 0) return categories;
+  return categories.map((cat) => {
+    const override = catMap.get(cat.id);
+    return override !== undefined ? { ...cat, monthlyLimit: override } : cat;
+  });
+}
+
+function listMonthsInRange(startYm: string, endYm: string): string[] {
+  const result: string[] = [];
+  let cursor = startYm;
+  let guard = 0;
+  while (cursor <= endYm && guard < 120) {
+    result.push(cursor);
+    cursor = shiftYearMonth(cursor, 1);
+    guard += 1;
+  }
+  return result;
+}
+
 export function createBudgetRouter(db: DatabaseSync): Router {
   const router = Router();
 
@@ -260,13 +360,58 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     const salaryProfile = salaryRow ? mapSalaryProfileRow(salaryRow) : null;
     const salarySummary = computeSalarySummary(salaryProfile);
 
-    const categories = normalizeRows<Record<string, unknown>>(
+    const baseCategories = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
           `SELECT * FROM budget_categories WHERE workspace = ? ORDER BY sort_order ASC, name ASC`,
         )
         .all(workspace) as Record<string, unknown>[],
     ).map(mapBudgetCategoryRow);
+
+    const overridesByMonth = loadMonthLimitOverrides(db, workspace);
+
+    const customRangeMatch = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(month);
+    const isYtdPeriod = !customRangeMatch && /^\d{4}-YTD$/i.test(month);
+    const isYearPeriod = !customRangeMatch && /^\d{4}$/.test(month);
+    const isSingleMonth = yearMonthRegex.test(month);
+
+    let effectiveCategories = baseCategories;
+    const overrideFlags = new Map<string, boolean>();
+    if (isSingleMonth) {
+      const catMap = overridesByMonth.get(month);
+      effectiveCategories = baseCategories.map((cat) => {
+        const override = catMap?.get(cat.id);
+        if (override !== undefined) {
+          overrideFlags.set(cat.id, true);
+          return { ...cat, monthlyLimit: override };
+        }
+        return cat;
+      });
+    } else if (isYearPeriod || isYtdPeriod) {
+      const yearStr = month.slice(0, 4);
+      const endYm = isYtdPeriod ? asOfDate.slice(0, 7) : `${yearStr}-12`;
+      const includedMonths = listMonthsInRange(`${yearStr}-01`, endYm);
+      if (includedMonths.length > 0) {
+        effectiveCategories = baseCategories.map((cat) => {
+          let sum = 0;
+          let hasAny = false;
+          for (const m of includedMonths) {
+            const ov = overridesByMonth.get(m)?.get(cat.id);
+            if (ov !== undefined) {
+              hasAny = true;
+              sum += ov;
+            } else {
+              sum += cat.monthlyLimit;
+            }
+          }
+          if (hasAny) {
+            overrideFlags.set(cat.id, true);
+            return { ...cat, monthlyLimit: round2(sum / includedMonths.length) };
+          }
+          return cat;
+        });
+      }
+    }
 
     const transactions = normalizeRows<Record<string, unknown>>(
       db.prepare(`SELECT * FROM transactions WHERE workspace = ?`).all(workspace) as Record<
@@ -290,10 +435,61 @@ export function createBudgetRouter(db: DatabaseSync): Router {
 
     const budgetSummary = computeMonthlyBudgetSummary(
       effectiveTransactions,
-      categories,
+      effectiveCategories,
       month,
       asOfDate,
     );
+
+    // Determine anchor month for MoM deltas and 6-month trend
+    const anchorMonth = isSingleMonth
+      ? month
+      : customRangeMatch
+        ? customRangeMatch[2]!.slice(0, 7)
+        : isYearPeriod
+          ? `${month.slice(0, 4)}-12`
+          : asOfDate.slice(0, 7);
+
+    const prevMonth = shiftYearMonth(anchorMonth, -1);
+    const prevMonthSummary = computeMonthlyBudgetSummary(
+      effectiveTransactions,
+      applyMonthOverrides(baseCategories, prevMonth, overridesByMonth),
+      prevMonth,
+      asOfDate,
+    );
+    const prevSpentByCatId = new Map<string, number>();
+    for (const prevCat of prevMonthSummary.categories) {
+      prevSpentByCatId.set(prevCat.id, prevCat.spentCad);
+    }
+
+    const enrichedCategories = budgetSummary.categories.map((cat) => {
+      const prevSpent = round2(prevSpentByCatId.get(cat.id) ?? 0);
+      const momDeltaPct =
+        prevSpent > 0 ? round2(((cat.spentCad - prevSpent) / prevSpent) * 100) : null;
+      return {
+        ...cat,
+        hasLimitOverride: Boolean(overrideFlags.get(cat.id)),
+        prevMonthSpentCad: prevSpent,
+        momDeltaPct,
+      };
+    });
+
+    const sixMonthTrend: BudgetSixMonthTrendPoint[] = [];
+    for (let offset = -5; offset <= 0; offset += 1) {
+      const trendYm = shiftYearMonth(anchorMonth, offset);
+      const trendCats = applyMonthOverrides(baseCategories, trendYm, overridesByMonth);
+      const trendSummary = computeMonthlyBudgetSummary(
+        effectiveTransactions,
+        trendCats,
+        trendYm,
+        asOfDate,
+      );
+      sixMonthTrend.push({
+        month: trendYm,
+        label: formatMonthShortLabel(trendYm),
+        budgetedCad: round2(trendSummary.totalBudgetedCad),
+        spentCad: round2(trendSummary.totalSpentCad),
+      });
+    }
 
     const recurringItems = normalizeRows<Record<string, unknown>>(
       db
@@ -315,9 +511,6 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         .all(workspace) as Record<string, unknown>[],
     ).map(mapSavingsGoalRow);
 
-    const customRangeMatch = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(month);
-    const isYtdPeriod = !customRangeMatch && /^\d{4}-YTD$/i.test(month);
-    const isYearPeriod = !customRangeMatch && /^\d{4}$/.test(month);
     const periodPrefix = isYearPeriod || isYtdPeriod ? `${month.slice(0, 4)}-` : month;
     const auditSummary = transactions
       .filter((tx) => {
@@ -356,11 +549,12 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       totalSpentThisMonthCad: budgetSummary.totalSpentCad,
       totalBudgetedCad: budgetSummary.totalBudgetedCad,
       bucketBreakdown: budgetSummary.bucketBreakdown,
-      categories: budgetSummary.categories,
+      categories: enrichedCategories,
       recurringItems,
       monthlyRecurringTotalCad,
       savingsGoals,
       auditSummary,
+      sixMonthTrend,
     };
 
     res.json(response);
@@ -595,6 +789,79 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Budget category not found');
     }
     res.json({ ok: true, id });
+  });
+
+  router.put('/categories/:id/limit', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const body = setCategoryMonthLimitSchema.parse(req.body);
+
+    const existing = db
+      .prepare(`SELECT id, monthly_limit FROM budget_categories WHERE id = ? AND workspace = ?`)
+      .get(id, workspace) as Record<string, unknown> | undefined;
+    if (!existing) {
+      throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Budget category not found');
+    }
+
+    const nowIso = new Date().toISOString();
+    const limitVal = round2(body.monthlyLimit);
+
+    runInTransaction(db, () => {
+      db.prepare(
+        `INSERT INTO budget_category_limits (workspace, category_id, month, monthly_limit, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (workspace, category_id, month)
+         DO UPDATE SET monthly_limit = excluded.monthly_limit, updated_at = excluded.updated_at`,
+      ).run(workspace, id, body.month, limitVal, nowIso);
+
+      if (body.applyAsDefault) {
+        db.prepare(
+          `UPDATE budget_categories SET monthly_limit = ?, updated_at = ? WHERE id = ? AND workspace = ?`,
+        ).run(limitVal, nowIso, id, workspace);
+      }
+    });
+
+    res.json({ ok: true, categoryId: id, month: body.month, monthlyLimit: limitVal });
+  });
+
+  router.post('/limits/copy-month', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = copyMonthLimitsSchema.parse(req.body);
+
+    const baseCategories = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM budget_categories WHERE workspace = ?`)
+        .all(workspace) as Record<string, unknown>[],
+    ).map(mapBudgetCategoryRow);
+
+    const overridesByMonth = loadMonthLimitOverrides(db, workspace);
+    const sourceCategories = applyMonthOverrides(
+      baseCategories,
+      body.fromMonth,
+      overridesByMonth,
+    );
+    const nowIso = new Date().toISOString();
+
+    let copiedCount = 0;
+    runInTransaction(db, () => {
+      const stmt = db.prepare(
+        `INSERT INTO budget_category_limits (workspace, category_id, month, monthly_limit, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (workspace, category_id, month)
+         DO UPDATE SET monthly_limit = excluded.monthly_limit, updated_at = excluded.updated_at`,
+      );
+      for (const cat of sourceCategories) {
+        stmt.run(workspace, cat.id, body.toMonth, round2(cat.monthlyLimit), nowIso);
+        copiedCount += 1;
+      }
+    });
+
+    const response: CopyMonthLimitsResponse = {
+      fromMonth: body.fromMonth,
+      toMonth: body.toMonth,
+      copiedCount,
+    };
+    res.json(response);
   });
 
   router.post('/recurring', (req, res) => {

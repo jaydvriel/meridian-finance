@@ -1333,3 +1333,212 @@
   font-weight: 700;
   color: var(--text-primary);
 }
+
+/* ==========================================================================
+   Budget Phase 1: Pill tabs, category search/status toolbar, badges & MoM
+   ========================================================================== */
+
+.budget-phase-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  align-self: flex-start;
+}
+
+.budget-phase-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+[data-theme="dark"] .budget-phase-tabs {
+  background-color: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.budget-phase-tab {
+  border: 0;
+  background: transparent;
+  padding: 7px 15px;
+  border-radius: var(--radius-pill);
+  font-size: 0.84375rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background-color 180ms ease, color 180ms ease, box-shadow 180ms ease;
+}
+
+.budget-phase-tab:hover:not(.is-active) {
+  color: var(--text-primary);
+}
+
+.budget-phase-tab.is-active {
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow:
+    0 2px 6px rgba(0, 0, 0, 0.12),
+    0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
+[data-theme="dark"] .budget-phase-tab.is-active {
+  background-color: var(--accent-primary);
+  color: var(--accent-contrast);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+}
+
+.budget-cat-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.budget-cat-search-wrap {
+  position: relative;
+  flex: 1 1 200px;
+  min-width: 160px;
+  max-width: 300px;
+}
+
+.budget-cat-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.budget-cat-search {
+  width: 100%;
+  padding-left: 30px;
+}
+
+.budget-status-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.budget-status-pill {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.78125rem;
+  font-weight: 500;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
+}
+
+.budget-status-pill:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.budget-status-pill.is-active {
+  background: var(--text-primary);
+  color: var(--bg-surface);
+  border-color: var(--text-primary);
+}
+
+.budget-status-pill.is-over.is-active {
+  background: var(--status-negative);
+  border-color: var(--status-negative);
+  color: #fff;
+}
+
+.budget-status-pill.is-watch.is-active {
+  background: var(--status-warning, #b47b2b);
+  border-color: var(--status-warning, #b47b2b);
+  color: #fff;
+}
+
+.budget-copy-month-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.budget-saved-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  white-space: nowrap;
+}
+
+.budget-mom-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: var(--radius-pill);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+
+.budget-mom-pill.is-up {
+  color: var(--status-negative);
+  background: color-mix(in srgb, var(--status-negative) 11%, transparent);
+}
+
+.budget-mom-pill.is-down {
+  color: var(--status-positive);
+  background: color-mix(in srgb, var(--status-positive) 11%, transparent);
+}
+
+@media (max-width: 640px) {
+  .budget-phase-tabs {
+    width: 100%;
+    align-self: stretch;
+  }
+
+  .budget-phase-tab {
+    flex: 1 0 auto;
+    text-align: center;
+    padding: 7px 12px;
+    font-size: 0.8125rem;
+  }
+
+  .budget-cat-toolbar {
+    padding: var(--space-3);
+  }
+
+  .budget-cat-search-wrap {
+    max-width: none;
+    flex: 1 1 100%;
+  }
+
+  .budget-copy-month-btn {
+    margin-left: auto;
+  }
+}
+
+>>>>>>> 1bde57c (Add Budget Phase 1: pill tabs, per-month limits, filters, MoM deltas, and 6-month chart)

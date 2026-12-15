@@ -200,6 +200,16 @@ export function initSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_budget_categories_workspace ON budget_categories(workspace);
     CREATE UNIQUE INDEX IF NOT EXISTS idx_budget_categories_workspace_name ON budget_categories(workspace, name);
 
+    CREATE TABLE IF NOT EXISTS budget_category_limits (
+      workspace TEXT NOT NULL,
+      category_id TEXT NOT NULL REFERENCES budget_categories(id) ON DELETE CASCADE,
+      month TEXT NOT NULL,
+      monthly_limit REAL NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (workspace, category_id, month)
+    );
+    CREATE INDEX IF NOT EXISTS idx_budget_category_limits_ws_month ON budget_category_limits(workspace, month);
+
     CREATE TABLE IF NOT EXISTS categorization_rules (
       id TEXT PRIMARY KEY,
       workspace TEXT NOT NULL,
