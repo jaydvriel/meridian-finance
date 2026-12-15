@@ -34,6 +34,7 @@ import type {
   DriveBackupRunResponse,
   DriveBackupStatusResponse,
   HoldingResponse,
+  HouseholdSummaryResponse,
   ImportConfirmRequest,
   ImportConfirmResponse,
   ImportPreviewRequest,
@@ -303,6 +304,13 @@ export const api = {
   system: {
     status: () => request<SystemStatusResponse>('/api/system/status'),
     alerts: () => request<AlertsResponse>('/api/system/alerts'),
+    household: (month?: string) =>
+      request<HouseholdSummaryResponse>(`/api/system/household${buildQuery({ month })}`),
+    setHouseholdOptIn: (optedIn: boolean) =>
+      request<{ householdOptIn: boolean }>('/api/system/household/opt-in', {
+        method: 'PATCH',
+        body: JSON.stringify({ optedIn }),
+      }),
     switchWorkspace: (req: SwitchWorkspaceRequest) =>
       request<SystemStatusResponse>('/api/system/workspace', {
         method: 'POST',

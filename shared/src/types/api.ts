@@ -46,6 +46,7 @@ export interface UserProfile {
   recoveryEmail?: string | null;
   isAdmin: boolean;
   hasPasskey?: boolean;
+  householdOptIn?: boolean;
   createdAt?: string;
 }
 
@@ -85,6 +86,43 @@ export interface AlertsResponse {
   alerts: AlertItem[];
   count: number;
   generatedAt: string;
+}
+
+export interface HouseholdMemberSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  netWorthCad: number;
+  assetsCad: number;
+  liabilitiesCad: number;
+  monthlyIncomeCad: number;
+  monthlySpentCad: number;
+  monthlyBudgetLimitCad: number;
+}
+
+export interface HouseholdCategorySummary {
+  name: string;
+  bucket: TransactionBucket;
+  spentCad: number;
+  budgetedCad: number;
+  memberCount: number;
+}
+
+export interface HouseholdSummaryResponse {
+  isOptedIn: boolean;
+  month: string;
+  memberCount: number;
+  members: HouseholdMemberSummary[];
+  combined: {
+    netWorthCad: number;
+    assetsCad: number;
+    liabilitiesCad: number;
+    monthlyIncomeCad: number;
+    monthlySpentCad: number;
+    monthlyBudgetLimitCad: number;
+    savingsRatePct: number;
+  } | null;
+  categoryTotals: HouseholdCategorySummary[];
 }
 
 export interface SwitchWorkspaceRequest {

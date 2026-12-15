@@ -29,6 +29,7 @@ import type {
   BackupImportResponse,
   DemoResetResponse,
   DriveBackupStatusResponse,
+  HouseholdSummaryResponse,
   PasskeySummary,
 } from '@shared/types/api';
 import type { BackupPayload, ThemeMode, Workspace } from '@shared/types/finance';
@@ -36,6 +37,7 @@ import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
   Modal,
+  MoneyText,
   SegmentedControl,
   StatusBadge,
   type SegmentedOption,
@@ -193,6 +195,54 @@ export function SettingsPage() {
       notify('Biometric device removed', 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to remove device', 'error');
+    }
+  };
+
+  // Shared Household (opt-in summary across family profiles)
+  const [household, setHousehold] = useState<HouseholdSummaryResponse | null>(null);
+  const [loadingHousehold, setLoadingHousehold] = useState(false);
+  const [togglingHousehold, setTogglingHousehold] = useState(false);
+
+  const loadHousehold = async () => {
+    if (!currentUser) {
+      setHousehold(null);
+      return;
+    }
+    setLoadingHousehold(true);
+    try {
+      const res = await api.system.household();
+      setHousehold(res);
+    } catch {
+      // Non-blocking
+    } finally {
+      setLoadingHousehold(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadHousehold();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.id]);
+
+  const handleToggleHouseholdOptIn = async (nextOptIn: boolean) => {
+    if (!currentUser) return;
+    setTogglingHousehold(true);
+    try {
+      await api.system.setHouseholdOptIn(nextOptIn);
+      await loadHousehold();
+      notify(
+        nextOptIn
+          ? 'Joined shared household summary.'
+          : 'Left shared household — your profile is private.',
+        'success',
+      );
+    } catch (err) {
+      notify(
+        err instanceof Error ? err.message : 'Unable to update household sharing',
+        'error',
+      );
+    } finally {
+      setTogglingHousehold(false);
     }
   };
 
@@ -1374,6 +1424,7 @@ export function SettingsPage() {
         </section>
 
         {currentUser ? (
+          <>
           <section ref={myProfileCardRef} id="my-profile-card" className="card">
             <div className="card-header">
               <div>
@@ -1674,6 +1725,194 @@ export function SettingsPage() {
               </div>
             </div>
           </section>
+          <section className="card" aria-labelledby="household-heading">
+            <div className="card-header">
+              <div>
+                <h2 id="household-heading" className="card-title">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                    <Users size={16} />
+                    Shared Household
+                  </span>
+                </h2>
+                <p className="card-subtitle">
+                  Opt in to combine net worth and monthly budget totals with other opted-in family profiles. Raw transactions stay private.
+                </p>
+              </div>
+              <StatusBadge
+                tone={household?.isOptedIn ? 'positive' : 'neutral'}
+                dot
+                label={household?.isOptedIn ? `Opted in (${household.memberCount})` : 'Private'}
+              />
+            </div>
+
+            <div className="card-body stack-md">
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 12,
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div className="stack-xs">
+                  <strong style={{ fontSize: 'var(--text-sm)' }}>
+                    Include my summary totals in Shared Household
+                  </strong>
+                  <span className="field-hint">
+                    Only profiles that opt in contribute to or can view the combined summary.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={household?.isOptedIn ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm'}
+                  disabled={togglingHousehold || loadingHousehold}
+                  onClick={() => void handleToggleHouseholdOptIn(!household?.isOptedIn)}
+                >
+                  {togglingHousehold
+                    ? 'Saving…'
+                    : household?.isOptedIn
+                      ? 'Leave Household'
+                      : 'Join Household'}
+                </button>
+              </div>
+
+              {household?.isOptedIn && household.combined ? (
+                <div className="stack-md">
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
+                      gap: 10,
+                    }}
+                  >
+                    <div
+                      style={{
+                        padding: 12,
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border-hairline)',
+                      }}
+                    >
+                      <div className="micro-label">Combined Net Worth</div>
+                      <div className="tabular-nums" style={{ fontSize: '1.125rem', fontWeight: 700, marginTop: 4 }}>
+                        <MoneyText amount={household.combined.netWorthCad} />
+                      </div>
+                      <div className="field-hint tabular-nums">
+                        Assets <MoneyText amount={household.combined.assetsCad} /> · Debt{' '}
+                        <MoneyText amount={household.combined.liabilitiesCad} />
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: 12,
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border-hairline)',
+                      }}
+                    >
+                      <div className="micro-label">Spent ({household.month})</div>
+                      <div className="tabular-nums" style={{ fontSize: '1.125rem', fontWeight: 700, marginTop: 4 }}>
+                        <MoneyText amount={household.combined.monthlySpentCad} />
+                      </div>
+                      <div className="field-hint tabular-nums">
+                        Budgeted <MoneyText amount={household.combined.monthlyBudgetLimitCad} />
+                      </div>
+                    </div>
+                    <div
+                      style={{
+                        padding: 12,
+                        borderRadius: 'var(--radius-md)',
+                        background: 'var(--bg-subtle)',
+                        border: '1px solid var(--border-hairline)',
+                      }}
+                    >
+                      <div className="micro-label">Monthly Income</div>
+                      <div className="tabular-nums" style={{ fontSize: '1.125rem', fontWeight: 700, marginTop: 4 }}>
+                        <MoneyText amount={household.combined.monthlyIncomeCad} />
+                      </div>
+                      <div className="field-hint tabular-nums">
+                        Savings rate {household.combined.savingsRatePct.toFixed(1)}%
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="stack-xs">
+                    <span className="micro-label">Opted-in members</span>
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                        gap: 8,
+                      }}
+                    >
+                      {household.members.map((m) => (
+                        <div
+                          key={m.id}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            padding: '8px 12px',
+                            borderRadius: 'var(--radius-md)',
+                            border: '1px solid var(--border-hairline)',
+                          }}
+                        >
+                          <div>
+                            <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
+                              {m.displayName}
+                            </div>
+                            <div className="field-hint">@{m.username}</div>
+                          </div>
+                          <div className="text-right tabular-nums">
+                            <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
+                              <MoneyText amount={m.netWorthCad} />
+                            </div>
+                            <div className="field-hint">
+                              <MoneyText amount={m.monthlySpentCad} /> spent
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+
+                  {household.categoryTotals.length > 0 ? (
+                    <div className="stack-xs">
+                      <span className="micro-label">Shared category totals ({household.month})</span>
+                      <div className="stack-xs">
+                        {household.categoryTotals.slice(0, 6).map((cat) => (
+                          <div
+                            key={cat.name}
+                            style={{
+                              display: 'flex',
+                              justifyContent: 'space-between',
+                              alignItems: 'center',
+                              fontSize: 'var(--text-sm)',
+                              padding: '4px 0',
+                              borderBottom: '1px solid var(--border-hairline)',
+                            }}
+                          >
+                            <span>{cat.name}</span>
+                            <span className="tabular-nums text-secondary">
+                              <MoneyText amount={cat.spentCad} />
+                              {cat.budgetedCad > 0 ? (
+                                <>
+                                  {' '}/ <MoneyText amount={cat.budgetedCad} />
+                                </>
+                              ) : null}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          </section>
+          </>
         ) : (
         <section className="card">
           <div className="card-header">

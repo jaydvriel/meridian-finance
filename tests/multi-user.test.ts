@@ -715,6 +715,113 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       alertsB.body.alerts.some((a: { title: string }) => a.title.includes('Internet Bill')),
     ).toBe(false);
   });
+
+  it('keeps profiles private by default and aggregates Shared Household only across opted-in users', async () => {
+    const app = createApp(db);
+
+    const regA = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'hha', displayName: 'House A', password: 'house-a-password' })
+      .expect(201);
+    const cookieA = (regA.headers['set-cookie'] as string[])[0];
+
+    const regB = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'hhb', displayName: 'House B', password: 'house-b-password' })
+      .expect(201);
+    const cookieB = (regB.headers['set-cookie'] as string[])[0];
+
+    const regC = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'hhc', displayName: 'House C (Private)', password: 'house-c-password' })
+      .expect(201);
+    const cookieC = (regC.headers['set-cookie'] as string[])[0];
+
+    // Add accounts for A, B, and C
+    const accA = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookieA)
+      .send({ institution: 'TD', name: 'A Chequing', accountClass: 'banking', subtype: 'chequing', currency: 'CAD', balance: 5000 })
+      .expect(201);
+    const accB = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookieB)
+      .send({ institution: 'RBC', name: 'B Chequing', accountClass: 'banking', subtype: 'chequing', currency: 'CAD', balance: 3000 })
+      .expect(201);
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookieB)
+      .send({ institution: 'RBC', name: 'B Visa', accountClass: 'credit', subtype: 'credit_card', currency: 'CAD', balance: 1000 })
+      .expect(201);
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', cookieC)
+      .send({ institution: 'BMO', name: 'C Private', accountClass: 'banking', subtype: 'chequing', currency: 'CAD', balance: 99999 })
+      .expect(201);
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    await request(app)
+      .post('/api/transactions')
+      .set('Cookie', cookieA)
+      .send({ accountId: accA.body.account.id, date: todayIso, description: 'GROCERY A', merchant: 'Metro', amount: -200, currency: 'CAD', category: 'Groceries', bucket: 'needs' })
+      .expect(201);
+    await request(app)
+      .post('/api/transactions')
+      .set('Cookie', cookieB)
+      .send({ accountId: accB.body.account.id, date: todayIso, description: 'GROCERY B', merchant: 'IGA', amount: -150, currency: 'CAD', category: 'Groceries', bucket: 'needs' })
+      .expect(201);
+
+    // Default state: private
+    const initialA = await request(app)
+      .get('/api/system/household')
+      .set('Cookie', cookieA)
+      .expect(200);
+    expect(initialA.body.isOptedIn).toBe(false);
+    expect(initialA.body.members).toHaveLength(0);
+    expect(initialA.body.combined).toBeNull();
+
+    // Opt in A and B (C stays private)
+    await request(app)
+      .patch('/api/system/household/opt-in')
+      .set('Cookie', cookieA)
+      .send({ optedIn: true })
+      .expect(200);
+    await request(app)
+      .patch('/api/system/household/opt-in')
+      .set('Cookie', cookieB)
+      .send({ optedIn: true })
+      .expect(200);
+
+    // A sees combined A + B, strictly excluding C
+    const hhA = await request(app)
+      .get('/api/system/household')
+      .set('Cookie', cookieA)
+      .expect(200);
+    expect(hhA.body.isOptedIn).toBe(true);
+    expect(hhA.body.memberCount).toBe(2);
+    expect(hhA.body.combined.assetsCad).toBe(8000);
+    expect(hhA.body.combined.liabilitiesCad).toBe(1000);
+    expect(hhA.body.combined.netWorthCad).toBe(7000);
+    expect(hhA.body.combined.monthlySpentCad).toBe(350);
+    expect(hhA.body.categoryTotals[0].name).toBe('Groceries');
+    expect(hhA.body.categoryTotals[0].spentCad).toBe(350);
+
+    // C still cannot see A or B
+    const hhC = await request(app)
+      .get('/api/system/household')
+      .set('Cookie', cookieC)
+      .expect(200);
+    expect(hhC.body.isOptedIn).toBe(false);
+    expect(hhC.body.combined).toBeNull();
+
+    // Demo guest is blocked
+    const demoRes = await request(app).post('/api/system/auth/demo').expect(200);
+    const demoCookie = (demoRes.headers['set-cookie'] as string[])[0];
+    await request(app)
+      .get('/api/system/household')
+      .set('Cookie', demoCookie)
+      .expect(403);
+  });
 });
 
 

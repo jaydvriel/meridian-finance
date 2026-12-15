@@ -20,6 +20,7 @@ export function initSchema(db: DatabaseSync): void {
       theme TEXT NOT NULL DEFAULT 'light' CHECK (theme IN ('light', 'dark')),
       privacy_blur INTEGER NOT NULL DEFAULT 0 CHECK (privacy_blur IN (0, 1)),
       fx_override REAL,
+      household_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (household_opt_in IN (0, 1)),
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -367,6 +368,11 @@ function migrateUsersRecoveryColumns(db: DatabaseSync): void {
   }
   if (!names.has('recovery_email')) {
     db.exec(`ALTER TABLE users ADD COLUMN recovery_email TEXT;`);
+  }
+  if (!names.has('household_opt_in')) {
+    db.exec(
+      `ALTER TABLE users ADD COLUMN household_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (household_opt_in IN (0, 1));`,
+    );
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_users_recovery_phone ON users(recovery_phone);`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_users_recovery_email_lower ON users(LOWER(recovery_email));`);

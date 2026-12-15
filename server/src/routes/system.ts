@@ -56,6 +56,7 @@ import type {
   SavingsGoal,
   ThemeMode,
   Transaction,
+  TransactionBucket,
   Workspace,
 } from '@shared/types/finance';
 import type {
@@ -66,6 +67,9 @@ import type {
   DemoResetResponse,
   DriveBackupRunResponse,
   DriveBackupStatusResponse,
+  HouseholdCategorySummary,
+  HouseholdMemberSummary,
+  HouseholdSummaryResponse,
   LogoutResponse,
   PasskeyListResponse,
   PasskeyOptionsResponse,
@@ -165,6 +169,7 @@ function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): 
            u.recovery_phone,
            u.recovery_email,
            u.is_admin,
+           u.household_opt_in,
            u.created_at,
            EXISTS(SELECT 1 FROM passkeys p WHERE p.user_id = u.id) AS has_passkey
          FROM users u
@@ -186,6 +191,7 @@ function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): 
         : {}),
       isAdmin: Boolean(r.is_admin),
       hasPasskey: Boolean(r.has_passkey),
+      householdOptIn: Boolean(r.household_opt_in),
       createdAt: String(r.created_at),
     };
   });
@@ -1123,6 +1129,255 @@ export function createSystemRouter(db: DatabaseSync): Router {
       alerts,
       count: alerts.length,
       generatedAt: now.toISOString(),
+    };
+    res.json(response);
+  });
+
+  router.patch('/household/opt-in', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(
+        403,
+        'DEMO_RESTRICTED',
+        'Sign in to a personal profile to join the shared household.',
+      );
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to update household sharing.');
+    }
+    const body = z.object({ optedIn: z.boolean() }).parse(req.body);
+    db.prepare(`UPDATE users SET household_opt_in = ?, updated_at = ? WHERE id = ?`).run(
+      body.optedIn ? 1 : 0,
+      new Date().toISOString(),
+      user.id,
+    );
+    res.json({ householdOptIn: body.optedIn });
+  });
+
+  router.get('/household', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(
+        403,
+        'DEMO_RESTRICTED',
+        'Sign in to a personal profile to view the shared household.',
+      );
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to view the shared household.');
+    }
+    const monthParam = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+      ? req.query.month
+      : new Date().toISOString().slice(0, 7);
+
+    const selfRow = normalizeRow<{ household_opt_in: number }>(
+      db
+        .prepare(`SELECT household_opt_in FROM users WHERE id = ?`)
+        .get(user.id) as Record<string, unknown> | undefined,
+    );
+    const isOptedIn = Boolean(selfRow?.household_opt_in);
+    if (!isOptedIn) {
+      const empty: HouseholdSummaryResponse = {
+        isOptedIn: false,
+        month: monthParam,
+        memberCount: 0,
+        members: [],
+        combined: null,
+        categoryTotals: [],
+      };
+      res.json(empty);
+      return;
+    }
+
+    const fxRate = getEffectiveFxRate(db).rate;
+    const optedInUsers = normalizeRows<{
+      id: string;
+      username: string;
+      display_name: string;
+    }>(
+      db
+        .prepare(
+          `SELECT id, username, display_name
+           FROM users
+           WHERE household_opt_in = 1
+           ORDER BY created_at ASC, LOWER(username) ASC`,
+        )
+        .all() as Record<string, unknown>[],
+    );
+
+    const round2 = (n: number) => Math.round(n * 100) / 100;
+    const members: HouseholdMemberSummary[] = [];
+    const catMap = new Map<
+      string,
+      { name: string; bucket: TransactionBucket; spentCad: number; budgetedCad: number; members: Set<string> }
+    >();
+
+    let totalAssets = 0;
+    let totalLiabilities = 0;
+    let totalIncome = 0;
+    let totalSpent = 0;
+    let totalBudgetLimit = 0;
+
+    for (const member of optedInUsers) {
+      const ws = `u:${member.id}:live`;
+      const accounts = normalizeRows<{
+        account_class: string;
+        currency: string;
+        balance: number;
+      }>(
+        db
+          .prepare(
+            `SELECT account_class, currency, balance
+             FROM accounts
+             WHERE workspace = ? AND is_hidden = 0`,
+          )
+          .all(ws) as Record<string, unknown>[],
+      );
+
+      let assetsCad = 0;
+      let liabilitiesCad = 0;
+      for (const acc of accounts) {
+        const mult = acc.currency === 'USD' ? fxRate : 1;
+        const valCad = (Number(acc.balance) || 0) * mult;
+        if (acc.account_class === 'credit' || acc.account_class === 'liability') {
+          liabilitiesCad += Math.abs(valCad);
+        } else {
+          assetsCad += valCad;
+        }
+      }
+
+      const flowRows = normalizeRows<{
+        category: string;
+        bucket: TransactionBucket;
+        inflow: number;
+        outflow: number;
+      }>(
+        db
+          .prepare(
+            `SELECT
+               category,
+               bucket,
+               SUM(CASE WHEN amount_cad > 0 THEN amount_cad ELSE 0 END) AS inflow,
+               SUM(CASE WHEN amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END) AS outflow
+             FROM transactions
+             WHERE workspace = ?
+               AND date LIKE ?
+               AND is_transfer = 0
+               AND bucket != 'transfer'
+             GROUP BY LOWER(category)`,
+          )
+          .all(ws, `${monthParam}-%`) as Record<string, unknown>[],
+      );
+
+      let monthlyIncomeCad = 0;
+      let monthlySpentCad = 0;
+      for (const row of flowRows) {
+        const inflow = Number(row.inflow) || 0;
+        const outflow = Number(row.outflow) || 0;
+        monthlyIncomeCad += inflow;
+        monthlySpentCad += outflow;
+        if (outflow > 0) {
+          const key = String(row.category).toLowerCase();
+          const entry = catMap.get(key) ?? {
+            name: String(row.category),
+            bucket: row.bucket,
+            spentCad: 0,
+            budgetedCad: 0,
+            members: new Set<string>(),
+          };
+          entry.spentCad += outflow;
+          entry.members.add(member.id);
+          catMap.set(key, entry);
+        }
+      }
+
+      const budgetRows = normalizeRows<{
+        name: string;
+        bucket: TransactionBucket;
+        monthly_limit: number;
+      }>(
+        db
+          .prepare(
+            `SELECT name, bucket, monthly_limit
+             FROM budget_categories
+             WHERE workspace = ?
+               AND monthly_limit > 0
+               AND bucket NOT IN ('income', 'transfer')`,
+          )
+          .all(ws) as Record<string, unknown>[],
+      );
+
+      let monthlyBudgetLimitCad = 0;
+      for (const cat of budgetRows) {
+        const limit = Number(cat.monthly_limit) || 0;
+        monthlyBudgetLimitCad += limit;
+        const key = String(cat.name).toLowerCase();
+        const entry = catMap.get(key) ?? {
+          name: String(cat.name),
+          bucket: cat.bucket,
+          spentCad: 0,
+          budgetedCad: 0,
+          members: new Set<string>(),
+        };
+        entry.budgetedCad += limit;
+        entry.members.add(member.id);
+        catMap.set(key, entry);
+      }
+
+      assetsCad = round2(assetsCad);
+      liabilitiesCad = round2(liabilitiesCad);
+      const netWorthCad = round2(assetsCad - liabilitiesCad);
+      monthlyIncomeCad = round2(monthlyIncomeCad);
+      monthlySpentCad = round2(monthlySpentCad);
+      monthlyBudgetLimitCad = round2(monthlyBudgetLimitCad);
+
+      totalAssets += assetsCad;
+      totalLiabilities += liabilitiesCad;
+      totalIncome += monthlyIncomeCad;
+      totalSpent += monthlySpentCad;
+      totalBudgetLimit += monthlyBudgetLimitCad;
+
+      members.push({
+        id: member.id,
+        username: member.username,
+        displayName: member.display_name,
+        netWorthCad,
+        assetsCad,
+        liabilitiesCad,
+        monthlyIncomeCad,
+        monthlySpentCad,
+        monthlyBudgetLimitCad,
+      });
+    }
+
+    const categoryTotals: HouseholdCategorySummary[] = Array.from(catMap.values())
+      .map((c) => ({
+        name: c.name,
+        bucket: c.bucket,
+        spentCad: round2(c.spentCad),
+        budgetedCad: round2(c.budgetedCad),
+        memberCount: c.members.size,
+      }))
+      .sort((a, b) => b.spentCad - a.spentCad || b.budgetedCad - a.budgetedCad);
+
+    const savingsRatePct =
+      totalIncome > 0 ? round2(((totalIncome - totalSpent) / totalIncome) * 100) : 0;
+
+    const response: HouseholdSummaryResponse = {
+      isOptedIn: true,
+      month: monthParam,
+      memberCount: members.length,
+      members,
+      combined: {
+        netWorthCad: round2(totalAssets - totalLiabilities),
+        assetsCad: round2(totalAssets),
+        liabilitiesCad: round2(totalLiabilities),
+        monthlyIncomeCad: round2(totalIncome),
+        monthlySpentCad: round2(totalSpent),
+        monthlyBudgetLimitCad: round2(totalBudgetLimit),
+        savingsRatePct,
+      },
+      categoryTotals,
     };
     res.json(response);
   });
