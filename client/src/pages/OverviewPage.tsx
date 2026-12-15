@@ -314,6 +314,7 @@ export function OverviewPage() {
 
   const nwChartWrapRef = useRef<HTMLDivElement | null>(null);
   const nwLastMouseRef = useRef<{ x: number; y: number }>({ x: 40, y: 40 });
+  const nwBrushDragRef = useRef(false);
   const [nwDragState, setNwDragState] = useState<{
     active: boolean;
     startDate: string;
@@ -741,6 +742,11 @@ export function OverviewPage() {
                   <div
                     ref={nwChartWrapRef}
                     className="overview-chart-wrap"
+                    onMouseDownCapture={(e) => {
+                      nwBrushDragRef.current = Boolean(
+                        (e.target as Element | null)?.closest?.('.recharts-brush'),
+                      );
+                    }}
                     onMouseMove={(e) => {
                       if (!nwChartWrapRef.current) return;
                       const rect = nwChartWrapRef.current.getBoundingClientRect();
@@ -817,6 +823,7 @@ export function OverviewPage() {
                         data={data.netWorthHistory}
                         margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
                         onMouseDown={(state) => {
+                          if (nwBrushDragRef.current) return;
                           if (!state?.activeLabel) return;
                           const label = String(state.activeLabel);
                           setNwDragState({

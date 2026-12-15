@@ -679,6 +679,7 @@ export function StocksPage() {
   // Drag-select state (matching Investments graph)
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 40, y: 40 });
+  const brushDragRef = useRef(false);
   const [touchTooltipHidden, setTouchTooltipHidden] = useState(false);
   const [dragState, setDragState] = useState<DragState | null>(null);
 
@@ -1679,6 +1680,11 @@ export function StocksPage() {
                 ref={chartWrapRef}
                 className="perf-chart-wrap stocks-chart-wrap"
                 style={{ cursor: dragState?.active ? 'col-resize' : 'crosshair' }}
+                onMouseDownCapture={(e) => {
+                  brushDragRef.current = Boolean(
+                    (e.target as Element | null)?.closest?.('.recharts-brush'),
+                  );
+                }}
                 onMouseMove={(e) => {
                   const rect = e.currentTarget.getBoundingClientRect();
                   const x = e.clientX - rect.left;
@@ -1748,6 +1754,7 @@ export function StocksPage() {
                     data={chartPoints}
                     margin={{ top: 10, right: 8, left: 0, bottom: 2 }}
                     onMouseDown={(state) => {
+                      if (brushDragRef.current) return;
                       if (!state?.activeLabel) return;
                       const label = String(state.activeLabel);
                       setDragState({

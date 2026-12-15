@@ -885,6 +885,7 @@ export function InvestmentsPage() {
 
   const perfChartWrapRef = useRef<HTMLDivElement | null>(null);
   const lastMousePosRef = useRef<{ x: number; y: number }>({ x: 40, y: 40 });
+  const brushDragRef = useRef(false);
   const [touchTooltipHidden, setTouchTooltipHidden] = useState(false);
   const clearChartHover = useCallback(() => {
     const root = perfChartWrapRef.current;
@@ -1793,6 +1794,11 @@ export function InvestmentsPage() {
                     <div
                       ref={perfChartWrapRef}
                       className="perf-chart-wrap"
+                      onMouseDownCapture={(e) => {
+                        brushDragRef.current = Boolean(
+                          (e.target as Element | null)?.closest?.('.recharts-brush'),
+                        );
+                      }}
                       onMouseMove={(e) => {
                         if (!perfChartWrapRef.current) return;
                         const rect = perfChartWrapRef.current.getBoundingClientRect();
@@ -1919,6 +1925,7 @@ export function InvestmentsPage() {
                             data={data.performanceSeries}
                             margin={{ top: 10, right: 8, left: 0, bottom: 2 }}
                             onMouseDown={(state) => {
+                              if (brushDragRef.current) return;
                               if (!state?.activeLabel) return;
                               const label = String(state.activeLabel);
                               setDragState({
@@ -2029,6 +2036,7 @@ export function InvestmentsPage() {
                             data={data.performanceSeries}
                             margin={{ top: 10, right: 8, left: 0, bottom: 2 }}
                             onMouseDown={(state) => {
+                              if (brushDragRef.current) return;
                               if (!state?.activeLabel) return;
                               const label = String(state.activeLabel);
                               setDragState({

@@ -411,6 +411,7 @@ export function PostRetirementView({
 
   const runwayChartWrapRef = useRef<HTMLDivElement | null>(null);
   const lastRunwayMouseRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const runwayBrushDragRef = useRef(false);
   const [runwayDrag, setRunwayDrag] = useState<{
     active: boolean;
     startAge: number;
@@ -1166,6 +1167,11 @@ export function PostRetirementView({
               ref={runwayChartWrapRef}
               className="planner-chart-wrap runway-drag-chart-wrap"
               style={{ height: 300 }}
+              onMouseDownCapture={(e) => {
+                runwayBrushDragRef.current = Boolean(
+                  (e.target as Element | null)?.closest?.('.recharts-brush'),
+                );
+              }}
               onMouseMove={(e) => {
                 const bounds = runwayChartWrapRef.current?.getBoundingClientRect();
                 if (!bounds) return;
@@ -1269,6 +1275,7 @@ export function PostRetirementView({
                   data={bucketChartData}
                   margin={{ top: 10, right: 12, left: 4, bottom: 4 }}
                   onMouseDown={(state) => {
+                    if (runwayBrushDragRef.current) return;
                     if (state?.activeLabel === undefined || state?.activeLabel === null) return;
                     const age = Number(state.activeLabel);
                     if (!Number.isFinite(age)) return;
