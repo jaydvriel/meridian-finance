@@ -6,6 +6,7 @@ import {
   Bell,
   Building2,
   CalendarClock,
+  Clock,
   Compass,
   Eye,
   EyeOff,
@@ -98,6 +99,70 @@ export function Layout({ children }: { children: ReactNode }) {
   const alertsWrapRef = useRef<HTMLDivElement | null>(null);
   const location = useLocation();
   const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
+
+  const hiddenAlertsKey = `meridian:alerts:hidden:${workspace}`;
+  const [hiddenAlerts, setHiddenAlerts] = useState<Record<string, number>>(() => {
+    if (typeof window === 'undefined') return {};
+    try {
+      const raw = window.localStorage.getItem(`meridian:alerts:hidden:${workspace}`);
+      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      const raw = window.localStorage.getItem(hiddenAlertsKey);
+      setHiddenAlerts(raw ? (JSON.parse(raw) as Record<string, number>) : {});
+    } catch {
+      setHiddenAlerts({});
+    }
+  }, [hiddenAlertsKey]);
+
+  const persistHiddenAlerts = useCallback(
+    (next: Record<string, number>) => {
+      setHiddenAlerts(next);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(hiddenAlertsKey, JSON.stringify(next));
+        } catch {
+          // Ignore storage quota errors
+        }
+      }
+    },
+    [hiddenAlertsKey],
+  );
+
+  const nowMs = Date.now();
+  const visibleAlerts = alerts.filter((alert) => {
+    const until = hiddenAlerts[alert.id];
+    if (until === undefined) return true;
+    if (until === -1) return false;
+    return nowMs >= until;
+  });
+  const hiddenAlertsCount = alerts.length - visibleAlerts.length;
+
+  const snoozeAlert = (alertId: string, durationMs = 24 * 60 * 60 * 1000) => {
+    persistHiddenAlerts({ ...hiddenAlerts, [alertId]: Date.now() + durationMs });
+  };
+
+  const dismissAlert = (alertId: string) => {
+    persistHiddenAlerts({ ...hiddenAlerts, [alertId]: -1 });
+  };
+
+  const dismissAllAlerts = () => {
+    const next: Record<string, number> = { ...hiddenAlerts };
+    for (const alert of visibleAlerts) {
+      next[alert.id] = -1;
+    }
+    persistHiddenAlerts(next);
+  };
+
+  const restoreAlerts = () => {
+    persistHiddenAlerts({});
+  };
 
   const loadAlerts = useCallback(async () => {
     setAlertsLoading(true);
@@ -406,13 +471,15 @@ export function Layout({ children }: { children: ReactNode }) {
                 aria-expanded={alertsOpen}
                 aria-haspopup="true"
                 title={
-                  alerts.length > 0 ? `${alerts.length} active alert(s)` : 'No active alerts'
+                  visibleAlerts.length > 0
+                    ? `${visibleAlerts.length} active alert(s)`
+                    : 'No active alerts'
                 }
               >
                 <Bell size={17} />
-                {alerts.length > 0 ? (
+                {visibleAlerts.length > 0 ? (
                   <span className="topbar-alerts-badge tabular-nums">
-                    {alerts.length > 9 ? '9+' : alerts.length}
+                    {visibleAlerts.length > 9 ? '9+' : visibleAlerts.length}
                   </span>
                 ) : null}
               </button>
@@ -420,27 +487,39 @@ export function Layout({ children }: { children: ReactNode }) {
               {alertsOpen ? (
                 <div className="topbar-alerts-popover" role="region" aria-label="Notifications">
                   <div className="topbar-alerts-header">
-                    <span>Alerts {alerts.length > 0 ? `(${alerts.length})` : ''}</span>
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-icon btn-sm"
-                      onClick={() => {
-                        void loadAlerts();
-                      }}
-                      disabled={alertsLoading}
-                      aria-label="Refresh alerts"
-                      title="Refresh alerts"
-                    >
-                      <RefreshCw size={13} />
-                    </button>
+                    <span>Alerts {visibleAlerts.length > 0 ? `(${visibleAlerts.length})` : ''}</span>
+                    <div className="topbar-alerts-header-actions">
+                      {visibleAlerts.length > 0 ? (
+                        <button
+                          type="button"
+                          className="topbar-alerts-text-btn"
+                          onClick={dismissAllAlerts}
+                          title="Dismiss all visible alerts"
+                        >
+                          Clear all
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon btn-sm"
+                        onClick={() => {
+                          void loadAlerts();
+                        }}
+                        disabled={alertsLoading}
+                        aria-label="Refresh alerts"
+                        title="Refresh alerts"
+                      >
+                        <RefreshCw size={13} />
+                      </button>
+                    </div>
                   </div>
-                  {alerts.length === 0 ? (
+                  {visibleAlerts.length === 0 ? (
                     <div className="topbar-alerts-empty">
                       {alertsLoading ? 'Checking alerts…' : 'All caught up — no alerts right now.'}
                     </div>
                   ) : (
                     <div className="topbar-alerts-list">
-                      {alerts.map((alert) => {
+                      {visibleAlerts.map((alert) => {
                         const Icon =
                           alert.category === 'bill'
                             ? CalendarClock
@@ -448,26 +527,58 @@ export function Layout({ children }: { children: ReactNode }) {
                               ? TrendingUp
                               : AlertTriangle;
                         return (
-                          <Link
-                            key={alert.id}
-                            to={alert.href}
-                            className="topbar-alert-item"
-                            onClick={() => setAlertsOpen(false)}
-                          >
-                            <Icon
-                              size={15}
-                              className={`topbar-alert-icon is-${alert.severity}`}
-                              aria-hidden="true"
-                            />
-                            <div className="topbar-alert-copy">
-                              <span className="topbar-alert-title">{alert.title}</span>
-                              <span className="topbar-alert-detail">{alert.detail}</span>
+                          <div key={alert.id} className="topbar-alert-row">
+                            <Link
+                              to={alert.href}
+                              className="topbar-alert-item"
+                              onClick={() => setAlertsOpen(false)}
+                            >
+                              <Icon
+                                size={15}
+                                className={`topbar-alert-icon is-${alert.severity}`}
+                                aria-hidden="true"
+                              />
+                              <div className="topbar-alert-copy">
+                                <span className="topbar-alert-title">{alert.title}</span>
+                                <span className="topbar-alert-detail">{alert.detail}</span>
+                              </div>
+                            </Link>
+                            <div className="topbar-alert-actions">
+                              <button
+                                type="button"
+                                className="topbar-alert-action-btn"
+                                onClick={() => snoozeAlert(alert.id)}
+                                aria-label={`Snooze ${alert.title} for 24 hours`}
+                                title="Snooze 24h"
+                              >
+                                <Clock size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="topbar-alert-action-btn"
+                                onClick={() => dismissAlert(alert.id)}
+                                aria-label={`Dismiss ${alert.title}`}
+                                title="Dismiss"
+                              >
+                                <X size={13} />
+                              </button>
                             </div>
-                          </Link>
+                          </div>
                         );
                       })}
                     </div>
                   )}
+                  {hiddenAlertsCount > 0 ? (
+                    <div className="topbar-alerts-footer">
+                      <button
+                        type="button"
+                        className="topbar-alerts-text-btn"
+                        onClick={restoreAlerts}
+                      >
+                        Restore snoozed / dismissed ({hiddenAlertsCount})
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </div>
