@@ -145,7 +145,8 @@
   transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
-.searchable-select-option:hover {
+.searchable-select-option:hover,
+.searchable-select-option.is-active {
   background-color: var(--bg-hover);
 }
 
@@ -153,6 +154,11 @@
   background-color: var(--accent-primary-soft);
   color: var(--accent-primary);
   font-weight: 600;
+}
+
+.searchable-select-option.is-selected.is-active {
+  outline: 1.5px solid color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  outline-offset: -1.5px;
 }
 
 .searchable-select-option.is-subcategory {

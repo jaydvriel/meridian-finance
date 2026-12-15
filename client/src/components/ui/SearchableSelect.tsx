@@ -36,6 +36,7 @@ export function SearchableSelect({
   const [open, setOpen] = useState(false);
   const [direction, setDirection] = useState<'bottom' | 'top'>('bottom');
   const [query, setQuery] = useState('');
+  const [activeIndex, setActiveIndex] = useState<number>(0);
   const [menuStyle, setMenuStyle] = useState<{
     top?: number;
     bottom?: number;
@@ -48,6 +49,7 @@ export function SearchableSelect({
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const searchRef = useRef<HTMLInputElement | null>(null);
+  const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const filteredOptions = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -96,9 +98,24 @@ export function SearchableSelect({
 
   useEffect(() => {
     if (!open) return;
+    const selectedIdx = filteredOptions.findIndex((opt) => opt === value);
+    setActiveIndex(selectedIdx >= 0 ? selectedIdx : 0);
+  }, [open, query, filteredOptions, value]);
+
+  useEffect(() => {
+    if (!open) return;
+    optionRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeIndex]);
+
+  useEffect(() => {
+    if (!open) return;
     requestAnimationFrame(() => {
       searchRef.current?.focus();
     });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
 
     const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as Node;
@@ -115,6 +132,31 @@ export function SearchableSelect({
       if (event.key === 'Escape') {
         setOpen(false);
         triggerRef.current?.focus();
+        return;
+      }
+      if (filteredOptions.length === 0) return;
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setActiveIndex((prev) => (prev + 1) % filteredOptions.length);
+      } else if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveIndex((prev) => (prev - 1 + filteredOptions.length) % filteredOptions.length);
+      } else if (event.key === 'Home') {
+        event.preventDefault();
+        setActiveIndex(0);
+      } else if (event.key === 'End') {
+        event.preventDefault();
+        setActiveIndex(filteredOptions.length - 1);
+      } else if (event.key === 'Enter') {
+        const picked = filteredOptions[activeIndex];
+        if (picked !== undefined) {
+          event.preventDefault();
+          onChange(picked);
+          setOpen(false);
+          setQuery('');
+          triggerRef.current?.focus();
+        }
       }
     };
 
@@ -135,7 +177,7 @@ export function SearchableSelect({
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('resize', handleScrollOrResize);
     };
-  }, [open, updateMenuPosition]);
+  }, [open, updateMenuPosition, filteredOptions, activeIndex, onChange]);
 
   const handleSelect = (opt: string) => {
     onChange(opt);
@@ -163,16 +205,23 @@ export function SearchableSelect({
       {filteredOptions.length === 0 ? (
         <div className="searchable-select-empty">No matching categories</div>
       ) : (
-        filteredOptions.map((opt) => {
+        filteredOptions.map((opt, idx) => {
           const isSelected = opt === value;
+          const isActive = idx === activeIndex;
           const isSub = Boolean(optionMeta?.[opt]?.isSubcategory);
           return (
             <button
               key={opt}
+              ref={(el) => {
+                optionRefs.current[idx] = el;
+              }}
               type="button"
               role="option"
               aria-selected={isSelected}
-              className={`searchable-select-option${isSelected ? ' is-selected' : ''}${isSub ? ' is-subcategory' : ''}`}
+              className={`searchable-select-option${isSelected ? ' is-selected' : ''}${
+                isActive ? ' is-active' : ''
+              }${isSub ? ' is-subcategory' : ''}`}
+              onMouseEnter={() => setActiveIndex(idx)}
               onClick={() => handleSelect(opt)}
             >
               <span className="searchable-select-option-label">
@@ -202,6 +251,14 @@ export function SearchableSelect({
         aria-expanded={open}
         aria-label={ariaLabel}
         onClick={toggleOpen}
+        onKeyDown={(e) => {
+          if (!open && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            updateMenuPosition();
+            setQuery('');
+            setOpen(true);
+          }
+        }}
       >
         <span
           className={`searchable-select-value${value ? '' : ' searchable-select-placeholder'}`}
