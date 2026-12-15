@@ -1698,17 +1698,8 @@ export function BudgetPage() {
   return (
     <div className="stack-lg">
       {/* Page Header + Period Selector */}
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1 className="page-title">Budget</h1>
-          <p className="page-subtitle">
-            Paycheque deductions, {formatSplitLabel(budgetSplit).replace(/ \/ /g, '/')} allocation, category pacing for{' '}
-            <span className="font-mono">{formatBudgetPeriodLabel(month)}</span>
-            , recurring bills, and savings goals.
-          </p>
-        </div>
-
-        <div className="page-actions">
+      <div className="page-floating-actions-bar">
+        <div className="page-glass-pill">
           <div className="budget-month-nav" role="group" aria-label="Budget period selector">
             <button
               type="button"
@@ -1784,6 +1775,17 @@ export function BudgetPage() {
               Reset to {formatDate(defaultMonth, 'short')}
             </button>
           ) : null}
+        </div>
+      </div>
+
+      <div className="page-header page-header--glass">
+        <div className="page-header-copy">
+          <h1 className="page-title">Budget</h1>
+          <p className="page-subtitle">
+            Paycheque deductions, {formatSplitLabel(budgetSplit).replace(/ \/ /g, '/')} allocation, category pacing for{' '}
+            <span className="font-mono">{formatBudgetPeriodLabel(month)}</span>
+            , recurring bills, and savings goals.
+          </p>
         </div>
       </div>
 

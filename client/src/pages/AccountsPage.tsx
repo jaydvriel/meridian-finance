@@ -1193,16 +1193,8 @@ export function AccountsPage() {
 
   return (
     <div className="stack-lg">
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1 className="page-title">Accounts &amp; Sync</h1>
-          <p className="page-subtitle">
-            National Bank &amp; NBDB ledger, CRA registered limits, $0/mo connectors, and CSV/OFX
-            import.
-          </p>
-        </div>
-
-        <div className="page-actions">
+      <div className="page-floating-actions-bar">
+        <div className="page-glass-pill">
           <SegmentedControl
             ariaLabel="Accounts sections"
             options={tabOptions}
@@ -1217,6 +1209,16 @@ export function AccountsPage() {
             <Plus size={14} />
             <span>Add Account</span>
           </button>
+        </div>
+      </div>
+
+      <div className="page-header page-header--glass">
+        <div className="page-header-copy">
+          <h1 className="page-title">Accounts &amp; Sync</h1>
+          <p className="page-subtitle">
+            National Bank &amp; NBDB ledger, CRA registered limits, $0/mo connectors, and CSV/OFX
+            import.
+          </p>
         </div>
       </div>
 

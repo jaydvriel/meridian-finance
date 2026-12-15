@@ -424,12 +424,8 @@ export function OverviewPage() {
 
   return (
     <div className="stack-lg">
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1 className="page-title">Overview</h1>
-        </div>
-
-        <div className="page-actions">
+      <div className="page-floating-actions-bar">
+        <div className="page-glass-pill">
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -449,6 +445,12 @@ export function OverviewPage() {
             <Plus size={14} />
             <span>Add Account</span>
           </button>
+        </div>
+      </div>
+
+      <div className="page-header page-header--glass">
+        <div className="page-header-copy">
+          <h1 className="page-title">Overview</h1>
         </div>
       </div>
 

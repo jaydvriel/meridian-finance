@@ -1910,18 +1910,11 @@ export function TransactionsPage() {
   return (
     <div className="stack-lg">
       {/* Page Header */}
-      <div className="page-header">
-        <div className="page-header-copy">
-          <h1 className="page-title">Transactions</h1>
-          <p className="page-subtitle">
-            Searchable ledger across NBC &amp; NBDB accounts with inline categorization, transfer deduplication, and merchant rules.
-          </p>
-        </div>
-
-        <div className="page-actions">
+      <div className="page-floating-actions-bar page-floating-actions-bar--wide">
+        <div className="page-glass-pill">
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => void handleUndo()}
             disabled={undoStack.length === 0 || undoing}
             title={
@@ -1930,30 +1923,30 @@ export function TransactionsPage() {
                 : 'Nothing to undo'
             }
           >
-            <Undo2 size={15} />
+            <Undo2 size={14} />
             <span>{undoing ? 'Undoing…' : 'Undo'}</span>
           </button>
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => {
               resetCategoryForm();
               setCategoriesOpen(true);
             }}
           >
-            <Tag size={15} />
+            <Tag size={14} />
             <span>Categories ({budgetCategories.length})</span>
           </button>
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={() => setRulesOpen(true)}
           >
-            <SlidersHorizontal size={15} />
+            <SlidersHorizontal size={14} />
             <span>Rules ({rules.length})</span>
           </button>
           <a
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             href={api.transactions.exportCsvUrl({
               search: debouncedSearch || undefined,
               accountId: accountFilter || undefined,
@@ -1968,15 +1961,15 @@ export function TransactionsPage() {
             download
             title="Download filtered transactions as CSV"
           >
-            <Download size={15} />
+            <Download size={14} />
             <span>Export CSV</span>
           </a>
           <button
             type="button"
-            className="btn btn-secondary"
+            className="btn btn-secondary btn-sm"
             onClick={openCreateTxModal}
           >
-            <Plus size={15} />
+            <Plus size={14} />
             <span>Add Transaction</span>
           </button>
           <DateRangePopover
@@ -1989,6 +1982,15 @@ export function TransactionsPage() {
             }}
             ariaLabel="Filter by month or custom date range"
           />
+        </div>
+      </div>
+
+      <div className="page-header page-header--glass-wide">
+        <div className="page-header-copy">
+          <h1 className="page-title">Transactions</h1>
+          <p className="page-subtitle">
+            Searchable ledger across NBC &amp; NBDB accounts with inline categorization, transfer deduplication, and merchant rules.
+          </p>
         </div>
       </div>
 

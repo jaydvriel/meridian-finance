@@ -1119,14 +1119,8 @@ export function StocksPage() {
 
   return (
     <div className="page-shell stocks-page">
-      <div className="page-header">
-        <div>
-          <h1 className="page-title">Stocks</h1>
-          <p className="page-subtitle">
-            Search any stock or ETF via Yahoo Finance with interactive range charts.
-          </p>
-        </div>
-        <div className="page-actions">
+      <div className="page-floating-actions-bar">
+        <div className="page-glass-pill">
           <InstitutionLinkButton
             size="sm"
             links={brokerageLinks}
@@ -1145,6 +1139,15 @@ export function StocksPage() {
             <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
             <span>{refreshing ? 'Refreshing…' : 'Refresh Quote'}</span>
           </button>
+        </div>
+      </div>
+
+      <div className="page-header page-header--glass">
+        <div>
+          <h1 className="page-title">Stocks</h1>
+          <p className="page-subtitle">
+            Search any stock or ETF via Yahoo Finance with interactive range charts.
+          </p>
         </div>
       </div>
 
