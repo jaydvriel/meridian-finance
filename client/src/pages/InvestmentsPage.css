@@ -52,38 +52,6 @@
   flex-wrap: wrap;
 }
 
-.chart-controls-stack {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  max-width: 100%;
-}
-
-.chart-range-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  flex-wrap: wrap;
-  max-width: 100%;
-}
-
-.timeline-pill-scroll {
-  max-width: 100%;
-  overflow-x: auto;
-  overflow-y: hidden;
-  -webkit-overflow-scrolling: touch;
-  scrollbar-width: none;
-}
-
-.timeline-pill-scroll::-webkit-scrollbar {
-  display: none;
-}
-
-.timeline-pill-scroll .segmented-option {
-  flex-shrink: 0;
-}
-
 .chart-subbar {
   display: flex;
   align-items: center;
