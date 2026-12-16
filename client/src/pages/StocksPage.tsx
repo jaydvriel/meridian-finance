@@ -1469,6 +1469,83 @@ export function StocksPage() {
     setPlansBySymbol((prev) => ({ ...prev, [sym]: saved }));
   }, []);
 
+  const [quickAlertBusy, setQuickAlertBusy] = useState(false);
+
+  const hasTargetBuyAlert = useMemo(() => {
+    const buy = activePlan?.targetBuy;
+    if (buy == null || !(buy > 0)) return false;
+    return activePriceAlerts.some(
+      (a) => a.kind === 'below' && Math.abs(a.threshold - buy) < 0.001,
+    );
+  }, [activePlan?.targetBuy, activePriceAlerts]);
+
+  const hasTargetSellAlert = useMemo(() => {
+    const sell = activePlan?.targetSell;
+    if (sell == null || !(sell > 0)) return false;
+    return activePriceAlerts.some(
+      (a) => a.kind === 'above' && Math.abs(a.threshold - sell) < 0.001,
+    );
+  }, [activePlan?.targetSell, activePriceAlerts]);
+
+  const handleQuickTargetAlert = useCallback(async () => {
+    if (!quote || !activePlan || quickAlertBusy) return;
+    const buy = activePlan.targetBuy != null && activePlan.targetBuy > 0 ? activePlan.targetBuy : null;
+    const sell = activePlan.targetSell != null && activePlan.targetSell > 0 ? activePlan.targetSell : null;
+    const targetKind: 'below' | 'above' | null =
+      buy !== null && !hasTargetBuyAlert
+        ? 'below'
+        : sell !== null && !hasTargetSellAlert
+          ? 'above'
+          : null;
+    const threshold = targetKind === 'below' ? buy : targetKind === 'above' ? sell : null;
+    if (!targetKind || threshold === null) {
+      setShowAlertLines(true);
+      setAlertLinePulse(true);
+      window.setTimeout(() => setAlertLinePulse(false), 900);
+      return;
+    }
+
+    setQuickAlertBusy(true);
+    try {
+      const created = await api.stocks.createAlert({
+        symbol: activeUpper,
+        kind: targetKind,
+        threshold,
+        note:
+          targetKind === 'below'
+            ? `Target buy (${formatPriceWithCurrency(threshold, quote.currency)})`
+            : `Target sell (${formatPriceWithCurrency(threshold, quote.currency)})`,
+      });
+      setAlertsBySymbol((prev) => ({
+        ...prev,
+        [activeUpper]: [created, ...(prev[activeUpper] ?? [])],
+      }));
+      setShowAlertLines(true);
+      if (targetKind === 'below') setShowTargetBuyLine(true);
+      else setShowTargetSellLine(true);
+      setAlertLinePulse(true);
+      window.setTimeout(() => setAlertLinePulse(false), 900);
+      bumpRefresh();
+      notify(
+        `Alert armed: ${activeUpper} ${targetKind} ${formatPriceWithCurrency(threshold, quote.currency)}`,
+        'success',
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create alert', 'error');
+    } finally {
+      setQuickAlertBusy(false);
+    }
+  }, [
+    quote,
+    activePlan,
+    quickAlertBusy,
+    hasTargetBuyAlert,
+    hasTargetSellAlert,
+    activeUpper,
+    bumpRefresh,
+    notify,
+  ]);
+
   const handleAlertsChange = useCallback(
     (nextAlerts: StockAlertDto[]) => {
       const sym = activeSymbol.trim().toUpperCase();
@@ -2480,6 +2557,37 @@ export function StocksPage() {
                       aria-pressed={showTargetSellLine}
                     >
                       Sell Target: {formatPriceWithCurrency(activePlan.targetSell, quote.currency)}
+                    </button>
+                  ) : null}
+                  {(activePlan?.targetBuy != null && activePlan.targetBuy > 0) ||
+                  (activePlan?.targetSell != null && activePlan.targetSell > 0) ? (
+                    <button
+                      type="button"
+                      className={`stocks-chart-create-alert-btn${
+                        (activePlan?.targetBuy == null || !(activePlan.targetBuy > 0) || hasTargetBuyAlert) &&
+                        (activePlan?.targetSell == null || !(activePlan.targetSell > 0) || hasTargetSellAlert)
+                          ? ' is-armed'
+                          : ''
+                      }${alertLinePulse ? ' is-pulsing' : ''}`}
+                      onClick={() => {
+                        void handleQuickTargetAlert();
+                      }}
+                      disabled={quickAlertBusy}
+                      title="Arm a price alert from your target price and snap reference line onto chart"
+                    >
+                      <Bell size={13} aria-hidden="true" />
+                      <span>
+                        {quickAlertBusy
+                          ? 'Arming…'
+                          : (activePlan?.targetBuy == null ||
+                                !(activePlan.targetBuy > 0) ||
+                                hasTargetBuyAlert) &&
+                              (activePlan?.targetSell == null ||
+                                !(activePlan.targetSell > 0) ||
+                                hasTargetSellAlert)
+                            ? 'Alert On'
+                            : 'Create Alert'}
+                      </span>
                     </button>
                   ) : null}
                   {activePriceAlerts.length > 0 ? (

@@ -110,7 +110,10 @@ export function BudgetSixMonthChart({
     >
       <div className="card-header">
         <div>
-          <h2 className="card-title">6-Month Spending vs Budget</h2>
+          <h2 className="card-title budget-trend-title-row">
+            <span className="budget-trend-title-dot" aria-hidden="true" />
+            <span>6-Month Spending vs Budget</span>
+          </h2>
           <p className="card-subtitle">
             Each month reflects its own saved category limits
             {isInteractive ? ' · Click any month bar to inspect' : ''}
@@ -121,14 +124,15 @@ export function BudgetSixMonthChart({
             key={selectedPoint.month}
             className={`budget-trend-kpi-pill${selectedOver ? ' is-over' : selectedNoLimit ? ' is-neutral' : ''}`}
             aria-live="polite"
+            title={
+              selectedPoint.budgetedCad > 0
+                ? `${selectedPoint.label}: ${formatCompactCurrency(selectedPoint.spentCad, 'CAD')} spent of ${formatCompactCurrency(selectedPoint.budgetedCad, 'CAD')} budgeted`
+                : undefined
+            }
           >
-            <span>{selectedPoint.label}:</span>
-            <MoneyText amount={selectedPoint.spentCad} currency="CAD" />
-            {selectedPoint.budgetedCad > 0 ? (
-              <span>
-                / <MoneyText amount={selectedPoint.budgetedCad} currency="CAD" />
-              </span>
-            ) : null}
+            <span>{selectedPoint.label.split(' ')[0]}</span>
+            <span aria-hidden="true">·</span>
+            <span>{formatCompactCurrency(selectedPoint.spentCad, 'CAD')}</span>
           </div>
         ) : null}
       </div>
@@ -181,7 +185,7 @@ export function BudgetSixMonthChart({
                 dataKey="budgetedCad"
                 name="Budgeted"
                 fill="var(--border-strong)"
-                radius={[4, 4, 0, 0]}
+                radius={[99, 99, 2, 2]}
                 isAnimationActive={!prefersReducedMotion}
                 animationDuration={320}
               >
@@ -191,7 +195,7 @@ export function BudgetSixMonthChart({
                     <Cell
                       key={`bud-${entry.month}`}
                       fill="var(--border-strong)"
-                      fillOpacity={isActive ? 1 : 0.45}
+                      fillOpacity={isActive ? 0.65 : 0.42}
                       cursor={isInteractive ? 'pointer' : undefined}
                       style={{
                         transition: 'fill-opacity 220ms cubic-bezier(0.2, 0, 0, 1)',
@@ -204,7 +208,7 @@ export function BudgetSixMonthChart({
                 dataKey="spentCad"
                 name="Spent"
                 fill="var(--accent-primary)"
-                radius={[4, 4, 0, 0]}
+                radius={[99, 99, 2, 2]}
                 isAnimationActive={!prefersReducedMotion}
                 animationDuration={320}
               >
@@ -215,7 +219,7 @@ export function BudgetSixMonthChart({
                     <Cell
                       key={`spent-${entry.month}`}
                       fill={isOver ? 'var(--negative)' : 'var(--accent-primary)'}
-                      fillOpacity={isActive ? 1 : 0.45}
+                      fillOpacity={isActive ? 1 : 0.42}
                       stroke={activeMonth && entry.month === activeMonth ? 'var(--text-primary)' : undefined}
                       strokeWidth={activeMonth && entry.month === activeMonth ? 1.5 : 0}
                       cursor={isInteractive ? 'pointer' : undefined}
