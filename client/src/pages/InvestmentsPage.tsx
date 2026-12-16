@@ -3753,26 +3753,35 @@ export function InvestmentsPage() {
                       </button>
                     </th>
                     <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('currentPrice')}
+                      >
+                        <span>Live Price</span>
+                        {renderSortIcon('currentPrice')}
+                      </button>
+                    </th>
+                    <th className="num">
                       <div className="sortable-th-split">
                         <button
                           type="button"
                           className="sortable-th-btn sortable-th-btn--num"
-                          onClick={() => toggleHoldingsSort('currentPrice')}
+                          onClick={() => toggleHoldingsSort('dayChangeCad')}
+                          title="Sort by today's dollar change"
                         >
-                          <span>Live Price</span>
-                          {renderSortIcon('currentPrice')}
+                          <span>Day&apos;s Change</span>
+                          {renderSortIcon('dayChangeCad')}
                         </button>
                         <button
                           type="button"
                           className={`sortable-sub-btn${
-                            holdingsSort.key === 'dayChangePct' || holdingsSort.key === 'dayChangeCad'
-                              ? ' is-active'
-                              : ''
+                            holdingsSort.key === 'dayChangePct' ? ' is-active' : ''
                           }`}
                           onClick={() => toggleHoldingsSort('dayChangePct')}
                           title="Sort by daily % change"
                         >
-                          <span>Day %</span>
+                          <span>%</span>
                           {renderSortIcon('dayChangePct')}
                         </button>
                       </div>
@@ -3813,7 +3822,7 @@ export function InvestmentsPage() {
                 <tbody>
                   {filteredHoldings.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="text-center text-secondary" style={{ padding: 24 }}>
+                      <td colSpan={10} className="text-center text-secondary" style={{ padding: 24 }}>
                         <span>No holdings match the active filter view. </span>
                         {hasActiveHoldingFilters ? (
                           <button
@@ -3983,8 +3992,16 @@ export function InvestmentsPage() {
                               <MoneyText amount={h.avgCost} currency={h.currency} />
                             </td>
                             <td className="num">
+                              <MoneyText amount={h.currentPrice} currency={h.currency} />
+                            </td>
+                            <td className="num">
                               <div className="holding-stack-num">
-                                <MoneyText amount={h.currentPrice} currency={h.currency} />
+                                <MoneyText
+                                  amount={dayChangeTotalCad}
+                                  currency="CAD"
+                                  signed
+                                  colorize
+                                />
                                 <span className={`holding-sub-num tabular-nums ${dayTone}`}>
                                   {formatPct(h.dayChangePct, true, 2)}
                                 </span>
@@ -4102,7 +4119,7 @@ export function InvestmentsPage() {
                           </tr>
                           {isExpanded ? (
                             <tr className="holding-detail-row">
-                              <td colSpan={9}>
+                              <td colSpan={10}>
                                 <div className="holding-detail-panel">
                                   <div className="holding-detail-stat">
                                     <span className="holding-detail-label">Previous Close</span>
@@ -4199,7 +4216,7 @@ export function InvestmentsPage() {
                   {filteredCashAccounts.length > 0 ? (
                     <>
                       <tr id="cash-balances-section" className="cash-section-divider-row">
-                        <td colSpan={9}>Uninvested Cash Balances</td>
+                        <td colSpan={10}>Uninvested Cash Balances</td>
                       </tr>
                       {filteredCashAccounts.map((acct) => {
                         const weightPct =
@@ -4249,6 +4266,7 @@ export function InvestmentsPage() {
                                 '1.00'
                               )}
                             </td>
+                            <td className="num text-muted">—</td>
                             <td className="num">
                               <div className="holding-stack-num">
                                 <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
@@ -4306,6 +4324,17 @@ export function InvestmentsPage() {
                       {!hasActiveHoldingFilters
                         ? 'Total Portfolio (Holdings + Cash)'
                         : 'Filtered Holdings Total'}
+                    </td>
+                    <td className="num">
+                      <MoneyText
+                        amount={filteredHoldings.reduce(
+                          (s, h) => s + computeHoldingDayChangeCad(h, data.fxRate),
+                          0,
+                        )}
+                        currency="CAD"
+                        signed
+                        colorize
+                      />
                     </td>
                     <td className="num">
                       <MoneyText
@@ -4473,7 +4502,18 @@ export function InvestmentsPage() {
                           <div style={{ fontWeight: 600 }}>
                             <MoneyText amount={h.marketValueCad} currency="CAD" />
                           </div>
-                          <div className={`tabular-nums ${glTone}`} style={{ fontSize: '0.75rem' }}>
+                          <div className="tabular-nums" style={{ fontSize: '0.73rem' }}>
+                            <span className="text-muted">Today: </span>
+                            <MoneyText
+                              amount={dayChangeTotalCad}
+                              currency="CAD"
+                              signed
+                              colorize
+                            />{' '}
+                            <span className={dayTone}>({formatPct(h.dayChangePct, true, 2)})</span>
+                          </div>
+                          <div className={`tabular-nums ${glTone}`} style={{ fontSize: '0.73rem' }}>
+                            <span className="text-muted">Total: </span>
                             <MoneyText
                               amount={h.unrealizedGainCad}
                               currency="CAD"
