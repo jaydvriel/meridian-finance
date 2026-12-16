@@ -617,6 +617,54 @@ export function InvestmentsPage() {
     );
   }, [data]);
 
+  const todaySummary = useMemo(() => {
+    if (!data) return null;
+    const bySymbol = new Map<
+      string,
+      { symbol: string; dayChangeCad: number; prevValueCad: number }
+    >();
+    for (const h of data.holdings) {
+      const fx = h.currency === 'USD' ? data.fxRate : 1;
+      const dayChangePerShare =
+        h.previousClose > 0
+          ? h.currentPrice - h.previousClose
+          : h.currentPrice * (h.dayChangePct / 100);
+      const dayChangeCad = dayChangePerShare * h.quantity * fx;
+      const prevPrice =
+        h.previousClose > 0
+          ? h.previousClose
+          : h.dayChangePct !== -100
+            ? h.currentPrice / (1 + h.dayChangePct / 100)
+            : 0;
+      const prevValueCad = prevPrice * h.quantity * fx;
+      const key = h.symbol.toUpperCase();
+      const cur = bySymbol.get(key);
+      if (cur) {
+        cur.dayChangeCad += dayChangeCad;
+        cur.prevValueCad += prevValueCad;
+      } else {
+        bySymbol.set(key, { symbol: h.symbol, dayChangeCad, prevValueCad });
+      }
+    }
+
+    const movers = Array.from(bySymbol.values()).map((m) => ({
+      symbol: m.symbol,
+      dayChangeCad: m.dayChangeCad,
+      dayChangePct: m.prevValueCad > 0 ? (m.dayChangeCad / m.prevValueCad) * 100 : 0,
+    }));
+
+    const topGainer =
+      movers
+        .filter((m) => m.dayChangeCad > 0.005)
+        .sort((a, b) => b.dayChangeCad - a.dayChangeCad)[0] ?? null;
+    const topDrag =
+      movers
+        .filter((m) => m.dayChangeCad < -0.005)
+        .sort((a, b) => a.dayChangeCad - b.dayChangeCad)[0] ?? null;
+
+    return { topGainer, topDrag };
+  }, [data]);
+
   const dividendSummary = useMemo(() => {
     if (!data) return null;
     return computeDividendSummary(data.activities, data.holdings, data.fxRate);
@@ -1519,67 +1567,83 @@ export function InvestmentsPage() {
         </div>
       ) : data ? (
         <>
-          {/* Portfolio Insights & Risk Strip */}
-          {portfolioInsights ? (
-            <section className="portfolio-insights-strip" aria-label="Portfolio analytics and risk insights">
-              <div className="insight-pill-card">
-                <span className="insight-label">Alpha vs. S&amp;P 500 ({range})</span>
+          {/* Today's Portfolio Change Strip */}
+          <section className="portfolio-insights-strip" aria-label="Today's portfolio change">
+            <div className="insight-pill-card">
+              <span className="insight-label">Today&apos;s Change</span>
+              <span className="insight-value tabular-nums">
+                <MoneyText amount={data.dayChangeCad} currency="CAD" signed colorize />
                 <span
-                  className={`insight-value tabular-nums ${
-                    portfolioInsights.alphaVsSp500Pct === null
-                      ? 'text-muted'
-                      : portfolioInsights.alphaVsSp500Pct > 0
-                        ? 'text-positive'
-                        : portfolioInsights.alphaVsSp500Pct < 0
-                          ? 'text-negative'
-                          : ''
+                  className={`insight-sub-delta ${
+                    data.dayChangePct > 0
+                      ? 'text-positive'
+                      : data.dayChangePct < 0
+                        ? 'text-negative'
+                        : 'text-muted'
                   }`}
                 >
-                  {portfolioInsights.alphaVsSp500Pct === null
-                    ? '—'
-                    : formatPct(portfolioInsights.alphaVsSp500Pct, true, 2)}
+                  ({formatPct(data.dayChangePct, true, 2)})
                 </span>
-              </div>
+              </span>
+            </div>
 
-              <div className="insight-pill-card">
-                <span className="insight-label">Alpha vs. TSX ({range})</span>
-                <span
-                  className={`insight-value tabular-nums ${
-                    portfolioInsights.alphaVsTsxPct === null
-                      ? 'text-muted'
-                      : portfolioInsights.alphaVsTsxPct > 0
-                        ? 'text-positive'
-                        : portfolioInsights.alphaVsTsxPct < 0
-                          ? 'text-negative'
-                          : ''
-                  }`}
-                >
-                  {portfolioInsights.alphaVsTsxPct === null
-                    ? '—'
-                    : formatPct(portfolioInsights.alphaVsTsxPct, true, 2)}
-                </span>
-              </div>
+            <div className="insight-pill-card">
+              <span className="insight-label">Portfolio Value</span>
+              <span className="insight-value tabular-nums">
+                <MoneyText amount={data.totalPortfolioCad} currency="CAD" />
+              </span>
+            </div>
 
-              <div className="insight-pill-card">
-                <span className="insight-label">Max Drawdown ({range})</span>
-                <span
-                  className={`insight-value tabular-nums ${
-                    portfolioInsights.maxDrawdownPct < 0 ? 'text-negative' : ''
-                  }`}
-                >
-                  {formatPct(portfolioInsights.maxDrawdownPct, false, 2)}
+            {todaySummary?.topGainer ? (
+              <Link
+                to={`/stocks?symbol=${encodeURIComponent(todaySummary.topGainer.symbol)}`}
+                className="insight-pill-card insight-pill-link"
+              >
+                <span className="insight-label">Top Gainer Today</span>
+                <span className="insight-value tabular-nums text-positive">
+                  <span>{todaySummary.topGainer.symbol}</span>
+                  <MoneyText
+                    amount={todaySummary.topGainer.dayChangeCad}
+                    currency="CAD"
+                    signed
+                  />
+                  <span className="insight-sub-delta">
+                    ({formatPct(todaySummary.topGainer.dayChangePct, true, 1)})
+                  </span>
                 </span>
+              </Link>
+            ) : (
+              <div className="insight-pill-card">
+                <span className="insight-label">Top Gainer Today</span>
+                <span className="insight-value text-muted">—</span>
               </div>
+            )}
 
-              <div className="insight-pill-card">
-                <span className="insight-label">CAD / USD Exposure</span>
-                <span className="insight-value tabular-nums">
-                  {(100 - portfolioInsights.usdExposurePct).toFixed(1)}% /{' '}
-                  {portfolioInsights.usdExposurePct.toFixed(1)}%
+            {todaySummary?.topDrag ? (
+              <Link
+                to={`/stocks?symbol=${encodeURIComponent(todaySummary.topDrag.symbol)}`}
+                className="insight-pill-card insight-pill-link"
+              >
+                <span className="insight-label">Biggest Drag Today</span>
+                <span className="insight-value tabular-nums text-negative">
+                  <span>{todaySummary.topDrag.symbol}</span>
+                  <MoneyText
+                    amount={todaySummary.topDrag.dayChangeCad}
+                    currency="CAD"
+                    signed
+                  />
+                  <span className="insight-sub-delta">
+                    ({formatPct(todaySummary.topDrag.dayChangePct, true, 1)})
+                  </span>
                 </span>
+              </Link>
+            ) : (
+              <div className="insight-pill-card">
+                <span className="insight-label">Biggest Drag Today</span>
+                <span className="insight-value text-muted">—</span>
               </div>
-            </section>
-          ) : null}
+            )}
+          </section>
 
           {/* Performance Chart & Multi-Angle Allocation */}
           <section className="investments-top-grid">
