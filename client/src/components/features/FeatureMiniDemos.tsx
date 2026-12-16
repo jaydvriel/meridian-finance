@@ -537,39 +537,41 @@ function AllocationCrossfilterScene() {
         <div className="demo-alloc-grid">
           <div className="demo-alloc-donut-wrap">
             <svg className="demo-alloc-svg" viewBox="0 0 110 110">
-              <circle
-                cx="55"
-                cy="55"
-                r="34"
-                fill="none"
-                stroke="var(--chart-2)"
-                strokeWidth="15"
-                strokeDasharray="57.82 155.81"
-                strokeDashoffset="-94"
-                transform="rotate(-90 55 55)"
-              />
-              <circle
-                cx="55"
-                cy="55"
-                r="34"
-                fill="none"
-                stroke="var(--chart-3)"
-                strokeWidth="15"
-                strokeDasharray="36.45 177.18"
-                strokeDashoffset="-153.82"
-                transform="rotate(-90 55 55)"
-              />
-              <circle
-                cx="55"
-                cy="55"
-                r="34"
-                fill="none"
-                stroke="var(--chart-4)"
-                strokeWidth="15"
-                strokeDasharray="19.36 194.27"
-                strokeDashoffset="-192.27"
-                transform="rotate(-90 55 55)"
-              />
+              <g className="demo-alloc-wedge-other">
+                <circle
+                  cx="55"
+                  cy="55"
+                  r="34"
+                  fill="none"
+                  stroke="var(--chart-2)"
+                  strokeWidth="15"
+                  strokeDasharray="57.82 155.81"
+                  strokeDashoffset="-94"
+                  transform="rotate(-90 55 55)"
+                />
+                <circle
+                  cx="55"
+                  cy="55"
+                  r="34"
+                  fill="none"
+                  stroke="var(--chart-3)"
+                  strokeWidth="15"
+                  strokeDasharray="36.45 177.18"
+                  strokeDashoffset="-153.82"
+                  transform="rotate(-90 55 55)"
+                />
+                <circle
+                  cx="55"
+                  cy="55"
+                  r="34"
+                  fill="none"
+                  stroke="var(--chart-4)"
+                  strokeWidth="15"
+                  strokeDasharray="19.36 194.27"
+                  strokeDashoffset="-192.27"
+                  transform="rotate(-90 55 55)"
+                />
+              </g>
               <g className="demo-alloc-wedge-us">
                 <circle
                   cx="55"

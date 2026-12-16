@@ -749,7 +749,7 @@ export const FEATURES_REGISTRY: readonly FeatureEntry[] = [
     title: 'Multi-Angle Allocation Donut Cross-Filter',
     tagline: 'Slice by Account, Currency, Asset Class, Sector, or Holdings and click to filter',
     description:
-      'Switch allocation breakdowns across 5 dimensions and click any donut wedge or legend entry to pop out the slice and cross-filter the Holdings table and KPIs simultaneously.',
+      'Switch allocation breakdowns across 5 dimensions and click any donut wedge or legend row to spring-pop the slice out radially, morph the donut center readout and header filter pill, and cross-filter the Holdings table simultaneously.',
     category: 'investments',
     moduleRoute: '/investments',
     href: buildInvestmentsHref({ section: 'allocation' }),
@@ -758,8 +758,8 @@ export const FEATURES_REGISTRY: readonly FeatureEntry[] = [
     demoId: 'allocation-crossfilter',
     demoSteps: [
       'Switch angle tabs across Account, Currency, Asset Class, Sector, and Holdings.',
-      'Click any donut slice or legend row to isolate that segment.',
-      'Inspect the Holdings table automatically cross-filtered below.',
+      'Click any donut wedge or legend row to bounce it out, update the center share, and reveal the active filter pill.',
+      'Inspect the expanded slice holdings inline or scroll down to the simultaneously filtered Holdings table.',
     ],
     badge: '360°',
     keywords: ['allocation', 'donut', 'cross-filter', 'asset class', 'sector', 'currency', 'account type'],
