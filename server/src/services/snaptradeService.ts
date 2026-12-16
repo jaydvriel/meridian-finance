@@ -955,7 +955,7 @@ export async function syncSnapTradeAccount(
       let positions: SnapTradePositionPayload[] = [];
       let positionsFetched = false;
       const isInvestmentAccount =
-        !acct.kind || acct.kind === 'investment' || acct.kind === 'stock_plan';
+        inferAccountClassAndSubtype(acct).accountClass === 'investment';
       if (isInvestmentAccount) {
         try {
           const p = await callSnapTrade<
@@ -1362,16 +1362,16 @@ export async function syncSnapTradeAccount(
         holdingsSynced += 1;
       }
 
-      // Remove SnapTrade-synced and CSV-imported holdings that are no longer held in this account (leave manual holdings alone)
+      // Remove holdings that are no longer held in this SnapTrade-synced account
       if (accountClass === 'investment' && positionsFetched) {
-        const currentSyncedHoldings = normalizeRows<{ id: string; symbol: string }>(
+        const currentAccountHoldings = normalizeRows<{ id: string; symbol: string }>(
           db
             .prepare(
-              `SELECT id, symbol FROM holdings WHERE workspace = ? AND account_id = ? AND source IN ('snaptrade', 'import')`,
+              `SELECT id, symbol FROM holdings WHERE workspace = ? AND account_id = ?`,
             )
             .all(workspace, internalAccId) as Record<string, unknown>[],
         );
-        for (const h of currentSyncedHoldings) {
+        for (const h of currentAccountHoldings) {
           if (!syncedSymbols.has(h.symbol)) {
             db.prepare(`DELETE FROM holdings WHERE id = ?`).run(h.id);
           }

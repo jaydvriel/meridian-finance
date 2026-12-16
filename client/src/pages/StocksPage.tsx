@@ -16,7 +16,6 @@ import {
   YAxis,
 } from 'recharts';
 import { StockPlanPanel } from '../components/stocks/StockPlanPanel';
-import { StockCompareCard } from '../components/stocks/StockCompareCard';
 import {
   ArrowUpRight,
   Bell,
@@ -127,17 +126,18 @@ function parseIsoDateParam(raw: string | null): string {
   return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : '';
 }
 
-function parseCompareParam(params: URLSearchParams): string[] | undefined {
-  if (!params.has('compare')) return undefined;
-  const raw = (params.get('compare') ?? '').trim();
-  if (!raw || raw.toLowerCase() === 'none') return [];
-  return raw
-    .split(',')
-    .map((s) => s.trim().toUpperCase())
-    .filter(Boolean);
-}
-
 const BENCHMARK_SYMBOL_SET = new Set(CHART_BENCHMARKS.map((b) => b.symbol));
+const COMPARE_TICKER_REGEX = /^[A-Z0-9._^=-]{1,20}$/;
+const CUSTOM_COMPARE_COLORS = [
+  '#f59e0b',
+  '#10b981',
+  '#a855f7',
+  '#ec4899',
+  '#06b6d4',
+  '#f97316',
+  '#6366f1',
+  '#84cc16',
+];
 
 function parseBenchmarksParam(rawValue: string, activeSym: string): string[] {
   const raw = rawValue.trim();
@@ -146,7 +146,7 @@ function parseBenchmarksParam(rawValue: string, activeSym: string): string[] {
   const out: string[] = [];
   for (const part of raw.split(',')) {
     const clean = part.trim().toUpperCase();
-    if (!clean || clean === upperActive || !BENCHMARK_SYMBOL_SET.has(clean)) continue;
+    if (!clean || clean === upperActive || !COMPARE_TICKER_REGEX.test(clean)) continue;
     if (!out.includes(clean)) out.push(clean);
   }
   return out;
@@ -514,7 +514,6 @@ export function StocksPage() {
   const customTo = parseIsoDateParam(searchParams.get('to'));
   const region = parseStockRegion(searchParams.get('region'));
   const urlQuery = searchParams.get('q') ?? '';
-  const urlCompare = useMemo(() => parseCompareParam(searchParams), [searchParams]);
   const benchmarksParam = searchParams.get('benchmarks') ?? '';
 
   const [activeSymbol, setActiveSymbol] = useState<string>(urlSymbol);
@@ -533,9 +532,24 @@ export function StocksPage() {
     const upperActive = activeSymbol.trim().toUpperCase();
     return CHART_BENCHMARKS.filter((b) => b.symbol !== upperActive);
   }, [activeSymbol]);
-  const activeBenchmarkDefs = useMemo(
-    () => availableBenchmarks.filter((b) => selectedBenchmarks.includes(b.symbol)),
-    [availableBenchmarks, selectedBenchmarks],
+  const customBenchmarkDefs = useMemo<ChartBenchmarkDef[]>(() => {
+    const upperActive = activeSymbol.trim().toUpperCase();
+    return selectedBenchmarks
+      .filter((sym) => !BENCHMARK_SYMBOL_SET.has(sym) && sym !== upperActive)
+      .map((sym, idx) => ({
+        symbol: sym,
+        label: sym,
+        dataKey: `bench_custom_${idx}`,
+        pctKey: `bench_custom_${idx}_pct`,
+        color: CUSTOM_COMPARE_COLORS[idx % CUSTOM_COMPARE_COLORS.length],
+      }));
+  }, [selectedBenchmarks, activeSymbol]);
+  const activeBenchmarkDefs = useMemo<ChartBenchmarkDef[]>(
+    () => [
+      ...availableBenchmarks.filter((b) => selectedBenchmarks.includes(b.symbol)),
+      ...customBenchmarkDefs,
+    ],
+    [availableBenchmarks, selectedBenchmarks, customBenchmarkDefs],
   );
 
   const updateUrlParams = useCallback(
@@ -602,21 +616,6 @@ export function StocksPage() {
     [updateUrlParams],
   );
 
-  const handleCompareChange = useCallback(
-    (targets: string[]) => {
-      updateUrlParams((next) => {
-        if (targets.length === 0) {
-          next.set('compare', 'none');
-        } else if (targets.length === 1 && targets[0] === '^GSPC') {
-          next.delete('compare');
-        } else {
-          next.set('compare', targets.join(','));
-        }
-      });
-    },
-    [updateUrlParams],
-  );
-
   const toggleChartBenchmark = useCallback(
     (sym: string) => {
       updateUrlParams((next) => {
@@ -632,11 +631,68 @@ export function StocksPage() {
     [updateUrlParams, activeSymbol],
   );
 
+  const addChartBenchmark = useCallback(
+    (rawSym: string) => {
+      const clean = rawSym.trim().toUpperCase();
+      const upperActive = activeSymbol.trim().toUpperCase();
+      if (!clean || clean === upperActive || !COMPARE_TICKER_REGEX.test(clean)) return;
+      updateUrlParams((next) => {
+        const cur = parseBenchmarksParam(next.get('benchmarks') ?? '', activeSymbol);
+        if (cur.includes(clean)) return;
+        next.set('benchmarks', [...cur, clean].join(','));
+      }, true);
+    },
+    [updateUrlParams, activeSymbol],
+  );
+
   const clearChartBenchmarks = useCallback(() => {
     updateUrlParams((next) => {
       next.delete('benchmarks');
     }, true);
   }, [updateUrlParams]);
+
+  // Inline chart compare ticker search pill state
+  const [compareTickerInput, setCompareTickerInput] = useState<string>('');
+  const [compareSearchResults, setCompareSearchResults] = useState<StockSearchResult[]>([]);
+  const [compareSearchOpen, setCompareSearchOpen] = useState<boolean>(false);
+  const compareSearchBoxRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const q = compareTickerInput.trim();
+    if (!q) {
+      setCompareSearchResults([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void api.stocks
+        .search(q, 'all')
+        .then((res) => {
+          if (!cancelled) setCompareSearchResults(res.results ?? []);
+        })
+        .catch(() => {
+          if (!cancelled) setCompareSearchResults([]);
+        });
+    }, 200);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [compareTickerInput]);
+
+  useEffect(() => {
+    if (!compareSearchOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (
+        compareSearchBoxRef.current &&
+        !compareSearchBoxRef.current.contains(e.target as Node)
+      ) {
+        setCompareSearchOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [compareSearchOpen]);
 
   // Search state
   const [searchQuery, setSearchQuery] = useState<string>(urlQuery);
@@ -2396,7 +2452,7 @@ export function StocksPage() {
                 <div
                   className="stocks-benchmark-bar"
                   role="group"
-                  aria-label="Compare chart with market benchmarks"
+                  aria-label="Compare chart with market benchmarks or tickers"
                 >
                   <span className="stocks-benchmark-label">Compare</span>
                   <div className="stocks-benchmark-pills">
@@ -2439,6 +2495,119 @@ export function StocksPage() {
                         </button>
                       );
                     })}
+                    {customBenchmarkDefs.map((b) => {
+                      const isLoading = Boolean(benchmarkLoading[b.symbol]);
+                      const hasFailed = Boolean(benchmarkFailed[b.symbol]);
+                      const series = alignedBenchmarks[b.symbol];
+                      const periodRet = series?.periodReturnPct ?? null;
+                      return (
+                        <button
+                          key={b.symbol}
+                          type="button"
+                          className="stocks-benchmark-toggle is-active"
+                          style={{ '--bench-color': b.color } as CSSProperties}
+                          aria-pressed="true"
+                          title={`Remove ${b.symbol} from chart`}
+                          onClick={() => toggleChartBenchmark(b.symbol)}
+                        >
+                          <span className="stocks-benchmark-dot" aria-hidden="true" />
+                          <span>{b.label}</span>
+                          <span
+                            className={`stocks-benchmark-pct tabular-nums ${
+                              !isLoading && !hasFailed && periodRet !== null
+                                ? periodRet > 0
+                                  ? 'text-positive'
+                                  : periodRet < 0
+                                    ? 'text-negative'
+                                    : 'text-muted'
+                                : 'text-muted'
+                            }`}
+                          >
+                            {isLoading
+                              ? '…'
+                              : hasFailed || periodRet === null
+                                ? 'N/A'
+                                : formatPct(periodRet, true, 1)}
+                          </span>
+                          <X size={12} className="stocks-benchmark-remove-icon" aria-hidden="true" />
+                        </button>
+                      );
+                    })}
+                    <div className="stocks-benchmark-search-wrap" ref={compareSearchBoxRef}>
+                      <form
+                        className="stocks-benchmark-search-pill"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          const firstMatch = compareSearchResults[0]?.symbol;
+                          const typed = compareTickerInput.trim().toUpperCase();
+                          const target = COMPARE_TICKER_REGEX.test(typed) ? typed : firstMatch;
+                          if (target) {
+                            addChartBenchmark(target);
+                            setCompareTickerInput('');
+                            setCompareSearchOpen(false);
+                          }
+                        }}
+                      >
+                        <Search size={12} className="stocks-benchmark-search-icon" aria-hidden="true" />
+                        <input
+                          type="text"
+                          className="stocks-benchmark-search-input"
+                          placeholder="Add ticker"
+                          aria-label="Search ticker to compare on chart"
+                          value={compareTickerInput}
+                          onFocus={() => setCompareSearchOpen(true)}
+                          onChange={(e) => {
+                            setCompareTickerInput(e.target.value);
+                            setCompareSearchOpen(true);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              setCompareSearchOpen(false);
+                            }
+                          }}
+                        />
+                        {compareTickerInput.trim() ? (
+                          <button
+                            type="submit"
+                            className="stocks-benchmark-search-add"
+                            aria-label="Add ticker to compare"
+                            title="Add ticker"
+                          >
+                            <Plus size={12} />
+                          </button>
+                        ) : null}
+                      </form>
+                      {compareSearchOpen &&
+                      compareTickerInput.trim() &&
+                      compareSearchResults.length > 0 ? (
+                        <div
+                          className="stocks-benchmark-search-dropdown"
+                          role="listbox"
+                          aria-label="Compare ticker suggestions"
+                        >
+                          {compareSearchResults
+                            .filter((item) => item.symbol !== activeSymbol.toUpperCase())
+                            .slice(0, 6)
+                            .map((item) => (
+                              <button
+                                key={item.symbol}
+                                type="button"
+                                role="option"
+                                className="stocks-benchmark-search-option"
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  addChartBenchmark(item.symbol);
+                                  setCompareTickerInput('');
+                                  setCompareSearchOpen(false);
+                                }}
+                              >
+                                <span className="stocks-benchmark-search-sym">{item.symbol}</span>
+                                <span className="stocks-benchmark-search-name">{item.name}</span>
+                              </button>
+                            ))}
+                        </div>
+                      ) : null}
+                    </div>
                   </div>
                   {activeBenchmarkDefs.length > 0 ? (
                     <div className="stocks-benchmark-actions">
@@ -3031,20 +3200,6 @@ export function StocksPage() {
           </div>
         </section>
       ) : null}
-
-      {/* Benchmark comparison (Chart tab) */}
-      <div className={`stocks-pane${activeTab === 'chart' ? ' is-active-pane' : ''}`}>
-        <StockCompareCard
-          symbol={activeSymbol}
-          range={range}
-          customFrom={customFrom || undefined}
-          customTo={customTo || undefined}
-          watchlist={watchlist}
-          ownedSymbols={myHoldingsList.map((h) => h.symbol)}
-          initialCompare={urlCompare}
-          onCompareChange={handleCompareChange}
-        />
-      </div>
 
       {/* My Plan + Alerts */}
       <section

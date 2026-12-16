@@ -905,7 +905,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     expect(confirmRes.body.importedTransactions).toBe(1);
   });
 
-  it('prunes sold snaptrade and import holdings when missing or zero-unit in SnapTrade positions, while keeping manual holdings', async () => {
+  it('prunes sold snaptrade, import, and manual holdings when missing or zero-unit in SnapTrade positions', async () => {
     saveApiCredentials(db, {
       snaptradeClientId: 'PER-PRUNE-TEST',
       snaptradeConsumerKey: 'prune-secret',
@@ -926,7 +926,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     insertHolding.run('h-bwet-import', 'BWET', 'Breakwave Tanker', 3, 'import', now, now);
     insertHolding.run('h-sold-snap', 'SOLD', 'Sold Snap ETF', 2, 'snaptrade', now, now);
     insertHolding.run('h-qqq-keep', 'QQQ', 'Invesco QQQ', 5, 'snaptrade', now, now);
-    insertHolding.run('h-man-keep', 'MANU', 'Manual Watch', 1, 'manual', now, now);
+    insertHolding.run('h-man-prune', 'MANU', 'Manual Sold', 1, 'manual', now, now);
 
     globalThis.fetch = (async (input: string | URL | Request) => {
       const url = new URL(
@@ -934,7 +934,7 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
       );
       if (url.pathname === '/accounts/all') {
         return new Response(
-          JSON.stringify([{ id: 'ext-prune-1', name: 'USD TFSA', kind: 'investment', institution: 'NBDB', currency: 'USD', balance: 5000 }]),
+          JSON.stringify([{ id: 'ext-prune-1', name: 'USD TFSA', kind: 'registered', institution: 'NBDB', currency: 'USD', balance: 5000 }]),
           { status: 200, headers: { 'Content-Type': 'application/json' } },
         );
       }
@@ -970,6 +970,6 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
         .all() as { symbol: string }[]
     ).map((r) => r.symbol);
 
-    expect(remaining).toEqual(['MANU', 'QQQ']);
+    expect(remaining).toEqual(['QQQ']);
   });
 });
