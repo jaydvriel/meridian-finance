@@ -129,6 +129,13 @@
   opacity: 1;
 }
 
+.sidebar-nav-divider {
+  height: 1px;
+  margin: 4px 10px;
+  background-color: var(--border-hairline);
+  flex-shrink: 0;
+}
+
 .sidebar-footer {
   padding: 14px 16px max(14px, env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--border-hairline);
@@ -257,6 +264,74 @@
   gap: var(--space-2);
   flex-wrap: nowrap;
   min-width: 0;
+}
+
+.topbar-search-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 7px 0 11px;
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.topbar-search-trigger:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.topbar-search-trigger:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.topbar-search-trigger svg {
+  flex-shrink: 0;
+  color: var(--text-muted);
+  transition: color var(--transition-fast);
+}
+
+.topbar-search-trigger:hover svg {
+  color: var(--accent-primary);
+}
+
+.topbar-search-label {
+  color: var(--text-muted);
+  transition: color var(--transition-fast);
+}
+
+.topbar-search-trigger:hover .topbar-search-label {
+  color: var(--text-primary);
+}
+
+.topbar-search-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.01em;
 }
 
 .fx-pill {
@@ -640,6 +715,21 @@
 @media (max-width: 959px) {
   .mobile-topbar-brand {
     display: flex;
+  }
+}
+
+@media (max-width: 760px) {
+  .topbar-search-trigger {
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    justify-content: center;
+    border-radius: var(--radius-md);
+  }
+
+  .topbar-search-label,
+  .topbar-search-kbd {
+    display: none;
   }
 }
 

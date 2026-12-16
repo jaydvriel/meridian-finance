@@ -3,6 +3,7 @@ import {
   buildAccountsHref,
   buildBankingHref,
   buildBudgetHref,
+  buildFeaturesHref,
   buildInvestmentsHref,
   buildOverviewHref,
   buildPlannerHref,
@@ -14,6 +15,7 @@ import {
   type AccountsHrefOptions,
   type BankingHrefOptions,
   type BudgetHrefOptions,
+  type FeaturesHrefOptions,
   type InvestmentsHrefOptions,
   type OverviewHrefOptions,
   type PlannerHrefOptions,
@@ -419,6 +421,63 @@ describe('Navigation Helpers & Typed Route Builders', () => {
       ).toBe('/settings?section=remote&guide=tailscale#section-remote');
 
       expect(buildSettingsHref({ section: 'drive' })).toBe('/settings?section=drive');
+    });
+  });
+
+  describe('buildFeaturesHref', () => {
+    it('returns /features by default and omits empty, false, or undefined params', () => {
+      const emptyOpts: FeaturesHrefOptions = {
+        q: '   ',
+        category: '',
+        visual: false,
+        feature: undefined,
+        hash: ' # ',
+      };
+      expect(buildFeaturesHref()).toBe('/features');
+      expect(buildFeaturesHref({})).toBe('/features');
+      expect(buildFeaturesHref({ visual: false })).toBe('/features');
+      expect(buildFeaturesHref({ visual: undefined })).toBe('/features');
+      expect(buildFeaturesHref(emptyOpts)).toBe('/features');
+    });
+
+    it('encodes q, category, visual=1, feature, special characters, and normalizes #hash', () => {
+      const href = buildFeaturesHref({
+        q: '  impôts T5008 & PBR  ',
+        category: 'investments',
+        visual: true,
+        feature: 'canadian-tax-acb-t5008',
+        hash: '##feature-canadian-tax-acb-t5008',
+      });
+      const parsed = new URL(href, 'http://localhost');
+      expect(parsed.pathname).toBe('/features');
+      expect(parsed.searchParams.get('q')).toBe('impôts T5008 & PBR');
+      expect(parsed.searchParams.get('category')).toBe('investments');
+      expect(parsed.searchParams.get('visual')).toBe('1');
+      expect(parsed.searchParams.get('feature')).toBe('canadian-tax-acb-t5008');
+      expect(parsed.hash).toBe('#feature-canadian-tax-acb-t5008');
+
+      // visual: false is omitted even alongside other query params and hash
+      const withoutVisual = buildFeaturesHref({
+        q: 'CELI & REER (100%)',
+        category: 'banking-accounts',
+        visual: false,
+        feature: 'cra/room#1',
+        hash: '###top',
+      });
+      const parsedWithoutVisual = new URL(withoutVisual, 'http://localhost');
+      expect(parsedWithoutVisual.pathname).toBe('/features');
+      expect(parsedWithoutVisual.searchParams.has('visual')).toBe(false);
+      expect(parsedWithoutVisual.searchParams.get('q')).toBe('CELI & REER (100%)');
+      expect(parsedWithoutVisual.searchParams.get('category')).toBe('banking-accounts');
+      expect(parsedWithoutVisual.searchParams.get('feature')).toBe('cra/room#1');
+      expect(parsedWithoutVisual.hash).toBe('#top');
+      expect(href).toContain('q=imp%C3%B4ts+T5008+%26+PBR');
+      expect(withoutVisual).toContain('feature=cra%2Froom%231');
+
+      // Bare hash without leading # and single-# hash normalize identically
+      expect(buildFeaturesHref({ hash: 'visual-demos' })).toBe('/features#visual-demos');
+      expect(buildFeaturesHref({ hash: '#visual-demos' })).toBe('/features#visual-demos');
+      expect(buildFeaturesHref({ visual: true })).toBe('/features?visual=1');
     });
   });
 });

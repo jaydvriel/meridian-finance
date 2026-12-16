@@ -384,3 +384,23 @@ export function buildSettingsHref(opts?: SettingsHrefOptions): string {
   }
   return buildHref('/settings', params, opts?.hash);
 }
+
+export interface FeaturesHrefOptions {
+  q?: string;
+  category?: string;
+  visual?: boolean;
+  feature?: string;
+  hash?: string;
+}
+
+export function buildFeaturesHref(opts?: FeaturesHrefOptions): string {
+  const params = new URLSearchParams();
+  if (opts) {
+    setStr(params, 'q', opts.q);
+    setStr(params, 'category', opts.category);
+    setFlag(params, 'visual', opts.visual);
+    setStr(params, 'feature', opts.feature);
+  }
+  return buildHref('/features', params, opts?.hash);
+}
+

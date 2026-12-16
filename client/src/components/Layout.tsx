@@ -20,7 +20,9 @@ import {
   Moon,
   PieChart,
   RefreshCw,
+  Search,
   Settings,
+  Sparkles,
   Sun,
   TrendingUp,
   Upload,
@@ -31,9 +33,11 @@ import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
   buildAccountsHref,
+  buildFeaturesHref,
   buildOverviewHref,
   buildSettingsHref,
 } from '../utils/navigation';
+import { FeatureQuickFinder } from './features/FeatureQuickFinder';
 import { PwaUpdateBanner } from './PwaUpdateBanner';
 
 interface NavEntry {
@@ -55,6 +59,15 @@ const NAV_ITEMS: NavEntry[] = [
   { to: '/accounts', label: 'Accounts & Sync', shortLabel: 'Accounts', icon: Building2 },
   { to: '/settings', label: 'Settings & Backup', icon: Settings },
 ];
+
+const FEATURES_NAV_ITEM: NavEntry = {
+  to: buildFeaturesHref(),
+  label: 'Features',
+  shortLabel: 'Features',
+  icon: Sparkles,
+};
+
+const ALL_NAV_ITEMS: NavEntry[] = [...NAV_ITEMS, FEATURES_NAV_ITEM];
 
 const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
@@ -119,9 +132,13 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [finderOpen, setFinderOpen] = useState(false);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
   const alertsWrapRef = useRef<HTMLDivElement | null>(null);
+  const closeFinder = useCallback(() => {
+    setFinderOpen(false);
+  }, []);
   const location = useLocation();
   const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
 
@@ -450,11 +467,32 @@ export function Layout({ children }: { children: ReactNode }) {
     };
   }, [location.pathname, location.search, location.hash]);
 
-  // Close mobile drawer and alerts popover on route navigation
+  // Close mobile drawer, alerts popover, and quick finder on route navigation
   useEffect(() => {
     setMobileNavOpen(false);
     setAlertsOpen(false);
-  }, [location.pathname, location.search]);
+    setFinderOpen(false);
+  }, [location.pathname, location.search, location.hash]);
+
+  // Global ⌘K / Ctrl+K keyboard shortcut to toggle Smart Feature Quick Finder
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setFinderOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Dismiss open drawer or alerts popover when Quick Finder opens
+  useEffect(() => {
+    if (finderOpen) {
+      setMobileNavOpen(false);
+      setAlertsOpen(false);
+    }
+  }, [finderOpen]);
 
   // Close mobile drawer on Escape
   useEffect(() => {
@@ -476,7 +514,7 @@ export function Layout({ children }: { children: ReactNode }) {
         ? 'Sign Out'
         : 'Lock Vault';
 
-  const currentNavEntry = NAV_ITEMS.find((item) =>
+  const currentNavEntry = ALL_NAV_ITEMS.find((item) =>
     item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
   );
   const mobileTitle = currentNavEntry?.shortLabel ?? currentNavEntry?.label ?? 'Meridian';
@@ -526,6 +564,16 @@ export function Layout({ children }: { children: ReactNode }) {
               </NavLink>
             );
           })}
+          <div className="sidebar-nav-divider" aria-hidden="true" />
+          <NavLink
+            key={FEATURES_NAV_ITEM.to}
+            to={FEATURES_NAV_ITEM.to}
+            end={FEATURES_NAV_ITEM.end}
+            className={({ isActive }) => `nav-item ${isActive ? 'active' : ''}`}
+          >
+            <Sparkles size={18} strokeWidth={1.85} className="nav-item-icon" />
+            <span>{FEATURES_NAV_ITEM.label}</span>
+          </NavLink>
         </nav>
 
         <div className="sidebar-footer">
@@ -625,6 +673,18 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="topbar-right">
+            <button
+              type="button"
+              className="topbar-search-trigger"
+              onClick={() => setFinderOpen(true)}
+              title="Find any feature or action (⌘K)"
+              aria-label="Smart feature search (⌘K)"
+            >
+              <Search size={14} aria-hidden="true" />
+              <span className="topbar-search-label">Features…</span>
+              <kbd className="topbar-search-kbd">⌘K</kbd>
+            </button>
+
             <Link
               to={buildSettingsHref({ section: 'fx' })}
               className="fx-pill"
@@ -834,6 +894,8 @@ export function Layout({ children }: { children: ReactNode }) {
       </div>
 
       <PwaUpdateBanner />
+
+      <FeatureQuickFinder open={finderOpen} onClose={closeFinder} />
 
       <nav className="mobile-bottom-nav" aria-label="Mobile quick navigation">
         {MOBILE_BOTTOM_TABS.map((tab) => {
