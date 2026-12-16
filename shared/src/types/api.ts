@@ -4,6 +4,7 @@ import type {
   AccountSubtype,
   BackupPayload,
   BudgetCategory,
+  BudgetSplitConfig,
   CategorizationRule,
   ConnectionItem,
   ConnectionProvider,
@@ -19,10 +20,13 @@ import type {
   MarketQuote,
   PayFrequency,
   PlanningScenario,
+  PostRetirementConfig,
+  ProvinceCode,
   RecurringCadence,
   RecurringItem,
   RegisteredAccountType,
   RegisteredRoom,
+  RegisteredYtdMode,
   SalaryDeduction,
   SalaryProfile,
   SavingsGoal,
@@ -33,6 +37,8 @@ import type {
   TransactionBucket,
   Workspace,
 } from './finance';
+
+export type { BudgetSplitConfig, PostRetirementConfig, ProvinceCode, RegisteredYtdMode };
 
 // ---------------------------------------------------------------------------
 // /api/system
@@ -67,16 +73,40 @@ export interface SystemStatusResponse {
   fxSource: string;
   fxOverride: number | null;
   fhsaEligible: boolean;
+  province?: ProvinceCode;
+  budgetSplit?: BudgetSplitConfig;
+  pendingReviewCount?: number;
   trustedUserIds?: string[];
   demoGuest?: boolean;
 }
 
 export type AlertSeverity = 'danger' | 'warning' | 'info';
+export type AlertCategory =
+  | 'sync'
+  | 'budget'
+  | 'bill'
+  | 'stock'
+  | 'review'
+  | 'duplicates'
+  | 'room'
+  | 'backup';
+export type AlertEntityType =
+  | 'connection'
+  | 'budget'
+  | 'bill'
+  | 'stock'
+  | 'review'
+  | 'duplicates'
+  | 'room'
+  | 'backup';
 
 export interface AlertItem {
   id: string;
   severity: AlertSeverity;
-  category: 'sync' | 'budget' | 'bill' | 'stock';
+  category: AlertCategory;
+  entityType?: AlertEntityType;
+  entityId?: string;
+  triggeredAt?: string | null;
   title: string;
   detail: string;
   href: string;
@@ -102,8 +132,10 @@ export interface HouseholdMemberSummary {
 
 export interface HouseholdCategorySummary {
   name: string;
+  categoryId?: string | null;
   bucket: TransactionBucket;
   spentCad: number;
+  selfSpentCad?: number;
   budgetedCad: number;
   memberCount: number;
 }
@@ -131,12 +163,14 @@ export interface TaxAcbPosition {
   acbTotalCad: number;
   acbPerShareCad: number;
   accountNames: string[];
+  accountIds?: string[];
 }
 
 export interface TaxRealizedGainEntry {
   id: string;
   date: string;
   symbol: string;
+  accountId?: string;
   accountName: string;
   quantity: number;
   proceedsCad: number;
@@ -154,6 +188,7 @@ export interface TaxIncomeEntry {
   currency: Currency;
   isForeignUsd: boolean;
   count: number;
+  accountIds?: string[];
 }
 
 export interface CanadianTaxSummaryResponse {
@@ -199,6 +234,7 @@ export interface PatchPreferencesRequest {
   privacyBlur?: boolean;
   fxOverride?: number | null;
   fhsaEligible?: boolean;
+  province?: ProvinceCode;
 }
 
 export interface SetPinRequest {
@@ -314,6 +350,16 @@ export interface BackupImportResponse {
     accounts: number;
     transactions: number;
     holdings: number;
+    categories?: number;
+    rules?: number;
+    recurring?: number;
+    goals?: number;
+    scenarios?: number;
+    rooms?: number;
+    activities?: number;
+    salary?: number;
+    stockPlans?: number;
+    stockAlerts?: number;
   };
 }
 
@@ -403,6 +449,9 @@ export interface DashboardResponse {
     buckets: BudgetBucketSummary[];
     topOverspent: Array<{
       category: string;
+      categoryId?: string;
+      bucket?: string;
+      month?: string;
       spentCad: number;
       limitCad: number;
     }>;
@@ -412,6 +461,10 @@ export interface DashboardResponse {
   recentTransactions: Transaction[];
   connectionsHealth: DashboardConnectionsHealth;
   fxRate: number;
+  pendingReviewCount?: number;
+  possibleDuplicatesCount?: number;
+  firedStockAlertsCount?: number;
+  upcomingBillsCount?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -455,6 +508,7 @@ export interface UpsertRegisteredRoomRequest {
   carryForwardRoom: number;
   ytdContributions: number;
   ytdWithdrawals?: number;
+  ytdMode?: RegisteredYtdMode;
   notes?: string | null;
 }
 
@@ -475,8 +529,15 @@ export interface TransactionsQuery {
   search?: string;
   accountId?: string;
   category?: string;
+  categories?: string[];
   bucket?: TransactionBucket;
   auditTag?: TransactionAuditTag | 'untagged';
+  reviewState?: 'pending' | 'done';
+  txId?: string;
+  direction?: 'inflow' | 'outflow';
+  pendingOnly?: boolean;
+  recurringOnly?: boolean;
+  importBatchId?: string;
   includeTransfers?: boolean;
   from?: string;
   to?: string;
@@ -668,6 +729,12 @@ export interface AutoDetectRecurringResponse {
   addedCount: number;
 }
 
+export interface BudgetSplitResponse {
+  split: BudgetSplitConfig;
+  isDefault?: boolean;
+  updatedAt?: string | null;
+}
+
 export interface CreateSavingsGoalRequest {
   name: string;
   targetAmount: number;
@@ -675,6 +742,7 @@ export interface CreateSavingsGoalRequest {
   monthlyContribution?: number;
   targetDate?: string | null;
   linkedAccountId?: string | null;
+  autoSyncBalance?: boolean;
   priority?: number;
 }
 
@@ -760,6 +828,11 @@ export interface ContributionRoomBucket {
   ytdContributed: number;
   remainingRoom: number;
   utilizationPct: number;
+  ytdMode?: RegisteredYtdMode;
+  autoYtdContributions?: number;
+  ytdWithdrawals?: number;
+  accountIds?: string[];
+  notes?: string | null;
 }
 
 export interface ContributionRoomResponse {
@@ -774,6 +847,10 @@ export interface UpdateContributionRoomRequest {
     accountType: 'tfsa' | 'rrsp' | 'fhsa';
     annualLimit: number;
     carryForwardRoom: number;
+    ytdContributions?: number;
+    ytdWithdrawals?: number;
+    ytdMode?: RegisteredYtdMode;
+    notes?: string | null;
   }>;
 }
 
@@ -795,6 +872,9 @@ export interface RebalanceTradeSuggestion {
   amountCad: number;
   estimatedShares: number;
   currentPrice: number;
+  accountIds?: string[];
+  accountNames?: string[];
+  holdingIds?: string[];
 }
 
 export interface RebalanceCalculateResponse {
@@ -826,8 +906,28 @@ export interface PlannerDefaultsResponse {
   currentDebt: number;
   weightedDebtApr: number;
   monthlyDebtPayment: number;
+  province?: ProvinceCode;
+  salaryProfileId?: string | null;
+  employerMatchMonthlyCad?: number;
+  debtAccounts?: Array<{
+    id: string;
+    name: string;
+    balanceCad: number;
+    apr: number;
+  }>;
+  balancesByAccountType?: {
+    tfsa: number;
+    rrsp: number;
+    fhsa: number;
+    nonReg: number;
+    cash: number;
+  };
   registeredRooms: DashboardRegisteredRoomSummary[];
   scenarios: PlanningScenario[];
+}
+
+export interface PostRetirementConfigResponse {
+  config: PostRetirementConfig | null;
 }
 
 export type CreatePlanningScenarioRequest = Omit<
@@ -899,6 +999,9 @@ export interface ConnectionSyncResponse {
   transactionsSynced: number;
   holdingsSynced: number;
   activitiesSynced: number;
+  syncedAccountIds?: string[];
+  pendingReviewCount?: number;
+  dateRange?: { from: string; to: string } | null;
 }
 
 export interface ImportPreviewRequest {
@@ -921,6 +1024,10 @@ export interface ImportConfirmResponse {
   importedTransactions: number;
   importedActivities: number;
   skippedDuplicates: number;
+  accountId?: string;
+  importBatchId?: string;
+  dateRange?: { from: string; to: string } | null;
+  pendingReviewCount?: number;
 }
 
 export interface AutoSyncRunDetail {
@@ -932,6 +1039,9 @@ export interface AutoSyncRunDetail {
   accountsSynced: number;
   transactionsSynced: number;
   holdingsSynced: number;
+  syncedAccountIds?: string[];
+  pendingReviewCount?: number;
+  dateRange?: { from: string; to: string } | null;
   error?: string;
 }
 

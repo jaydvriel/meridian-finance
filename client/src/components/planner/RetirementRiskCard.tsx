@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import { runPostRetirementMonteCarlo } from '@shared/simulation/monteCarlo';
 import type { PostRetirementInputs } from '@shared/simulation/postRetirement';
 import { VOLATILITY_PRESETS } from '@shared/simulation/random';
-import { InfoTooltip, MoneyText } from '../ui';
+import { InfoTooltip, MoneyText, StatusBadge } from '../ui';
 
 function tone(pct: number): string {
   if (pct >= 85) return 'text-positive';
@@ -10,8 +10,39 @@ function tone(pct: number): string {
   return 'text-negative';
 }
 
-export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs }) {
-  const [volatility, setVolatility] = useState<number>(VOLATILITY_PRESETS.balanced);
+export interface RetirementRiskCardProps {
+  inputs: PostRetirementInputs;
+  id?: string;
+  volatilityPct?: number;
+  onVolatilityChange?: (nextVol: number) => void;
+  showCrashOverlay?: boolean;
+  onToggleCrashOverlay?: () => void;
+  onScrollToDepletionAge?: (age: number) => void;
+  onScrollToRunway?: () => void;
+  onScrollToEndOfSchedule?: () => void;
+  onAdjustSpending?: () => void;
+  onReturnToRetirement?: () => void;
+}
+
+export function RetirementRiskCard({
+  inputs,
+  id,
+  volatilityPct: controlledVolatility,
+  onVolatilityChange,
+  showCrashOverlay = false,
+  onToggleCrashOverlay,
+  onScrollToDepletionAge,
+  onScrollToRunway,
+  onScrollToEndOfSchedule,
+  onAdjustSpending,
+  onReturnToRetirement,
+}: RetirementRiskCardProps) {
+  const [localVolatility, setLocalVolatility] = useState<number>(VOLATILITY_PRESETS.balanced);
+  const volatility = controlledVolatility ?? localVolatility;
+  const setVolatility = (next: number) => {
+    setLocalVolatility(next);
+    onVolatilityChange?.(next);
+  };
 
   const { base, crash } = useMemo(
     () => ({
@@ -24,8 +55,10 @@ export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs })
     [inputs, volatility],
   );
 
+  const isWeakSuccess = base.successProbabilityPct < 85;
+
   return (
-    <section className="card" aria-label="Retirement risk analysis">
+    <section id={id} className="card" aria-label="Retirement risk analysis">
       <div className="card-header row-between row-wrap">
         <div>
           <h2 className="card-title">Risk Analysis (Monte Carlo)</h2>
@@ -71,7 +104,33 @@ export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs })
         </div>
       </div>
       <div className="card-body risk-grid">
-        <div className="risk-stat">
+        <div
+          className="risk-stat is-clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (isWeakSuccess && onAdjustSpending) {
+              onAdjustSpending();
+            } else {
+              onScrollToRunway?.();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (isWeakSuccess && onAdjustSpending) {
+                onAdjustSpending();
+              } else {
+                onScrollToRunway?.();
+              }
+            }
+          }}
+          title={
+            isWeakSuccess
+              ? 'Click to adjust spending or revisit Retirement assumptions'
+              : 'Click to jump to Portfolio Bucket Runway'
+          }
+        >
           <span className="micro-label title-with-info">
             <span>Plan success probability</span>
             <InfoTooltip
@@ -87,8 +146,50 @@ export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs })
           <span className="text-muted">
             Lasts to age {inputs.planUntilAge} (volatility {volatility}%)
           </span>
+          {isWeakSuccess && (onAdjustSpending || onReturnToRetirement) ? (
+            <div className="risk-stat-actions">
+              {onAdjustSpending ? (
+                <button
+                  type="button"
+                  className="preset-pill-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onAdjustSpending();
+                  }}
+                >
+                  Lower spending
+                </button>
+              ) : null}
+              {onReturnToRetirement ? (
+                <button
+                  type="button"
+                  className="preset-pill-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onReturnToRetirement();
+                  }}
+                >
+                  Adjust in Retirement →
+                </button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
-        <div className="risk-stat">
+
+        <div
+          className={`risk-stat is-clickable${showCrashOverlay ? ' is-overlay-active' : ''}`}
+          role="button"
+          tabIndex={0}
+          aria-pressed={showCrashOverlay}
+          onClick={() => onToggleCrashOverlay?.()}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onToggleCrashOverlay?.();
+            }
+          }}
+          title="Click to toggle early market crash stress curve on the Portfolio Bucket Runway chart"
+        >
           <span className="micro-label title-with-info">
             <span>Early market crash (−30% × 3 yrs)</span>
             <InfoTooltip
@@ -105,8 +206,43 @@ export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs })
             {(base.successProbabilityPct - crash.successProbabilityPct).toFixed(1)} pts lower than
             baseline
           </span>
+          {onToggleCrashOverlay ? (
+            <div className="risk-stat-actions">
+              <StatusBadge
+                tone={showCrashOverlay ? 'negative' : 'neutral'}
+                label={showCrashOverlay ? 'Showing on Runway' : 'Overlay on Runway'}
+              />
+            </div>
+          ) : null}
         </div>
-        <div className="risk-stat">
+
+        <div
+          className="risk-stat is-clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (base.depletionAgeP50 !== null && onScrollToDepletionAge) {
+              onScrollToDepletionAge(Math.round(base.depletionAgeP50));
+            } else {
+              onScrollToEndOfSchedule?.();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (base.depletionAgeP50 !== null && onScrollToDepletionAge) {
+                onScrollToDepletionAge(Math.round(base.depletionAgeP50));
+              } else {
+                onScrollToEndOfSchedule?.();
+              }
+            }
+          }}
+          title={
+            base.depletionAgeP50 !== null
+              ? `Jump to Age ${Math.round(base.depletionAgeP50)} in the Annual Schedule`
+              : 'Jump to the end of the Annual Schedule'
+          }
+        >
           <span className="micro-label title-with-info">
             <span>If it runs out, typical age</span>
             <InfoTooltip
@@ -125,7 +261,30 @@ export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs })
               : 'No simulated depletions'}
           </span>
         </div>
-        <div className="risk-stat">
+
+        <div
+          className="risk-stat is-clickable"
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (onScrollToEndOfSchedule) {
+              onScrollToEndOfSchedule();
+            } else {
+              onScrollToRunway?.();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              if (onScrollToEndOfSchedule) {
+                onScrollToEndOfSchedule();
+              } else {
+                onScrollToRunway?.();
+              }
+            }
+          }}
+          title="Jump to final plan-horizon outcome in schedule"
+        >
           <span className="micro-label title-with-info">
             <span>Ending balance (today&apos;s CAD)</span>
             <InfoTooltip
@@ -147,3 +306,4 @@ export function RetirementRiskCard({ inputs }: { inputs: PostRetirementInputs })
     </section>
   );
 }
+

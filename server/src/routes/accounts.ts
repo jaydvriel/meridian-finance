@@ -5,7 +5,13 @@ import { z } from 'zod';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { getAuthenticatedUser } from '../middleware/pinAuth.js';
-import { HttpError, resolveWorkspace } from './system.js';
+import { HttpError, readSetting, resolveWorkspace } from './system.js';
+import {
+  listUnifiedRooms,
+  resolveFhsaEligibility,
+  upsertUnifiedRoom,
+  type ContributionRoomServiceOptions,
+} from '../services/contributionRooms.js';
 import { enrichHoldings, toCad } from '@shared/analytics/portfolio';
 import type {
   Account,
@@ -119,18 +125,23 @@ export function enrichRegisteredRoom(room: RegisteredRoom): DashboardRegisteredR
   };
 }
 
+export function resolveRouteFhsaEligibility(
+  db: DatabaseSync,
+  userId?: string | null,
+): boolean {
+  const key = userId ? `fhsa_eligible_${userId}` : 'fhsa_eligible';
+  if (readSetting(db, key) === null) {
+    return true;
+  }
+  return resolveFhsaEligibility(db, userId);
+}
+
 export function getRegisteredRoomsSummary(
   db: DatabaseSync,
   workspace: Workspace,
+  opts: ContributionRoomServiceOptions = {},
 ): DashboardRegisteredRoomSummary[] {
-  const rows = normalizeRows<Record<string, unknown>>(
-    db
-      .prepare(
-        `SELECT * FROM registered_rooms WHERE workspace = ? ORDER BY tax_year DESC, account_type ASC`,
-      )
-      .all(workspace) as Record<string, unknown>[],
-  );
-  return rows.map((r) => enrichRegisteredRoom(mapRegisteredRoomRow(r)));
+  return listUnifiedRooms(db, workspace, opts);
 }
 
 export function loadWorkspaceAccountsAndSummary(
@@ -246,8 +257,9 @@ const upsertRegisteredRoomSchema = z.object({
   accountType: z.enum(['tfsa', 'rrsp', 'fhsa']),
   annualLimit: z.number().finite().min(0),
   carryForwardRoom: z.number().finite().min(0),
-  ytdContributions: z.number().finite().min(0),
+  ytdContributions: z.number().finite().min(0).optional(),
   ytdWithdrawals: z.number().finite().min(0).optional().default(0),
+  ytdMode: z.enum(['auto', 'manual']).optional(),
   notes: z.string().max(500).nullable().optional(),
 });
 
@@ -256,9 +268,11 @@ export function createAccountsRouter(db: DatabaseSync): Router {
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
     const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
-    const registeredRooms = getRegisteredRoomsSummary(db, workspace);
+    const registeredRooms = getRegisteredRoomsSummary(db, workspace, { fhsaEligible, fxRate });
 
     const response: AccountsListResponse = {
       accounts: accountsSummary,
@@ -311,56 +325,46 @@ export function createAccountsRouter(db: DatabaseSync): Router {
 
   router.get('/registered-rooms', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    let registeredRooms = getRegisteredRoomsSummary(db, workspace);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
+
+    let taxYear: number | undefined;
     if (typeof req.query.taxYear === 'string' && req.query.taxYear.trim() !== '') {
-      const taxYear = z.coerce.number().int().min(2009).max(2100).parse(req.query.taxYear);
-      registeredRooms = registeredRooms.filter((r) => r.taxYear === taxYear);
+      taxYear = z.coerce.number().int().min(2009).max(2100).parse(req.query.taxYear);
     }
+
+    const registeredRooms = listUnifiedRooms(db, workspace, {
+      fhsaEligible,
+      fxRate,
+      taxYear,
+    });
     const response: RegisteredRoomsResponse = { registeredRooms };
     res.json(response);
   });
 
   router.put('/registered-rooms', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
     const body = upsertRegisteredRoomSchema.parse(req.body);
-    const nowIso = new Date().toISOString();
 
-    const existing = normalizeRow<{ id: string }>(
-      db
-        .prepare(
-          `SELECT id FROM registered_rooms WHERE workspace = ? AND tax_year = ? AND account_type = ?`,
-        )
-        .get(workspace, body.taxYear, body.accountType) as Record<string, unknown> | undefined,
-    );
-
-    const id = existing?.id ?? crypto.randomUUID();
-
-    db.prepare(
-      `INSERT INTO registered_rooms (
-         id, workspace, tax_year, account_type, annual_limit, carry_forward_room,
-         ytd_contributions, ytd_withdrawals, notes, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(workspace, tax_year, account_type) DO UPDATE SET
-         annual_limit = excluded.annual_limit,
-         carry_forward_room = excluded.carry_forward_room,
-         ytd_contributions = excluded.ytd_contributions,
-         ytd_withdrawals = excluded.ytd_withdrawals,
-         notes = excluded.notes,
-         updated_at = excluded.updated_at`,
-    ).run(
-      id,
+    const registeredRooms = upsertUnifiedRoom(
+      db,
       workspace,
-      body.taxYear,
-      body.accountType,
-      body.annualLimit,
-      body.carryForwardRoom,
-      body.ytdContributions,
-      body.ytdWithdrawals ?? 0,
-      body.notes ?? null,
-      nowIso,
+      {
+        taxYear: body.taxYear,
+        accountType: body.accountType,
+        annualLimit: body.annualLimit,
+        carryForwardRoom: body.carryForwardRoom,
+        ytdContributions: body.ytdContributions,
+        ytdWithdrawals: body.ytdWithdrawals,
+        ytdMode: body.ytdMode,
+        notes: body.notes,
+      },
+      { fhsaEligible, fxRate },
     );
-
-    const registeredRooms = getRegisteredRoomsSummary(db, workspace);
     const response: RegisteredRoomsResponse = { registeredRooms };
     res.json(response);
   });

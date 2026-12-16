@@ -1,6 +1,6 @@
 export { KpiCard, type KpiCardProps } from './KpiCard';
 export { Modal, type ModalProps } from './Modal';
-export { ToastHost } from './ToastHost';
+export { ToastHost, type ToastMessage } from './ToastHost';
 export {
   SegmentedControl,
   type SegmentedControlProps,

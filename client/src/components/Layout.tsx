@@ -29,6 +29,11 @@ import {
 import type { AlertItem } from '@shared/types/api';
 import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
+import {
+  buildAccountsHref,
+  buildOverviewHref,
+  buildSettingsHref,
+} from '../utils/navigation';
 import { PwaUpdateBanner } from './PwaUpdateBanner';
 
 interface NavEntry {
@@ -60,6 +65,7 @@ const MOBILE_BOTTOM_TABS: NavEntry[] = [
 
 const TAB_SCROLL_TTL_MS = 2 * 60 * 1000;
 const RESTORE_TIMEOUT_MS = 2500;
+const ALERTS_POLL_INTERVAL_MS = 180_000;
 
 interface SavedScrollEntry {
   y: number;
@@ -68,12 +74,29 @@ interface SavedScrollEntry {
 
 const tabScrollMemory = new Map<string, SavedScrollEntry>();
 
-function saveTabScroll(pathname: string): void {
+function saveTabScroll(routeKey: string): void {
   if (typeof window === 'undefined') return;
-  tabScrollMemory.set(pathname, {
+  tabScrollMemory.set(routeKey, {
     y: window.scrollY,
     savedAt: Date.now(),
   });
+}
+
+function getAlertStorageKey(alert: AlertItem): string {
+  if (alert.category === 'stock' || alert.id.startsWith('stock:')) {
+    return `${alert.id}:${alert.triggeredAt ?? ''}`;
+  }
+  return alert.id;
+}
+
+function readHiddenAlerts(storageKey: string): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(storageKey);
+    return raw ? (JSON.parse(raw) as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
 }
 
 export function Layout({ children }: { children: ReactNode }) {
@@ -87,9 +110,11 @@ export function Layout({ children }: { children: ReactNode }) {
     currentUser,
     multiUserEnabled,
     demoGuest,
+    refreshKey,
     toggleTheme,
     togglePrivacyBlur,
     logout,
+    notify,
   } = useApp();
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
@@ -100,25 +125,14 @@ export function Layout({ children }: { children: ReactNode }) {
   const location = useLocation();
   const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
 
-  const hiddenAlertsKey = `meridian:alerts:hidden:${workspace}`;
-  const [hiddenAlerts, setHiddenAlerts] = useState<Record<string, number>>(() => {
-    if (typeof window === 'undefined') return {};
-    try {
-      const raw = window.localStorage.getItem(`meridian:alerts:hidden:${workspace}`);
-      return raw ? (JSON.parse(raw) as Record<string, number>) : {};
-    } catch {
-      return {};
-    }
-  });
+  const alertScope = `${currentUser?.id ?? 'local'}:${workspace}`;
+  const hiddenAlertsKey = `meridian:alerts:hidden:${alertScope}`;
+  const [hiddenAlerts, setHiddenAlerts] = useState<Record<string, number>>(() =>
+    readHiddenAlerts(`meridian:alerts:hidden:${currentUser?.id ?? 'local'}:${workspace}`),
+  );
 
   useEffect(() => {
-    if (typeof window === 'undefined') return;
-    try {
-      const raw = window.localStorage.getItem(hiddenAlertsKey);
-      setHiddenAlerts(raw ? (JSON.parse(raw) as Record<string, number>) : {});
-    } catch {
-      setHiddenAlerts({});
-    }
+    setHiddenAlerts(readHiddenAlerts(hiddenAlertsKey));
   }, [hiddenAlertsKey]);
 
   const persistHiddenAlerts = useCallback(
@@ -137,25 +151,25 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const nowMs = Date.now();
   const visibleAlerts = alerts.filter((alert) => {
-    const until = hiddenAlerts[alert.id];
+    const until = hiddenAlerts[getAlertStorageKey(alert)];
     if (until === undefined) return true;
     if (until === -1) return false;
     return nowMs >= until;
   });
   const hiddenAlertsCount = alerts.length - visibleAlerts.length;
 
-  const snoozeAlert = (alertId: string, durationMs = 24 * 60 * 60 * 1000) => {
-    persistHiddenAlerts({ ...hiddenAlerts, [alertId]: Date.now() + durationMs });
+  const snoozeAlert = (alertKey: string, durationMs = 24 * 60 * 60 * 1000) => {
+    persistHiddenAlerts({ ...hiddenAlerts, [alertKey]: Date.now() + durationMs });
   };
 
-  const dismissAlert = (alertId: string) => {
-    persistHiddenAlerts({ ...hiddenAlerts, [alertId]: -1 });
+  const dismissAlert = (alertKey: string) => {
+    persistHiddenAlerts({ ...hiddenAlerts, [alertKey]: -1 });
   };
 
   const dismissAllAlerts = () => {
     const next: Record<string, number> = { ...hiddenAlerts };
     for (const alert of visibleAlerts) {
-      next[alert.id] = -1;
+      next[getAlertStorageKey(alert)] = -1;
     }
     persistHiddenAlerts(next);
   };
@@ -164,21 +178,122 @@ export function Layout({ children }: { children: ReactNode }) {
     persistHiddenAlerts({});
   };
 
+  const seenStockAlertsRef = useRef<{
+    scope: string;
+    seeded: boolean;
+    keys: Set<string>;
+  }>({
+    scope: '',
+    seeded: false,
+    keys: new Set(),
+  });
+  const alertsSeqRef = useRef(0);
+  const lastAlertsFetchAtRef = useRef(0);
+
+  useEffect(() => {
+    if (seenStockAlertsRef.current.scope !== alertScope) {
+      seenStockAlertsRef.current = {
+        scope: alertScope,
+        seeded: false,
+        keys: new Set(),
+      };
+    }
+  }, [alertScope]);
+
   const loadAlerts = useCallback(async () => {
+    const seq = ++alertsSeqRef.current;
+    const reqScope = alertScope;
     setAlertsLoading(true);
     try {
       const res = await api.system.alerts();
-      setAlerts(res.alerts ?? []);
+      if (seq !== alertsSeqRef.current) return;
+      lastAlertsFetchAtRef.current = Date.now();
+      const nextAlerts = res.alerts ?? [];
+      setAlerts(nextAlerts);
+
+      const tracker = seenStockAlertsRef.current;
+      if (tracker.scope !== reqScope) {
+        tracker.scope = reqScope;
+        tracker.seeded = false;
+        tracker.keys.clear();
+      }
+
+      const stockAlerts = nextAlerts.filter(
+        (a) => a.category === 'stock' || a.id.startsWith('stock:'),
+      );
+      if (!tracker.seeded) {
+        for (const a of stockAlerts) {
+          tracker.keys.add(getAlertStorageKey(a));
+        }
+        tracker.seeded = true;
+      } else {
+        for (const a of stockAlerts) {
+          const stockKey = getAlertStorageKey(a);
+          if (!tracker.keys.has(stockKey)) {
+            tracker.keys.add(stockKey);
+            notify({
+              title: a.title,
+              message: a.detail,
+              tone: 'info',
+              actionLabel: 'View Plan',
+              actionTo: a.href,
+            });
+          }
+        }
+      }
     } catch {
       // Non-blocking topbar badge
     } finally {
-      setAlertsLoading(false);
+      if (seq === alertsSeqRef.current) {
+        setAlertsLoading(false);
+      }
     }
-  }, []);
+  }, [alertScope, notify]);
 
   useEffect(() => {
     void loadAlerts();
-  }, [loadAlerts, workspace, currentUser?.id, demoGuest]);
+  }, [loadAlerts, workspace, currentUser?.id, demoGuest, refreshKey]);
+
+  // Poll alerts every 180s while tab is visible so newly fired stock alerts pop actionable toasts
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof document === 'undefined') return undefined;
+    let intervalId: number | null = null;
+
+    const stopPolling = () => {
+      if (intervalId !== null) {
+        window.clearInterval(intervalId);
+        intervalId = null;
+      }
+    };
+
+    const startPolling = () => {
+      stopPolling();
+      if (document.visibilityState !== 'visible') return;
+      intervalId = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void loadAlerts();
+        }
+      }, ALERTS_POLL_INTERVAL_MS);
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        if (Date.now() - lastAlertsFetchAtRef.current >= 60_000) {
+          void loadAlerts();
+        }
+        startPolling();
+      } else {
+        stopPolling();
+      }
+    };
+
+    startPolling();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, [loadAlerts]);
 
   useEffect(() => {
     if (!alertsOpen) return;
@@ -198,17 +313,25 @@ export function Layout({ children }: { children: ReactNode }) {
     };
   }, [alertsOpen]);
 
-  // Save current tab scroll position continuously while scrolling
+  // Save & restore scroll position keyed by pathname+search, and honor #hash anchors
   useEffect(() => {
-    const pathname = location.pathname;
+    const routeKey = `${location.pathname}${location.search}`;
+    const rawHash = location.hash ? location.hash.slice(1) : '';
+    let decodedHashId = '';
+    if (rawHash) {
+      try {
+        decodedHashId = decodeURIComponent(rawHash);
+      } catch {
+        decodedHashId = rawHash;
+      }
+    }
+
     let isRestoring = false;
-
-    const saved = tabScrollMemory.get(pathname);
-    const shouldRestore =
-      saved !== undefined && saved.y > 0 && Date.now() - saved.savedAt <= TAB_SCROLL_TTL_MS;
-
     let observer: ResizeObserver | null = null;
+    let mutationObserver: MutationObserver | null = null;
     let timeoutId: number | null = null;
+    let flashTimerId: number | null = null;
+    let flashedEl: Element | null = null;
 
     const stopRestoring = () => {
       if (!isRestoring) return;
@@ -216,6 +339,10 @@ export function Layout({ children }: { children: ReactNode }) {
       if (observer) {
         observer.disconnect();
         observer = null;
+      }
+      if (mutationObserver) {
+        mutationObserver.disconnect();
+        mutationObserver = null;
       }
       if (timeoutId !== null) {
         window.clearTimeout(timeoutId);
@@ -227,58 +354,101 @@ export function Layout({ children }: { children: ReactNode }) {
       window.removeEventListener('keydown', stopRestoring);
     };
 
-    if (shouldRestore && saved) {
+    if (decodedHashId) {
       isRestoring = true;
-      const targetY = saved.y;
 
-      const tryScroll = () => {
-        window.scrollTo({ top: targetY, behavior: 'instant' });
-        const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-        if (maxScroll >= targetY - 2) {
-          stopRestoring();
-        }
+      const tryScrollToHash = (): boolean => {
+        const targetEl = document.getElementById(decodedHashId);
+        if (!targetEl) return false;
+        stopRestoring();
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        targetEl.classList.remove('highlight-flash');
+        void (targetEl as HTMLElement).offsetWidth;
+        targetEl.classList.add('highlight-flash');
+        flashedEl = targetEl;
+        flashTimerId = window.setTimeout(() => {
+          targetEl.classList.remove('highlight-flash');
+          if (flashedEl === targetEl) flashedEl = null;
+        }, 2100);
+        return true;
       };
 
-      // Try immediately on mount, and retry as async content expands page height
-      tryScroll();
-
-      if (isRestoring && typeof ResizeObserver !== 'undefined') {
-        observer = new ResizeObserver(() => {
-          if (isRestoring) {
-            tryScroll();
-          }
-        });
-        observer.observe(document.documentElement);
+      if (!tryScrollToHash()) {
+        if (typeof MutationObserver !== 'undefined') {
+          mutationObserver = new MutationObserver(() => {
+            tryScrollToHash();
+          });
+          mutationObserver.observe(document.body, { childList: true, subtree: true });
+        }
+        window.addEventListener('wheel', stopRestoring, { passive: true });
+        window.addEventListener('touchstart', stopRestoring, { passive: true });
+        window.addEventListener('pointerdown', stopRestoring, { passive: true });
+        window.addEventListener('keydown', stopRestoring);
+        timeoutId = window.setTimeout(stopRestoring, RESTORE_TIMEOUT_MS);
       }
-
-      window.addEventListener('wheel', stopRestoring, { passive: true });
-      window.addEventListener('touchstart', stopRestoring, { passive: true });
-      window.addEventListener('pointerdown', stopRestoring, { passive: true });
-      window.addEventListener('keydown', stopRestoring);
-      timeoutId = window.setTimeout(stopRestoring, RESTORE_TIMEOUT_MS);
     } else {
-      if (saved) {
-        tabScrollMemory.delete(pathname);
+      const saved = tabScrollMemory.get(routeKey);
+      const shouldRestore =
+        saved !== undefined && saved.y > 0 && Date.now() - saved.savedAt <= TAB_SCROLL_TTL_MS;
+
+      if (shouldRestore && saved) {
+        isRestoring = true;
+        const targetY = saved.y;
+
+        const tryScroll = () => {
+          window.scrollTo({ top: targetY, behavior: 'instant' });
+          const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+          if (maxScroll >= targetY - 2) {
+            stopRestoring();
+          }
+        };
+
+        // Try immediately on mount, and retry as async content expands page height
+        tryScroll();
+
+        if (isRestoring && typeof ResizeObserver !== 'undefined') {
+          observer = new ResizeObserver(() => {
+            if (isRestoring) {
+              tryScroll();
+            }
+          });
+          observer.observe(document.documentElement);
+        }
+
+        window.addEventListener('wheel', stopRestoring, { passive: true });
+        window.addEventListener('touchstart', stopRestoring, { passive: true });
+        window.addEventListener('pointerdown', stopRestoring, { passive: true });
+        window.addEventListener('keydown', stopRestoring);
+        timeoutId = window.setTimeout(stopRestoring, RESTORE_TIMEOUT_MS);
+      } else {
+        if (saved) {
+          tabScrollMemory.delete(routeKey);
+        }
+        window.scrollTo({ top: 0, behavior: 'instant' });
       }
-      window.scrollTo({ top: 0, behavior: 'instant' });
     }
 
     const onScroll = () => {
       if (isRestoring) return;
-      saveTabScroll(pathname);
+      saveTabScroll(routeKey);
     };
 
     window.addEventListener('scroll', onScroll, { passive: true });
 
     return () => {
-      // Refresh timestamp on exit if we already recorded a position for this tab
       if (!isRestoring) {
-        saveTabScroll(pathname);
+        saveTabScroll(routeKey);
       }
       stopRestoring();
+      if (flashTimerId !== null) {
+        window.clearTimeout(flashTimerId);
+      }
+      if (flashedEl) {
+        flashedEl.classList.remove('highlight-flash');
+      }
       window.removeEventListener('scroll', onScroll);
     };
-  }, [location.pathname]);
+  }, [location.pathname, location.search, location.hash]);
 
   // Close mobile drawer and alerts popover on route navigation
   useEffect(() => {
@@ -297,6 +467,19 @@ export function Layout({ children }: { children: ReactNode }) {
   }, [mobileNavOpen]);
 
   const fxDisplay = Number.isFinite(fxRate) ? fxRate.toFixed(3) : '1.385';
+  const isSignOutAction = demoGuest || Boolean(currentUser) || authMode === 'cloud';
+  const lockOrSignOutLabel = demoGuest
+    ? 'Exit Demo / Sign In'
+    : currentUser
+      ? 'Switch User / Sign Out'
+      : authMode === 'cloud'
+        ? 'Sign Out'
+        : 'Lock Vault';
+
+  const currentNavEntry = NAV_ITEMS.find((item) =>
+    item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
+  );
+  const mobileTitle = currentNavEntry?.shortLabel ?? currentNavEntry?.label ?? 'Meridian';
 
   return (
     <div className="app-shell">
@@ -346,7 +529,11 @@ export function Layout({ children }: { children: ReactNode }) {
         </nav>
 
         <div className="sidebar-footer">
-          <div className="sidebar-vault-status">
+          <Link
+            to={buildSettingsHref({ section: 'profile' })}
+            className="sidebar-vault-status"
+            title="Open profile & vault settings"
+          >
             <span
               className={`dot-indicator ${
                 workspace === 'demo' ? 'dot-indicator--warning' : 'dot-indicator--positive'
@@ -367,7 +554,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   ? ' · PIN protected'
                   : ''}
             </span>
-          </div>
+          </Link>
 
           {canLockOrSignOut ? (
             <button
@@ -377,20 +564,8 @@ export function Layout({ children }: { children: ReactNode }) {
                 void logout();
               }}
             >
-              {demoGuest || currentUser || authMode === 'cloud' ? (
-                <LogOut size={14} />
-              ) : (
-                <Lock size={14} />
-              )}
-              <span>
-                {demoGuest
-                  ? 'Exit Demo / Sign In'
-                  : currentUser
-                    ? 'Switch User / Sign Out'
-                    : authMode === 'cloud'
-                      ? 'Sign Out'
-                      : 'Lock Vault'}
-              </span>
+              {isSignOutAction ? <LogOut size={14} /> : <Lock size={14} />}
+              <span>{lockOrSignOutLabel}</span>
             </button>
           ) : null}
         </div>
@@ -409,24 +584,32 @@ export function Layout({ children }: { children: ReactNode }) {
             </button>
 
             <div className="mobile-topbar-brand">
-              <span className="mobile-topbar-mark" aria-hidden="true">
-                <Compass size={15} strokeWidth={2} />
-              </span>
-              <span className="mobile-topbar-title">
-                {(NAV_ITEMS.find((item) =>
-                  item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
-                )?.shortLabel ??
-                  NAV_ITEMS.find((item) =>
-                    item.end ? location.pathname === item.to : location.pathname.startsWith(item.to),
-                  )?.label) ||
-                  'Meridian'}
-              </span>
+              <Link
+                to={buildOverviewHref()}
+                className="mobile-topbar-brand-link"
+                aria-label="Go to Overview"
+              >
+                <span className="mobile-topbar-mark" aria-hidden="true">
+                  <Compass size={15} strokeWidth={2} />
+                </span>
+                <span className="mobile-topbar-title">{mobileTitle}</span>
+              </Link>
               {demoGuest ? (
-                <span className="mobile-topbar-user">Demo</span>
+                <Link
+                  to={buildSettingsHref({ section: 'workspace' })}
+                  className="mobile-topbar-user"
+                  title="Manage workspace mode"
+                >
+                  Demo
+                </Link>
               ) : null}
             </div>
 
-            <div className="topbar-workspace-context">
+            <Link
+              to={buildSettingsHref({ section: 'workspace' })}
+              className="topbar-workspace-context"
+              title="Manage workspace mode in Settings"
+            >
               <span
                 className={`dot-indicator ${
                   workspace === 'demo' ? 'dot-indicator--warning' : 'dot-indicator--positive'
@@ -438,16 +621,20 @@ export function Layout({ children }: { children: ReactNode }) {
                   ? 'Viewing sample banking & brokerage ledger'
                   : 'Viewing live local portfolio'}
               </span>
-            </div>
+            </Link>
           </div>
 
           <div className="topbar-right">
-            <div className="fx-pill" title="Effective USD to CAD exchange rate">
+            <Link
+              to={buildSettingsHref({ section: 'fx' })}
+              className="fx-pill"
+              title="Effective USD to CAD exchange rate — manage override in Settings"
+            >
               <span className="fx-pill-rate tabular-nums">1 USD = {fxDisplay} CAD</span>
-            </div>
+            </Link>
 
             <Link
-              to="/accounts?tab=import"
+              to={buildAccountsHref({ tab: 'import' })}
               className="btn btn-secondary btn-sm topbar-import-btn"
               title="Import statements or sync institutions"
               aria-label="Import statements or sync institutions"
@@ -466,7 +653,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   if (next) void loadAlerts();
                 }}
                 aria-label={
-                  alerts.length > 0 ? `Alerts (${alerts.length})` : 'Alerts (none)'
+                  visibleAlerts.length > 0 ? `Alerts (${visibleAlerts.length})` : 'Alerts (none)'
                 }
                 aria-expanded={alertsOpen}
                 aria-haspopup="true"
@@ -520,6 +707,7 @@ export function Layout({ children }: { children: ReactNode }) {
                   ) : (
                     <div className="topbar-alerts-list">
                       {visibleAlerts.map((alert) => {
+                        const alertKey = getAlertStorageKey(alert);
                         const Icon =
                           alert.category === 'bill'
                             ? CalendarClock
@@ -527,7 +715,7 @@ export function Layout({ children }: { children: ReactNode }) {
                               ? TrendingUp
                               : AlertTriangle;
                         return (
-                          <div key={alert.id} className="topbar-alert-row">
+                          <div key={alertKey} className="topbar-alert-row">
                             <Link
                               to={alert.href}
                               className="topbar-alert-item"
@@ -547,7 +735,7 @@ export function Layout({ children }: { children: ReactNode }) {
                               <button
                                 type="button"
                                 className="topbar-alert-action-btn"
-                                onClick={() => snoozeAlert(alert.id)}
+                                onClick={() => snoozeAlert(alertKey)}
                                 aria-label={`Snooze ${alert.title} for 24 hours`}
                                 title="Snooze 24h"
                               >
@@ -556,7 +744,7 @@ export function Layout({ children }: { children: ReactNode }) {
                               <button
                                 type="button"
                                 className="topbar-alert-action-btn"
-                                onClick={() => dismissAlert(alert.id)}
+                                onClick={() => dismissAlert(alertKey)}
                                 aria-label={`Dismiss ${alert.title}`}
                                 title="Dismiss"
                               >
@@ -633,10 +821,10 @@ export function Layout({ children }: { children: ReactNode }) {
                 onClick={() => {
                   void logout();
                 }}
-                aria-label={authMode === 'cloud' ? 'Sign out' : 'Lock vault'}
-                title={authMode === 'cloud' ? 'Sign out' : 'Lock vault'}
+                aria-label={lockOrSignOutLabel}
+                title={lockOrSignOutLabel}
               >
-                {authMode === 'cloud' ? <LogOut size={16} /> : <Lock size={16} />}
+                {isSignOutAction ? <LogOut size={16} /> : <Lock size={16} />}
               </button>
             ) : null}
           </div>
@@ -670,3 +858,4 @@ export function Layout({ children }: { children: ReactNode }) {
     </div>
   );
 }
+

@@ -5,6 +5,7 @@ export interface EmptyStateProps {
   title: string;
   description?: string;
   action?: ReactNode;
+  secondaryAction?: ReactNode;
   compact?: boolean;
   className?: string;
 }
@@ -14,6 +15,7 @@ export function EmptyState({
   title,
   description,
   action,
+  secondaryAction,
   compact = false,
   className = '',
 }: EmptyStateProps) {
@@ -26,7 +28,12 @@ export function EmptyState({
       {icon ? <div className="empty-state-icon">{icon}</div> : null}
       <h3 className="empty-state-title">{title}</h3>
       {description ? <p className="empty-state-desc">{description}</p> : null}
-      {action ? <div className="empty-state-action">{action}</div> : null}
+      {action || secondaryAction ? (
+        <div className="empty-state-action">
+          {action}
+          {secondaryAction}
+        </div>
+      ) : null}
     </div>
   );
 }

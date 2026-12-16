@@ -66,6 +66,7 @@ export function computeCanadianTaxSummary(
     shares: number;
     totalCostCad: number;
     accountNames: Set<string>;
+    accountIds: Set<string>;
   }
   const acbMap = new Map<string, AcbBucket>();
   const realizedGains: TaxRealizedGainEntry[] = [];
@@ -79,6 +80,7 @@ export function computeCanadianTaxSummary(
       totalOriginal: number;
       currency: 'CAD' | 'USD';
       count: number;
+      accountIds: Set<string>;
     }
   >();
 
@@ -119,16 +121,19 @@ export function computeCanadianTaxSummary(
         shares: 0,
         totalCostCad: 0,
         accountNames: new Set<string>(),
+        accountIds: new Set<string>(),
       };
       bucket.shares += qty;
       bucket.totalCostCad += totalBuyCostCad;
       if (acc?.name) bucket.accountNames.add(acc.name);
+      bucket.accountIds.add(act.accountId);
       acbMap.set(rawSymbol, bucket);
     } else if (act.type === 'split' && rawSymbol) {
       const qty = Number(act.quantity) || 0;
       const bucket = acbMap.get(rawSymbol);
       if (bucket && qty > 0) {
         bucket.shares += qty;
+        bucket.accountIds.add(act.accountId);
       }
     } else if (act.type === 'sell' && rawSymbol) {
       const qty = Math.max(0, Number(act.quantity) || 0);
@@ -138,6 +143,7 @@ export function computeCanadianTaxSummary(
         shares: 0,
         totalCostCad: 0,
         accountNames: new Set<string>(),
+        accountIds: new Set<string>(),
       };
       const acbPerShareCad = bucket.shares > 0 ? bucket.totalCostCad / bucket.shares : 0;
       const costBasisCad = Math.min(qty, bucket.shares > 0 ? bucket.shares : qty) * acbPerShareCad;
@@ -150,6 +156,7 @@ export function computeCanadianTaxSummary(
       bucket.shares = Math.max(0, bucket.shares - qty);
       bucket.totalCostCad = Math.max(0, bucket.totalCostCad - costBasisCad);
       if (acc?.name) bucket.accountNames.add(acc.name);
+      bucket.accountIds.add(act.accountId);
       acbMap.set(rawSymbol, bucket);
 
       if (actYear === taxYear) {
@@ -160,6 +167,7 @@ export function computeCanadianTaxSummary(
           id: act.id,
           date: act.date,
           symbol: rawSymbol,
+          accountId: act.accountId,
           accountName: acc?.name ?? 'Non-Registered',
           quantity: round4(qty),
           proceedsCad: round2(netProceedsCad),
@@ -190,10 +198,12 @@ export function computeCanadianTaxSummary(
         totalOriginal: 0,
         currency: act.currency,
         count: 0,
+        accountIds: new Set<string>(),
       };
       existing.totalCad += amtCad;
       existing.totalOriginal += origAmt;
       existing.count += 1;
+      existing.accountIds.add(act.accountId);
       incomeMap.set(mapKey, existing);
     }
   }
@@ -206,6 +216,7 @@ export function computeCanadianTaxSummary(
       acbTotalCad: round2(b.totalCostCad),
       acbPerShareCad: round4(b.shares > 0 ? b.totalCostCad / b.shares : 0),
       accountNames: Array.from(b.accountNames).sort((a, bName) => a.localeCompare(bName)),
+      accountIds: Array.from(b.accountIds).sort(),
     }))
     .sort((a, b) => b.acbTotalCad - a.acbTotalCad);
 
@@ -218,6 +229,7 @@ export function computeCanadianTaxSummary(
       currency: entry.currency,
       isForeignUsd: entry.currency === 'USD',
       count: entry.count,
+      accountIds: Array.from(entry.accountIds).sort(),
     }))
     .sort((a, b) => b.totalCad - a.totalCad);
 

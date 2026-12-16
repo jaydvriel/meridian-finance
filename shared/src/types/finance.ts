@@ -1,6 +1,39 @@
+import type { PostRetirementInputs } from '../simulation/postRetirement';
+
 export type Workspace = 'demo' | 'live';
 export type Currency = 'CAD' | 'USD';
 export type ThemeMode = 'light' | 'dark' | 'auto';
+
+export type ProvinceCode =
+  | 'AB'
+  | 'BC'
+  | 'MB'
+  | 'NB'
+  | 'NL'
+  | 'NS'
+  | 'NT'
+  | 'NU'
+  | 'ON'
+  | 'PE'
+  | 'QC'
+  | 'SK'
+  | 'YT';
+
+export interface BudgetSplitConfig {
+  needs: number;
+  wants: number;
+  savings: number;
+}
+
+export interface PostRetirementConfig {
+  inputs: PostRetirementInputs;
+  /** When true, custom starting balances and defaults stay locked from Retirement tab auto-sync. */
+  locked: boolean;
+  /** Optional granular field locks synced from Retirement tab defaults. */
+  lockedFields?: Array<'startingBalances' | 'retirementAge' | 'monthlySpendingCad' | 'inflationPct'>;
+  valuationMode?: 'real' | 'nominal';
+  updatedAt?: string;
+}
 
 export type AccountClass = 'banking' | 'credit' | 'investment' | 'liability' | 'asset';
 
@@ -80,6 +113,9 @@ export interface Transaction {
   isPossibleDuplicate?: boolean;
   isTransfer: boolean;
   transferPairId: string | null;
+  transferPairDate?: string | null;
+  transferPairAccountId?: string | null;
+  accountName?: string;
   isRecurring: boolean;
   pending: boolean;
   notes: string | null;
@@ -152,6 +188,8 @@ export interface InvestmentActivity {
   price: number | null;
   amount: number;
   currency: Currency;
+  amountCad?: number;
+  accountName?: string;
   fees: number;
   externalActivityId: string | null;
   source: DataSource;
@@ -266,12 +304,15 @@ export interface SavingsGoal {
   monthlyContribution: number;
   targetDate: string | null;
   linkedAccountId: string | null;
+  autoSyncBalance?: boolean;
+  linkedAccountBalanceCad?: number | null;
   priority: number;
   createdAt: string;
   updatedAt: string;
 }
 
 export type RegisteredAccountType = 'tfsa' | 'rrsp' | 'fhsa';
+export type RegisteredYtdMode = 'auto' | 'manual';
 
 export interface RegisteredRoom {
   id: string;
@@ -282,6 +323,9 @@ export interface RegisteredRoom {
   carryForwardRoom: number;
   ytdContributions: number;
   ytdWithdrawals: number;
+  ytdMode?: RegisteredYtdMode;
+  autoYtdContributions?: number;
+  accountIds?: string[];
   notes: string | null;
   updatedAt: string;
 }
@@ -299,6 +343,7 @@ export interface ConnectionItem {
   lastSyncAt: string | null;
   lastError: string | null;
   accountCount: number;
+  accountIds?: string[];
   createdAt: string;
   updatedAt: string;
 }
@@ -324,6 +369,8 @@ export interface PlanningScenario {
   tfsaAnnualContribution: number;
   rrspAnnualContribution: number;
   fhsaAnnualContribution: number;
+  safeWithdrawalRatePct?: number;
+  annualRetirementSpending?: number | null;
   retirementAge: number | null;
   currentAge: number | null;
   createdAt: string;
@@ -367,6 +414,9 @@ export interface BackupPayload {
     theme: ThemeMode;
     privacyBlur: boolean;
     fxOverride: number | null;
+    fhsaEligible?: boolean;
+    province?: ProvinceCode;
+    budgetSplit?: BudgetSplitConfig;
   };
   accounts: Account[];
   transactions: Transaction[];
@@ -375,9 +425,33 @@ export interface BackupPayload {
   portfolioSnapshots: PortfolioSnapshot[];
   salaryProfiles: SalaryProfile[];
   budgetCategories: BudgetCategory[];
+  budgetCategoryLimits?: Array<{
+    categoryId: string;
+    month: string;
+    monthlyLimit: number;
+    updatedAt: string;
+  }>;
   categorizationRules: CategorizationRule[];
   recurringItems: RecurringItem[];
   savingsGoals: SavingsGoal[];
   registeredRooms: RegisteredRoom[];
   planningScenarios: PlanningScenario[];
+  postRetirementConfig?: PostRetirementConfig | null;
+  stockPlans?: Array<{
+    symbol: string;
+    targetBuy: number | null;
+    targetSell: number | null;
+    thesis: string;
+    tags: string[];
+    updatedAt: string;
+  }>;
+  stockAlerts?: Array<{
+    id: string;
+    symbol: string;
+    kind: string;
+    threshold: number;
+    triggeredAt: string | null;
+    triggeredDetail: string | null;
+    createdAt: string;
+  }>;
 }

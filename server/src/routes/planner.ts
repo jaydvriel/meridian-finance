@@ -4,22 +4,56 @@ import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
+import { listUnifiedRooms } from '../services/contributionRooms.js';
 import {
-  getRegisteredRoomsSummary,
   loadWorkspaceAccountsAndSummary,
+  resolveRouteFhsaEligibility,
   round2,
 } from './accounts.js';
+import { normalizeProvinceCode, resolveWorkspaceProvince } from './budget.js';
 import { getAuthenticatedUser } from '../middleware/pinAuth.js';
-import { HttpError, resolveWorkspace } from './system.js';
+import { HttpError, resolveWorkspace, toPublicWorkspace } from './system.js';
 import { computeSalarySummary } from '@shared/analytics/budget';
 import type {
   PayFrequency,
   PlanningScenario,
+  PostRetirementConfig,
+  ProvinceCode,
   SalaryDeduction,
   SalaryProfile,
   Workspace,
 } from '@shared/types/finance';
-import type { PlannerDefaultsResponse, PlanningScenarioResponse } from '@shared/types/api';
+import type {
+  PlannerDefaultsResponse,
+  PlanningScenarioResponse,
+  PostRetirementConfigResponse,
+} from '@shared/types/api';
+
+const PROVINCE_CODES = [
+  'AB',
+  'BC',
+  'MB',
+  'NB',
+  'NL',
+  'NS',
+  'NT',
+  'NU',
+  'ON',
+  'PE',
+  'QC',
+  'SK',
+  'YT',
+] as const satisfies readonly ProvinceCode[];
+
+const VALID_PROVINCE_SET = new Set<string>(PROVINCE_CODES);
+
+const provinceCodeSchema = z
+  .string()
+  .trim()
+  .refine((val) => VALID_PROVINCE_SET.has(val.toUpperCase()), {
+    message: 'Province must be a valid Canadian province or territory code',
+  })
+  .transform((val) => val.toUpperCase() as ProvinceCode);
 
 function mapScenarioRow(row: Record<string, unknown>): PlanningScenario {
   return {
@@ -43,6 +77,14 @@ function mapScenarioRow(row: Record<string, unknown>): PlanningScenario {
     tfsaAnnualContribution: Number(row.tfsa_annual_contribution),
     rrspAnnualContribution: Number(row.rrsp_annual_contribution),
     fhsaAnnualContribution: Number(row.fhsa_annual_contribution),
+    safeWithdrawalRatePct:
+      row.safe_withdrawal_rate_pct === null || row.safe_withdrawal_rate_pct === undefined
+        ? 4
+        : Number(row.safe_withdrawal_rate_pct),
+    annualRetirementSpending:
+      row.annual_retirement_spending === null || row.annual_retirement_spending === undefined
+        ? null
+        : Number(row.annual_retirement_spending),
     retirementAge:
       row.retirement_age === null || row.retirement_age === undefined
         ? null
@@ -73,18 +115,87 @@ const createScenarioSchema = z.object({
   tfsaAnnualContribution: z.number().finite().min(0).optional().default(0),
   rrspAnnualContribution: z.number().finite().min(0).optional().default(0),
   fhsaAnnualContribution: z.number().finite().min(0).optional().default(0),
+  safeWithdrawalRatePct: z.number().finite().min(0.5).max(20).optional(),
+  annualRetirementSpending: z.number().finite().min(0).nullable().optional(),
   retirementAge: z.number().int().min(18).max(110).nullable().optional().default(null),
   currentAge: z.number().int().min(18).max(100).nullable().optional().default(null),
 });
 
 const updateScenarioSchema = createScenarioSchema.partial();
 
+const additionalPensionSchema = z.object({
+  id: z.string().min(1).max(120),
+  name: z.string().max(120),
+  category: z.enum(['rregop', 'employer_db', 'employer_dc', 'cpp', 'annuity', 'foreign', 'other']),
+  monthlyAmount: z.number().finite().min(0),
+  startAge: z.number().finite().min(0).max(120),
+  endAge: z
+    .number()
+    .finite()
+    .min(0)
+    .max(120)
+    .nullable()
+    .optional()
+    .transform((v) => (v === null ? undefined : v)),
+  indexed: z.boolean().optional(),
+});
+
+const postRetirementInputsSchema = z.object({
+  startingBalances: z.object({
+    tfsa: z.number().finite().min(0),
+    rrsp: z.number().finite().min(0),
+    nonReg: z.number().finite().min(0),
+    cash: z.number().finite().min(0),
+  }),
+  retirementAge: z.number().finite().min(18).max(110),
+  planUntilAge: z.number().finite().min(19).max(120),
+  monthlySpendingCad: z.number().finite().min(0),
+  slowGoAge: z.number().finite().min(18).max(120),
+  slowGoPct: z.number().finite().min(0).max(200),
+  noGoAge: z.number().finite().min(18).max(120),
+  noGoPct: z.number().finite().min(0).max(200),
+  noGoHealthcareMonthly: z.number().finite().min(0),
+  qppMonthly: z.number().finite().min(0),
+  qppStartAge: z.number().finite().min(18).max(110),
+  oasMonthly: z.number().finite().min(0),
+  oasStartAge: z.number().finite().min(18).max(110),
+  pensionMonthly: z.number().finite().min(0),
+  pensionStartAge: z.number().finite().min(18).max(110),
+  additionalPensions: z.array(additionalPensionSchema).optional(),
+  expectedReturnPct: z.number().finite().min(-50).max(50),
+  cashReturnPct: z.number().finite().min(-50).max(50),
+  inflationPct: z.number().finite().min(0).max(30),
+  withdrawalOrder: z.enum(['rrsp_first', 'non_reg_first', 'balanced']),
+  taxMode: z.enum(['quebec_auto', 'custom_flat']),
+  customTaxRatePct: z.number().finite().min(0).max(100),
+  nonRegInclusionPct: z.number().finite().min(0).max(100),
+  startCalendarYear: z.number().int().min(1900).max(2200).optional(),
+  province: provinceCodeSchema.optional(),
+});
+
+const postRetirementConfigShape = {
+  inputs: postRetirementInputsSchema,
+  locked: z.boolean(),
+  lockedFields: z
+    .array(z.enum(['startingBalances', 'retirementAge', 'monthlySpendingCad', 'inflationPct']))
+    .optional(),
+  valuationMode: z.enum(['real', 'nominal']).optional(),
+  updatedAt: z.string().optional(),
+};
+
+const postRetirementConfigSchema = z.object(postRetirementConfigShape);
+const storedPostRetirementConfigSchema = z.object({
+  ...postRetirementConfigShape,
+  locked: z.boolean().optional().default(false),
+});
+
 export function createPlannerRouter(db: DatabaseSync): Router {
   const router = Router();
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
 
     const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
     const visibleAccounts = accountsSummary.filter((a) => !a.isHidden);
@@ -96,11 +207,37 @@ export function createPlannerRouter(db: DatabaseSync): Router {
     let weightedAprDenominator = 0;
     let monthlyDebtPayment = 0;
 
+    const debtAccounts: NonNullable<PlannerDefaultsResponse['debtAccounts']> = [];
+    const balancesByAccountType: NonNullable<PlannerDefaultsResponse['balancesByAccountType']> = {
+      tfsa: 0,
+      rrsp: 0,
+      fhsa: 0,
+      nonReg: 0,
+      cash: 0,
+    };
+
     for (const acc of visibleAccounts) {
       if (acc.accountClass === 'investment') {
-        currentInvested += Math.max(0, acc.totalValueCad);
-        totalAssetsCad += Math.max(0, acc.totalValueCad);
-      } else if (acc.accountClass === 'banking' || acc.accountClass === 'asset') {
+        const val = Math.max(0, acc.totalValueCad);
+        currentInvested += val;
+        totalAssetsCad += val;
+        if (acc.subtype === 'tfsa') {
+          balancesByAccountType.tfsa += val;
+        } else if (acc.subtype === 'rrsp') {
+          balancesByAccountType.rrsp += val;
+        } else if (acc.subtype === 'fhsa') {
+          balancesByAccountType.fhsa += val;
+        } else {
+          balancesByAccountType.nonReg += val;
+        }
+      } else if (acc.accountClass === 'banking') {
+        if (acc.totalValueCad >= 0) {
+          totalAssetsCad += acc.totalValueCad;
+          balancesByAccountType.cash += acc.totalValueCad;
+        } else {
+          currentDebt += Math.abs(acc.totalValueCad);
+        }
+      } else if (acc.accountClass === 'asset') {
         if (acc.totalValueCad >= 0) {
           totalAssetsCad += acc.totalValueCad;
         } else {
@@ -109,15 +246,30 @@ export function createPlannerRouter(db: DatabaseSync): Router {
       } else if (acc.accountClass === 'credit' || acc.accountClass === 'liability') {
         const debtAmt = acc.totalValueCad < 0 ? Math.abs(acc.totalValueCad) : 0;
         currentDebt += debtAmt;
-        if (debtAmt > 0 && acc.apr !== null && Number.isFinite(acc.apr)) {
-          weightedAprNumerator += debtAmt * acc.apr;
-          weightedAprDenominator += debtAmt;
-        }
-        if (debtAmt > 0 && acc.minimumPayment !== null && Number.isFinite(acc.minimumPayment)) {
-          monthlyDebtPayment += acc.minimumPayment;
+        if (debtAmt > 0) {
+          const apr = acc.apr !== null && Number.isFinite(acc.apr) ? round2(acc.apr) : 0;
+          debtAccounts.push({
+            id: acc.id,
+            name: acc.name,
+            balanceCad: round2(debtAmt),
+            apr,
+          });
+          if (acc.apr !== null && Number.isFinite(acc.apr)) {
+            weightedAprNumerator += debtAmt * acc.apr;
+            weightedAprDenominator += debtAmt;
+          }
+          if (acc.minimumPayment !== null && Number.isFinite(acc.minimumPayment)) {
+            monthlyDebtPayment += acc.minimumPayment;
+          }
         }
       }
     }
+
+    balancesByAccountType.tfsa = round2(balancesByAccountType.tfsa);
+    balancesByAccountType.rrsp = round2(balancesByAccountType.rrsp);
+    balancesByAccountType.fhsa = round2(balancesByAccountType.fhsa);
+    balancesByAccountType.nonReg = round2(balancesByAccountType.nonReg);
+    balancesByAccountType.cash = round2(balancesByAccountType.cash);
 
     currentInvested = round2(currentInvested);
     totalAssetsCad = round2(totalAssetsCad);
@@ -134,6 +286,10 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         .get(workspace) as Record<string, unknown> | undefined,
     );
     let monthlyIncome = 0;
+    let salaryProfileId: string | null = null;
+    let employerMatchMonthlyCad = 0;
+    let salaryProvince: ProvinceCode | null = null;
+
     if (salaryRow) {
       let deductions: SalaryDeduction[] = [];
       try {
@@ -141,8 +297,10 @@ export function createPlannerRouter(db: DatabaseSync): Router {
       } catch {
         deductions = [];
       }
+      salaryProfileId = String(salaryRow.id);
+      salaryProvince = normalizeProvinceCode(salaryRow.province);
       const profile: SalaryProfile = {
-        id: String(salaryRow.id),
+        id: salaryProfileId,
         workspace,
         name: String(salaryRow.name),
         payFrequency: salaryRow.pay_frequency as PayFrequency,
@@ -150,10 +308,12 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         netPerPay: Number(salaryRow.net_per_pay),
         deductions,
         employerMatchPerPay: Number(salaryRow.employer_match_per_pay),
-        province: String(salaryRow.province),
+        province: salaryProvince ?? 'QC',
         updatedAt: String(salaryRow.updated_at),
       };
-      monthlyIncome = computeSalarySummary(profile).monthlyNetCad;
+      const salarySummary = computeSalarySummary(profile);
+      monthlyIncome = salarySummary.monthlyNetCad;
+      employerMatchMonthlyCad = salarySummary.monthlyEmployerMatchCad;
     } else {
       const incomeMonths = normalizeRows<{ ym: string; total: number }>(
         db
@@ -173,6 +333,8 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         );
       }
     }
+
+    const province = resolveWorkspaceProvince(db, workspace, user?.id, salaryProvince);
 
     // Monthly expenses from full months of needs + wants outflows (or budget limits fallback)
     const expenseMonths = normalizeRows<{ ym: string; max_day: number; spent: number }>(
@@ -247,7 +409,12 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         budgetLimit > 0 ? round2(budgetLimit) : round2(Math.max(0, monthlyIncome - monthlyExpenses));
     }
 
-    const registeredRooms = getRegisteredRoomsSummary(db, workspace);
+    const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
+    const allRooms = listUnifiedRooms(db, workspace, { fhsaEligible, fxRate });
+    const latestTaxYear =
+      allRooms.length > 0 ? Math.max(...allRooms.map((r) => r.taxYear)) : null;
+    const registeredRooms =
+      latestTaxYear !== null ? allRooms.filter((r) => r.taxYear === latestTaxYear) : [];
 
     const scenarios = normalizeRows<Record<string, unknown>>(
       db
@@ -258,7 +425,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
     ).map(mapScenarioRow);
 
     const response: PlannerDefaultsResponse = {
-      activeWorkspace: workspace,
+      activeWorkspace: toPublicWorkspace(workspace),
       monthlyIncome,
       monthlyExpenses,
       monthlyContribution,
@@ -267,10 +434,61 @@ export function createPlannerRouter(db: DatabaseSync): Router {
       currentDebt,
       weightedDebtApr,
       monthlyDebtPayment,
+      province,
+      salaryProfileId,
+      employerMatchMonthlyCad,
+      debtAccounts,
+      balancesByAccountType,
       registeredRooms,
       scenarios,
     };
 
+    res.json(response);
+  });
+
+  router.get('/post-retirement', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const row = normalizeRow<{ value: string; updated_at: string }>(
+      db
+        .prepare(`SELECT value, updated_at FROM app_settings WHERE key = ?`)
+        .get(`post_retirement:${workspace}`) as Record<string, unknown> | undefined,
+    );
+
+    let config: PostRetirementConfig | null = null;
+    if (row?.value) {
+      try {
+        const parsed = storedPostRetirementConfigSchema.safeParse(JSON.parse(row.value));
+        if (parsed.success) {
+          config = {
+            ...parsed.data,
+            updatedAt: parsed.data.updatedAt ?? (row.updated_at ? String(row.updated_at) : undefined),
+          };
+        }
+      } catch {
+        config = null;
+      }
+    }
+
+    const response: PostRetirementConfigResponse = { config };
+    res.json(response);
+  });
+
+  router.put('/post-retirement', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const parsed = postRetirementConfigSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+    const config: PostRetirementConfig = {
+      ...parsed,
+      updatedAt: nowIso,
+    };
+
+    db.prepare(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(`post_retirement:${workspace}`, JSON.stringify(config), nowIso);
+
+    const response: PostRetirementConfigResponse = { config };
     res.json(response);
   });
 
@@ -288,8 +506,9 @@ export function createPlannerRouter(db: DatabaseSync): Router {
          debt_apr, monthly_debt_payment, expected_return_pct, inflation_pct,
          horizon_years, extra_monthly_savings, extra_debt_payment,
          tfsa_annual_contribution, rrsp_annual_contribution, fhsa_annual_contribution,
+         safe_withdrawal_rate_pct, annual_retirement_spending,
          retirement_age, current_age, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       workspace,
@@ -311,6 +530,8 @@ export function createPlannerRouter(db: DatabaseSync): Router {
       body.tfsaAnnualContribution,
       body.rrspAnnualContribution,
       body.fhsaAnnualContribution,
+      body.safeWithdrawalRatePct ?? 4,
+      body.annualRetirementSpending ?? null,
       body.retirementAge ?? null,
       body.currentAge ?? null,
       nowIso,
@@ -365,6 +586,8 @@ export function createPlannerRouter(db: DatabaseSync): Router {
            tfsa_annual_contribution = ?,
            rrsp_annual_contribution = ?,
            fhsa_annual_contribution = ?,
+           safe_withdrawal_rate_pct = ?,
+           annual_retirement_spending = ?,
            retirement_age = ?,
            current_age = ?,
            updated_at = ?
@@ -388,6 +611,10 @@ export function createPlannerRouter(db: DatabaseSync): Router {
       body.tfsaAnnualContribution ?? existing.tfsaAnnualContribution,
       body.rrspAnnualContribution ?? existing.rrspAnnualContribution,
       body.fhsaAnnualContribution ?? existing.fhsaAnnualContribution,
+      body.safeWithdrawalRatePct ?? existing.safeWithdrawalRatePct ?? 4,
+      body.annualRetirementSpending !== undefined
+        ? body.annualRetirementSpending
+        : (existing.annualRetirementSpending ?? null),
       body.retirementAge !== undefined ? body.retirementAge : existing.retirementAge,
       body.currentAge !== undefined ? body.currentAge : existing.currentAge,
       nowIso,

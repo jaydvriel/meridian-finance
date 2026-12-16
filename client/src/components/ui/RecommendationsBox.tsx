@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 import { ArrowRight, Check, ChevronDown, ChevronUp, RotateCcw, Sparkles } from 'lucide-react';
 import type { Transaction } from '@shared/types/finance';
+import { useOptionalApp } from '../../context/AppContext';
 import { StatusBadge, type StatusTone } from './StatusBadge';
 import './RecommendationsBox.css';
 
@@ -13,7 +15,11 @@ export interface RecommendationItem {
   title: string;
   detail: string;
   actionLabel?: string;
+  actionTo?: string;
   onAction?: () => void;
+  secondaryActionLabel?: string;
+  secondaryActionTo?: string;
+  onSecondaryAction?: () => void;
   relatedTransactions?: Transaction[];
   expandLabel?: string;
   renderExpanded?: () => ReactNode;
@@ -41,6 +47,7 @@ function priorityToBadgeTone(priority: RecommendationPriority): StatusTone {
 }
 
 function loadDismissedIds(key: string): Set<string> {
+  if (typeof window === 'undefined') return new Set();
   try {
     const raw = window.localStorage.getItem(key);
     if (!raw) return new Set();
@@ -61,7 +68,12 @@ export function RecommendationsBox({
   maxVisible = 4,
   storageKey,
 }: RecommendationsBoxProps) {
-  const resolvedKey = `meridian-recs-done:${storageKey ?? title.toLowerCase().replace(/\s+/g, '-')}`;
+  const app = useOptionalApp();
+  const userScope = app?.currentUser?.id ?? 'local';
+  const workspaceScope = app?.workspace ?? 'demo';
+  const baseKey = storageKey ?? title.toLowerCase().replace(/\s+/g, '-');
+  const resolvedKey = `meridian-recs-done:${userScope}:${workspaceScope}:${baseKey}`;
+
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => loadDismissedIds(resolvedKey));
 
@@ -71,6 +83,7 @@ export function RecommendationsBox({
 
   const persistDismissed = (next: Set<string>) => {
     setDismissedIds(next);
+    if (typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(resolvedKey, JSON.stringify(Array.from(next)));
     } catch {
@@ -165,6 +178,10 @@ export function RecommendationsBox({
           {visibleItems.map((item) => {
             const canExpand = Boolean(item.renderExpanded);
             const isExpanded = canExpand && expandedIds.has(item.id);
+            const hasPrimary = Boolean(item.actionLabel && (item.actionTo || item.onAction));
+            const hasSecondary = Boolean(
+              item.secondaryActionLabel && (item.secondaryActionTo || item.onSecondaryAction),
+            );
             return (
               <div key={item.id} className="recommendation-item">
                 <div className="recommendation-row">
@@ -197,7 +214,33 @@ export function RecommendationsBox({
                         {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                       </button>
                     ) : null}
-                    {item.actionLabel && item.onAction ? (
+                    {hasSecondary && item.secondaryActionTo ? (
+                      <Link
+                        to={item.secondaryActionTo}
+                        className="btn btn-ghost btn-sm recommendation-secondary-action"
+                        onClick={item.onSecondaryAction ? () => item.onSecondaryAction?.() : undefined}
+                      >
+                        <span>{item.secondaryActionLabel}</span>
+                      </Link>
+                    ) : hasSecondary && item.onSecondaryAction ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm recommendation-secondary-action"
+                        onClick={item.onSecondaryAction}
+                      >
+                        <span>{item.secondaryActionLabel}</span>
+                      </button>
+                    ) : null}
+                    {hasPrimary && item.actionTo ? (
+                      <Link
+                        to={item.actionTo}
+                        className="btn btn-secondary btn-sm recommendation-action"
+                        onClick={item.onAction ? () => item.onAction?.() : undefined}
+                      >
+                        <span>{item.actionLabel}</span>
+                        <ArrowRight size={13} />
+                      </Link>
+                    ) : hasPrimary && item.onAction ? (
                       <button
                         type="button"
                         className="btn btn-secondary btn-sm recommendation-action"
@@ -231,3 +274,4 @@ export function RecommendationsBox({
     </section>
   );
 }
+

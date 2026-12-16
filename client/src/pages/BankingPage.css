@@ -6,6 +6,166 @@
   gap: var(--space-4);
 }
 
+/* 360° Enrichment Callout Strip */
+.banking-enrichment-strip {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 14px 18px;
+  border-radius: var(--radius-lg);
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+  box-shadow: var(--shadow-sm);
+}
+
+.banking-enrichment-alerts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.banking-enrichment-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: none;
+  border: 1px solid transparent;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.banking-enrichment-pill:hover {
+  transform: translateY(-0.5px);
+}
+
+.banking-enrichment-pill:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.banking-enrichment-pill--warning {
+  background-color: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
+  color: var(--warning);
+}
+
+.banking-enrichment-pill--negative {
+  background-color: var(--negative-soft);
+  border-color: color-mix(in srgb, var(--negative) 30%, transparent);
+  color: var(--negative);
+}
+
+.banking-enrichment-pill--info {
+  background-color: var(--benchmark-soft);
+  border-color: color-mix(in srgb, var(--benchmark) 30%, transparent);
+  color: var(--benchmark);
+}
+
+.banking-bills-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--border-hairline);
+}
+
+.banking-bills-row:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.banking-bills-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.banking-bills-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  flex: 1;
+}
+
+.banking-bill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 11px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+  text-decoration: none;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.banking-bill-chip:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--accent-primary);
+}
+
+.banking-bill-chip:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.banking-bill-chip-due {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.banking-bill-chip-due.is-overdue {
+  color: var(--negative);
+}
+
+.banking-bill-chip-due.is-soon {
+  color: var(--warning);
+}
+
+/* Institution Filter Bar */
+.banking-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--accent-primary-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 26%, transparent);
+  font-size: 0.8125rem;
+  color: var(--text-primary);
+}
+
+/* Section Header Actions */
+.banking-header-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
 .banking-list {
   display: flex;
   flex-direction: column;
@@ -28,6 +188,19 @@
 .banking-row:last-child {
   border-bottom: 0;
   padding-bottom: 2px;
+}
+
+.banking-row--interactive {
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  margin: 0 calc(var(--space-2) * -1);
+  padding-left: var(--space-2);
+  padding-right: var(--space-2);
+  transition: background-color var(--transition-fast);
+}
+
+.banking-row--interactive:hover {
+  background-color: var(--bg-hover);
 }
 
 .banking-row--link {
@@ -65,10 +238,30 @@
   gap: var(--space-3);
 }
 
+.banking-row-info-link {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius-sm);
+}
+
+.banking-row-info-link:hover .banking-row-title {
+  color: var(--accent-primary);
+}
+
+.banking-row-info-link:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
 .banking-row-title {
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--text-primary);
+  transition: color var(--transition-fast);
 }
 
 .banking-row-mask {
@@ -84,18 +277,49 @@
 .banking-row-right {
   display: flex;
   align-items: center;
-  gap: var(--space-4);
+  gap: var(--space-3);
   flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.banking-row-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.banking-paydown-btn {
+  color: var(--warning);
+}
+
+.banking-paydown-btn:hover {
+  color: var(--negative);
 }
 
 .banking-row-amount-wrap {
+  display: block;
   text-align: right;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius-sm);
+}
+
+.banking-row-amount-wrap:hover .banking-row-amount {
+  color: var(--accent-primary);
+}
+
+.banking-row-amount-wrap:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 .banking-row-amount {
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--text-primary);
+  text-decoration: none;
+  transition: color var(--transition-fast);
 }
 
 .banking-row-subamount {
@@ -132,11 +356,24 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  transition: color var(--transition-fast);
 }
 
 .banking-activity-left {
   min-width: 0;
   flex: 1;
+  text-decoration: none;
+  color: inherit;
+  border-radius: var(--radius-sm);
+}
+
+.banking-activity-left:hover .banking-activity-name {
+  color: var(--accent-primary);
+}
+
+.banking-activity-left:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
 }
 
 @media (max-width: 640px) {

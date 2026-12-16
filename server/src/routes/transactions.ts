@@ -66,6 +66,19 @@ export function mapTransactionRow(row: Record<string, unknown>): Transaction {
     duplicateDismissed: Boolean(row.duplicate_dismissed),
     isTransfer: Boolean(row.is_transfer),
     transferPairId: row.transfer_pair_id ? String(row.transfer_pair_id) : null,
+    ...('transfer_pair_date' in row
+      ? { transferPairDate: row.transfer_pair_date ? String(row.transfer_pair_date) : null }
+      : {}),
+    ...('transfer_pair_account_id' in row
+      ? {
+          transferPairAccountId: row.transfer_pair_account_id
+            ? String(row.transfer_pair_account_id)
+            : null,
+        }
+      : {}),
+    ...(row.account_name !== undefined && row.account_name !== null
+      ? { accountName: String(row.account_name) }
+      : {}),
     isRecurring: Boolean(row.is_recurring),
     pending: Boolean(row.pending),
     notes: row.notes ? String(row.notes) : null,
@@ -81,19 +94,180 @@ const auditTagSchema = z.enum(['remove', 'review', 'okay']).nullable();
 const currencySchema = z.enum(['CAD', 'USD']);
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
 
+const emptyToUndefined = <T extends z.ZodTypeAny>(schema: T) =>
+  z.preprocess((val) => (typeof val === 'string' && val.trim() === '' ? undefined : val), schema);
+
+const boolFlagQuerySchema = emptyToUndefined(z.enum(['true', 'false', '1', '0']).optional());
+
 const listQuerySchema = z.object({
   search: z.string().optional(),
   accountId: z.string().optional(),
   category: z.string().optional(),
-  bucket: bucketSchema.optional(),
-  auditTag: z.enum(['remove', 'review', 'okay', 'untagged']).optional(),
-  reviewState: z.enum(['pending']).optional(),
-  includeTransfers: z.enum(['true', 'false', '1', '0']).optional(),
-  from: isoDateSchema.optional(),
-  to: isoDateSchema.optional(),
+  categories: z.union([z.string(), z.array(z.string())]).optional(),
+  bucket: emptyToUndefined(bucketSchema.optional()),
+  auditTag: emptyToUndefined(z.enum(['remove', 'review', 'okay', 'untagged']).optional()),
+  reviewState: emptyToUndefined(z.enum(['pending', 'done']).optional()),
+  txId: z.string().optional(),
+  direction: emptyToUndefined(z.enum(['inflow', 'outflow']).optional()),
+  pendingOnly: boolFlagQuerySchema,
+  recurringOnly: boolFlagQuerySchema,
+  importBatchId: z.string().optional(),
+  includeTransfers: boolFlagQuerySchema,
+  from: emptyToUndefined(isoDateSchema.optional()),
+  to: emptyToUndefined(isoDateSchema.optional()),
   limit: z.coerce.number().int().min(1).max(500).optional().default(50),
   offset: z.coerce.number().int().min(0).optional().default(0),
 });
+
+type ParsedListQuery = z.infer<typeof listQuerySchema>;
+
+const TX_JOIN_FROM_SQL = `FROM transactions t
+  LEFT JOIN accounts a ON a.id = t.account_id
+  LEFT JOIN transactions tp ON tp.id = t.transfer_pair_id`;
+
+const TX_ENRICHED_SELECT_SQL = `SELECT t.*,
+  a.name AS account_name,
+  tp.date AS transfer_pair_date,
+  tp.account_id AS transfer_pair_account_id
+  ${TX_JOIN_FROM_SQL}`;
+
+function parseCategoriesFilter(raw: ParsedListQuery['categories']): string[] {
+  if (!raw) return [];
+  const arr = Array.isArray(raw) ? raw : [raw];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of arr) {
+    for (const part of item.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        result.push(trimmed);
+      }
+    }
+  }
+  return result;
+}
+
+function buildTransactionsWhere(
+  workspace: Workspace,
+  query: ParsedListQuery,
+): {
+  baseWhereSql: string;
+  baseParams: SQLInputValue[];
+  whereSql: string;
+  params: SQLInputValue[];
+} {
+  const conditions: string[] = ['t.workspace = ?'];
+  const params: SQLInputValue[] = [workspace];
+
+  if (query.search && query.search.trim() !== '') {
+    const rawSearch = query.search.trim();
+    const term = `%${rawSearch.toLowerCase()}%`;
+    const searchClauses = [
+      `LOWER(t.description) LIKE ?`,
+      `LOWER(t.merchant) LIKE ?`,
+      `LOWER(t.category) LIKE ?`,
+      `LOWER(COALESCE(t.notes, '')) LIKE ?`,
+      `LOWER(COALESCE(t.display_merchant, '')) LIKE ?`,
+    ];
+    params.push(term, term, term, term, term);
+
+    // Allow searching amounts like "109.03", "$109.03", "-109.03", "1,698.64", or "165"
+    const numericCandidate = rawSearch.replace(/[$,\s+]/g, '');
+    if (/^-?\d+(\.\d*)?$/.test(numericCandidate)) {
+      const amtTerm = `%${numericCandidate}%`;
+      const absCandidate = numericCandidate.replace(/^-/, '');
+      const absTerm = `%${absCandidate}%`;
+      searchClauses.push(
+        `printf('%.2f', t.amount) LIKE ?`,
+        `printf('%.2f', ABS(t.amount)) LIKE ?`,
+        `printf('%.2f', t.amount_cad) LIKE ?`,
+        `printf('%.2f', ABS(t.amount_cad)) LIKE ?`,
+      );
+      params.push(amtTerm, absTerm, amtTerm, absTerm);
+    }
+
+    conditions.push(`(${searchClauses.join(' OR ')})`);
+  }
+
+  if (query.accountId && query.accountId.trim() !== '') {
+    conditions.push(`t.account_id = ?`);
+    params.push(query.accountId.trim());
+  }
+
+  const categoryList = parseCategoriesFilter(query.categories);
+  if (categoryList.length > 0) {
+    conditions.push(`t.category IN (${categoryList.map(() => '?').join(', ')})`);
+    params.push(...categoryList);
+  } else if (query.category && query.category.trim() !== '') {
+    conditions.push(`t.category = ?`);
+    params.push(query.category.trim());
+  }
+
+  if (query.bucket) {
+    conditions.push(`t.bucket = ?`);
+    params.push(query.bucket);
+  }
+
+  if (query.direction === 'inflow') {
+    conditions.push(`t.amount_cad > 0`);
+  } else if (query.direction === 'outflow') {
+    conditions.push(`t.amount_cad < 0`);
+  }
+
+  if (query.pendingOnly === 'true' || query.pendingOnly === '1') {
+    conditions.push(`t.pending = 1`);
+  }
+
+  if (query.recurringOnly === 'true' || query.recurringOnly === '1') {
+    conditions.push(`t.is_recurring = 1`);
+  }
+
+  if (query.importBatchId && query.importBatchId.trim() !== '') {
+    conditions.push(`t.import_batch_id = ?`);
+    params.push(query.importBatchId.trim());
+  }
+
+  const includeTransfers =
+    query.includeTransfers === undefined
+      ? true
+      : query.includeTransfers === 'true' || query.includeTransfers === '1';
+  if (!includeTransfers) {
+    conditions.push(`t.is_transfer = 0 AND t.bucket != 'transfer'`);
+  }
+
+  if (query.from) {
+    conditions.push(`t.date >= ?`);
+    params.push(query.from);
+  }
+
+  if (query.to) {
+    conditions.push(`t.date <= ?`);
+    params.push(query.to);
+  }
+
+  if (query.reviewState) {
+    conditions.push(`t.review_state = ?`);
+    params.push(query.reviewState);
+  }
+
+  const baseWhereSql = conditions.join(' AND ');
+  const baseParams = [...params];
+
+  if (query.auditTag === 'untagged') {
+    conditions.push(`t.audit_tag IS NULL`);
+  } else if (query.auditTag) {
+    conditions.push(`t.audit_tag = ?`);
+    params.push(query.auditTag);
+  }
+
+  return {
+    baseWhereSql,
+    baseParams,
+    whereSql: conditions.join(' AND '),
+    params,
+  };
+}
 
 const createTransactionSchema = z.object({
   accountId: z.string().min(1),
@@ -151,57 +325,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
   router.get('/export', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const query = listQuerySchema.parse(req.query);
-
-    const conditions: string[] = ['t.workspace = ?'];
-    const params: SQLInputValue[] = [workspace];
-
-    if (query.search && query.search.trim() !== '') {
-      const term = `%${query.search.trim().toLowerCase()}%`;
-      conditions.push(
-        `(LOWER(t.description) LIKE ? OR LOWER(t.merchant) LIKE ? OR LOWER(t.category) LIKE ? OR LOWER(COALESCE(t.notes, '')) LIKE ?)`,
-      );
-      params.push(term, term, term, term);
-    }
-
-    if (query.accountId && query.accountId.trim() !== '') {
-      conditions.push(`t.account_id = ?`);
-      params.push(query.accountId.trim());
-    }
-
-    if (query.category && query.category.trim() !== '') {
-      conditions.push(`t.category = ?`);
-      params.push(query.category.trim());
-    }
-
-    if (query.bucket) {
-      conditions.push(`t.bucket = ?`);
-      params.push(query.bucket);
-    }
-
-    const includeTransfers =
-      query.includeTransfers === undefined
-        ? true
-        : query.includeTransfers === 'true' || query.includeTransfers === '1';
-    if (!includeTransfers) {
-      conditions.push(`t.is_transfer = 0 AND t.bucket != 'transfer'`);
-    }
-
-    if (query.from) {
-      conditions.push(`t.date >= ?`);
-      params.push(query.from);
-    }
-
-    if (query.to) {
-      conditions.push(`t.date <= ?`);
-      params.push(query.to);
-    }
-
-    if (query.auditTag === 'untagged') {
-      conditions.push(`t.audit_tag IS NULL`);
-    } else if (query.auditTag) {
-      conditions.push(`t.audit_tag = ?`);
-      params.push(query.auditTag);
-    }
+    const { whereSql, params } = buildTransactionsWhere(workspace, query);
 
     const rows = normalizeRows<Record<string, unknown>>(
       db
@@ -211,7 +335,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
                   t.amount_cad, t.is_transfer, t.pending, t.notes
            FROM transactions t
            LEFT JOIN accounts a ON a.id = t.account_id
-           WHERE ${conditions.join(' AND ')}
+           WHERE ${whereSql}
            ORDER BY t.date DESC, t.created_at DESC, t.id ASC`,
         )
         .all(...params) as Record<string, unknown>[],
@@ -267,88 +391,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const query = listQuerySchema.parse(req.query);
     const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
-    const conditions: string[] = ['workspace = ?'];
-    const params: SQLInputValue[] = [workspace];
-
-    if (query.search && query.search.trim() !== '') {
-      const rawSearch = query.search.trim();
-      const term = `%${rawSearch.toLowerCase()}%`;
-      const searchClauses = [
-        `LOWER(description) LIKE ?`,
-        `LOWER(merchant) LIKE ?`,
-        `LOWER(category) LIKE ?`,
-        `LOWER(COALESCE(notes, '')) LIKE ?`,
-        `LOWER(COALESCE(display_merchant, '')) LIKE ?`,
-      ];
-      params.push(term, term, term, term, term);
-
-      // Allow searching amounts like "109.03", "$109.03", "-109.03", "1,698.64", or "165"
-      const numericCandidate = rawSearch.replace(/[$,\s+]/g, '');
-      if (/^-?\d+(\.\d*)?$/.test(numericCandidate)) {
-        const amtTerm = `%${numericCandidate}%`;
-        const absCandidate = numericCandidate.replace(/^-/, '');
-        const absTerm = `%${absCandidate}%`;
-        searchClauses.push(
-          `printf('%.2f', amount) LIKE ?`,
-          `printf('%.2f', ABS(amount)) LIKE ?`,
-          `printf('%.2f', amount_cad) LIKE ?`,
-          `printf('%.2f', ABS(amount_cad)) LIKE ?`,
-        );
-        params.push(amtTerm, absTerm, amtTerm, absTerm);
-      }
-
-      conditions.push(`(${searchClauses.join(' OR ')})`);
-    }
-
-    if (query.accountId && query.accountId.trim() !== '') {
-      conditions.push(`account_id = ?`);
-      params.push(query.accountId.trim());
-    }
-
-    if (query.category && query.category.trim() !== '') {
-      conditions.push(`category = ?`);
-      params.push(query.category.trim());
-    }
-
-    if (query.bucket) {
-      conditions.push(`bucket = ?`);
-      params.push(query.bucket);
-    }
-
-    const includeTransfers =
-      query.includeTransfers === undefined
-        ? true
-        : query.includeTransfers === 'true' || query.includeTransfers === '1';
-    if (!includeTransfers) {
-      conditions.push(`is_transfer = 0 AND bucket != 'transfer'`);
-    }
-
-    if (query.from) {
-      conditions.push(`date >= ?`);
-      params.push(query.from);
-    }
-
-    if (query.to) {
-      conditions.push(`date <= ?`);
-      params.push(query.to);
-    }
-
-    if (query.reviewState) {
-      conditions.push(`review_state = ?`);
-      params.push(query.reviewState);
-    }
-
-    const baseWhereSql = conditions.join(' AND ');
-    const baseParams = [...params];
-
-    if (query.auditTag === 'untagged') {
-      conditions.push(`audit_tag IS NULL`);
-    } else if (query.auditTag) {
-      conditions.push(`audit_tag = ?`);
-      params.push(query.auditTag);
-    }
-
-    const whereSql = conditions.join(' AND ');
+    const { baseWhereSql, baseParams, whereSql, params } = buildTransactionsWhere(workspace, query);
 
     const auditRow = normalizeRow<{
       remove_cad: number;
@@ -361,13 +404,13 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       db
         .prepare(
           `SELECT
-             COALESCE(SUM(CASE WHEN audit_tag = 'remove' AND amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS remove_cad,
-             COALESCE(SUM(CASE WHEN audit_tag = 'remove' AND amount_cad < 0 THEN 1 ELSE 0 END), 0) AS remove_cnt,
-             COALESCE(SUM(CASE WHEN audit_tag = 'review' AND amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS review_cad,
-             COALESCE(SUM(CASE WHEN audit_tag = 'review' AND amount_cad < 0 THEN 1 ELSE 0 END), 0) AS review_cnt,
-             COALESCE(SUM(CASE WHEN audit_tag = 'okay' AND amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS okay_cad,
-             COALESCE(SUM(CASE WHEN audit_tag = 'okay' AND amount_cad < 0 THEN 1 ELSE 0 END), 0) AS okay_cnt
-           FROM transactions
+             COALESCE(SUM(CASE WHEN t.audit_tag = 'remove' AND t.amount_cad < 0 THEN ABS(t.amount_cad) ELSE 0 END), 0) AS remove_cad,
+             COALESCE(SUM(CASE WHEN t.audit_tag = 'remove' AND t.amount_cad < 0 THEN 1 ELSE 0 END), 0) AS remove_cnt,
+             COALESCE(SUM(CASE WHEN t.audit_tag = 'review' AND t.amount_cad < 0 THEN ABS(t.amount_cad) ELSE 0 END), 0) AS review_cad,
+             COALESCE(SUM(CASE WHEN t.audit_tag = 'review' AND t.amount_cad < 0 THEN 1 ELSE 0 END), 0) AS review_cnt,
+             COALESCE(SUM(CASE WHEN t.audit_tag = 'okay' AND t.amount_cad < 0 THEN ABS(t.amount_cad) ELSE 0 END), 0) AS okay_cad,
+             COALESCE(SUM(CASE WHEN t.audit_tag = 'okay' AND t.amount_cad < 0 THEN 1 ELSE 0 END), 0) AS okay_cnt
+           FROM transactions t
            WHERE ${baseWhereSql}`,
         )
         .get(...baseParams) as Record<string, unknown>,
@@ -391,9 +434,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
         .prepare(
           `SELECT
              COUNT(*) AS cnt,
-             COALESCE(SUM(CASE WHEN amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END), 0) AS total_outflow_cad,
-             COALESCE(SUM(CASE WHEN amount_cad > 0 THEN amount_cad ELSE 0 END), 0) AS total_inflow_cad
-           FROM transactions
+             COALESCE(SUM(CASE WHEN t.amount_cad < 0 THEN ABS(t.amount_cad) ELSE 0 END), 0) AS total_outflow_cad,
+             COALESCE(SUM(CASE WHEN t.amount_cad > 0 THEN t.amount_cad ELSE 0 END), 0) AS total_inflow_cad
+           FROM transactions t
            WHERE ${whereSql}`,
         )
         .get(...params) as Record<string, unknown>,
@@ -402,15 +445,32 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const rows = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT * FROM transactions
+          `${TX_ENRICHED_SELECT_SQL}
            WHERE ${whereSql}
-           ORDER BY date DESC, created_at DESC, id DESC
+           ORDER BY t.date DESC, t.created_at DESC, t.id DESC
            LIMIT ? OFFSET ?`,
         )
         .all(...params, query.limit, query.offset) as Record<string, unknown>[],
     );
 
-    const pageTxs = rows.map(mapTransactionRow);
+    let pageTxs = rows.map(mapTransactionRow);
+    let totalCount = Number(aggRow.cnt);
+
+    const targetTxId = query.txId?.trim();
+    if (targetTxId && query.offset === 0 && !pageTxs.some((t) => t.id === targetTxId)) {
+      const targetRow = normalizeRow<Record<string, unknown>>(
+        db
+          .prepare(`${TX_ENRICHED_SELECT_SQL} WHERE t.id = ? AND t.workspace = ?`)
+          .get(targetTxId, workspace) as Record<string, unknown> | undefined,
+      );
+      if (targetRow) {
+        pageTxs = [mapTransactionRow(targetRow), ...pageTxs];
+        if (totalCount < pageTxs.length) {
+          totalCount = pageTxs.length;
+        }
+      }
+    }
+
     const dupIds = new Set<string>();
     for (const [a, b] of findPossibleDuplicates(pageTxs)) {
       dupIds.add(a.id);
@@ -420,7 +480,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
 
     const response: TransactionsListResponse = {
       transactions: pageTxs,
-      totalCount: Number(aggRow.cnt),
+      totalCount,
       totalOutflowCad: round2(Number(aggRow.total_outflow_cad)),
       totalInflowCad: round2(Number(aggRow.total_inflow_cad)),
       auditSummary,
@@ -502,7 +562,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
 
     const created = mapTransactionRow(
       normalizeRow(
-        db.prepare(`SELECT * FROM transactions WHERE id = ?`).get(id) as Record<string, unknown>,
+        db
+          .prepare(`${TX_ENRICHED_SELECT_SQL} WHERE t.id = ? AND t.workspace = ?`)
+          .get(id, workspace) as Record<string, unknown>,
       )!,
     );
     const response: TransactionResponse = { transaction: created };
@@ -667,9 +729,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const pendingRows = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT * FROM transactions
-           WHERE workspace = ? AND review_state = 'pending' AND is_transfer = 0 AND bucket != 'transfer'
-           ORDER BY date DESC, created_at DESC, id DESC LIMIT ?`,
+          `${TX_ENRICHED_SELECT_SQL}
+           WHERE t.workspace = ? AND t.review_state = 'pending' AND t.is_transfer = 0 AND t.bucket != 'transfer'
+           ORDER BY t.date DESC, t.created_at DESC, t.id DESC LIMIT ?`,
         )
         .all(workspace, limit) as Record<string, unknown>[],
     );
@@ -751,9 +813,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const rows = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT * FROM transactions
-           WHERE workspace = ? AND is_transfer = 0 AND bucket != 'transfer' AND date >= ?
-           ORDER BY date DESC, id DESC`,
+          `${TX_ENRICHED_SELECT_SQL}
+           WHERE t.workspace = ? AND t.is_transfer = 0 AND t.bucket != 'transfer' AND t.date >= ?
+           ORDER BY t.date DESC, t.id DESC`,
         )
         .all(workspace, since) as Record<string, unknown>[],
     );
@@ -788,6 +850,21 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const views = body.views.map((v) => ({ id: v.id, name: v.name, filters: v.filters }));
     upsertSetting(db, viewsKey(workspace), JSON.stringify(views));
     const response: SavedViewsResponse = { views };
+    res.json(response);
+  });
+
+  router.get('/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const row = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`${TX_ENRICHED_SELECT_SQL} WHERE t.id = ? AND t.workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!row) {
+      throw new HttpError(404, 'TRANSACTION_NOT_FOUND', 'Transaction not found');
+    }
+    const response: TransactionResponse = { transaction: mapTransactionRow(row) };
     res.json(response);
   });
 
@@ -892,7 +969,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
 
     const updated = mapTransactionRow(
       normalizeRow(
-        db.prepare(`SELECT * FROM transactions WHERE id = ?`).get(id) as Record<string, unknown>,
+        db
+          .prepare(`${TX_ENRICHED_SELECT_SQL} WHERE t.id = ? AND t.workspace = ?`)
+          .get(id, workspace) as Record<string, unknown>,
       )!,
     );
     const response: TransactionResponse = { transaction: updated };
@@ -936,7 +1015,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
       );
     }
 
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const currency = String(existing.currency) as Currency;
     const fxMult = currency === 'USD' ? fxRate : 1;
     const nowIso = new Date().toISOString();
@@ -955,7 +1034,7 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
 
       db.prepare(
         `UPDATE transactions
-         SET amount = ?, amount_cad = ?, category = ?, bucket = ?, is_transfer = ?, notes = ?, updated_at = ?
+         SET amount = ?, amount_cad = ?, category = ?, bucket = ?, is_transfer = ?, notes = ?, review_state = 'done', updated_at = ?
          WHERE id = ? AND workspace = ?`,
       ).run(
         firstAmount,
@@ -1017,7 +1096,9 @@ export function createTransactionsRouter(db: DatabaseSync): Router {
     const placeholders = createdIds.map(() => '?').join(', ');
     const splitRows = normalizeRows<Record<string, unknown>>(
       db
-        .prepare(`SELECT * FROM transactions WHERE id IN (${placeholders}) AND workspace = ? ORDER BY id ASC`)
+        .prepare(
+          `${TX_ENRICHED_SELECT_SQL} WHERE t.id IN (${placeholders}) AND t.workspace = ? ORDER BY t.id ASC`,
+        )
         .all(...createdIds, workspace) as Record<string, unknown>[],
     ).map(mapTransactionRow);
 

@@ -328,12 +328,79 @@ async function callPlaid<T>(
   }
 }
 
-function mapConnectionRow(db: DatabaseSync, row: ConnectionRow): ConnectionItem {
-  const countRow = normalizeRow<{ cnt: number }>(
-    db.prepare(`SELECT COUNT(*) AS cnt FROM accounts WHERE connection_id = ?`).get(row.id) as
-      | Record<string, unknown>
-      | undefined,
+export function resolveFxOverrideForWorkspace(
+  db: DatabaseSync,
+  workspace: string,
+  explicitOverride?: number | null,
+): number | null {
+  if (explicitOverride !== undefined) {
+    return explicitOverride;
+  }
+  if (workspace.startsWith('u:') && workspace.endsWith(':live')) {
+    const userId = workspace.slice(2, -5);
+    if (userId) {
+      const row = normalizeRow<{ fx_override: number | null }>(
+        db.prepare(`SELECT fx_override FROM users WHERE id = ?`).get(userId) as
+          | Record<string, unknown>
+          | undefined,
+      );
+      if (row && row.fx_override !== null && row.fx_override !== undefined) {
+        const parsed = Number(row.fx_override);
+        if (Number.isFinite(parsed) && parsed > 0) {
+          return parsed;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+export function countPendingReviewForAccounts(
+  db: DatabaseSync,
+  workspace: Workspace,
+  accountIds?: readonly string[],
+): number {
+  if (accountIds && accountIds.length > 0) {
+    const placeholders = accountIds.map(() => '?').join(', ');
+    const row = normalizeRow<{ c: number }>(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM transactions
+           WHERE workspace = ?
+             AND account_id IN (${placeholders})
+             AND review_state = 'pending'
+             AND is_transfer = 0
+             AND bucket != 'transfer'`,
+        )
+        .get(workspace, ...accountIds) as Record<string, unknown> | undefined,
+    );
+    return Number(row?.c ?? 0);
+  }
+  const row = normalizeRow<{ c: number }>(
+    db
+      .prepare(
+        `SELECT COUNT(*) AS c
+         FROM transactions
+         WHERE workspace = ?
+           AND review_state = 'pending'
+           AND is_transfer = 0
+           AND bucket != 'transfer'`,
+      )
+      .get(workspace) as Record<string, unknown> | undefined,
   );
+  return Number(row?.c ?? 0);
+}
+
+function mapConnectionRow(db: DatabaseSync, row: ConnectionRow): ConnectionItem {
+  const accountRows = normalizeRows<{ id: string }>(
+    db
+      .prepare(
+        `SELECT id FROM accounts WHERE workspace = ? AND connection_id = ? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(row.workspace, row.id) as Record<string, unknown>[],
+  );
+  const accountIds = accountRows.map((a) => a.id);
   return {
     id: row.id,
     workspace: row.workspace,
@@ -343,7 +410,8 @@ function mapConnectionRow(db: DatabaseSync, row: ConnectionRow): ConnectionItem 
     status: row.status,
     lastSyncAt: row.last_sync_at,
     lastError: row.last_error,
-    accountCount: Number(countRow?.cnt ?? 0),
+    accountCount: accountIds.length,
+    accountIds,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -435,7 +503,7 @@ export async function createLinkToken(
 
 export async function exchangePublicToken(
   db: DatabaseSync,
-  req: PlaidExchangeRequest & { workspace: Workspace },
+  req: PlaidExchangeRequest & { workspace: Workspace; fxOverride?: number | null },
 ): Promise<ConnectionSyncResponse> {
   if (!req.publicToken || req.publicToken.trim() === '') {
     throw new ConnectorError(400, 'MISSING_PUBLIC_TOKEN', 'publicToken is required.');
@@ -527,7 +595,7 @@ export async function exchangePublicToken(
     now,
   );
 
-  return syncPlaidConnection(db, connectionId);
+  return syncPlaidConnection(db, connectionId, { fxOverride: req.fxOverride });
 }
 
 function mapPlaidAccountType(
@@ -760,6 +828,7 @@ function linkTransferPairsForWorkspace(db: DatabaseSync, workspace: Workspace): 
 export async function syncPlaidConnection(
   db: DatabaseSync,
   connectionId: string,
+  opts?: { fxOverride?: number | null },
 ): Promise<ConnectionSyncResponse> {
   const conn = normalizeRow<ConnectionRow>(
     db.prepare(`SELECT * FROM connections WHERE id = ? AND provider = 'plaid'`).get(connectionId) as
@@ -781,12 +850,16 @@ export async function syncPlaidConnection(
     const updated = normalizeRow<ConnectionRow>(
       db.prepare(`SELECT * FROM connections WHERE id = ?`).get(conn.id) as Record<string, unknown>,
     )!;
+    const connection = mapConnectionRow(db, updated);
     return {
-      connection: mapConnectionRow(db, updated),
+      connection,
       accountsSynced: 0,
       transactionsSynced: 0,
       holdingsSynced: 0,
       activitiesSynced: 0,
+      syncedAccountIds: [],
+      pendingReviewCount: countPendingReviewForAccounts(db, conn.workspace, connection.accountIds),
+      dateRange: null,
     };
   };
 
@@ -874,10 +947,14 @@ export async function syncPlaidConnection(
     }
   }
 
-  const fxRate = getEffectiveFxRate(db).rate;
+  const effectiveFxOverride = resolveFxOverrideForWorkspace(db, conn.workspace, opts?.fxOverride);
+  const fxRate = getEffectiveFxRate(db, effectiveFxOverride).rate;
   const rules = loadEnabledRules(db, conn.workspace);
   let accountsSynced = 0;
   let transactionsSynced = 0;
+  const syncedAccountIdSet = new Set<string>();
+  let minTxDate: string | null = null;
+  let maxTxDate: string | null = null;
 
   runInTransaction(db, () => {
     const extToInternalAccount = new Map<string, { id: string; currency: Currency }>();
@@ -952,6 +1029,7 @@ export async function syncPlaidConnection(
       }
 
       extToInternalAccount.set(acct.account_id, { id: internalId, currency });
+      syncedAccountIdSet.add(internalId);
       accountsSynced += 1;
     }
 
@@ -966,6 +1044,7 @@ export async function syncPlaidConnection(
         if (!dbAcc) return;
         acctInfo = dbAcc;
       }
+      syncedAccountIdSet.add(acctInfo.id);
 
       const currency: Currency =
         (tx.iso_currency_code ?? tx.unofficial_currency_code ?? acctInfo.currency).toUpperCase() ===
@@ -1058,6 +1137,11 @@ export async function syncPlaidConnection(
           reviewState,
         );
       }
+
+      if (tx.date) {
+        if (!minTxDate || tx.date < minTxDate) minTxDate = tx.date;
+        if (!maxTxDate || tx.date > maxTxDate) maxTxDate = tx.date;
+      }
       transactionsSynced += 1;
     };
 
@@ -1086,11 +1170,17 @@ export async function syncPlaidConnection(
     db.prepare(`SELECT * FROM connections WHERE id = ?`).get(conn.id) as Record<string, unknown>,
   )!;
 
+  const syncedAccountIds = Array.from(syncedAccountIdSet);
+  const pendingReviewCount = countPendingReviewForAccounts(db, conn.workspace, syncedAccountIds);
+
   return {
     connection: mapConnectionRow(db, refreshed),
     accountsSynced,
     transactionsSynced,
     holdingsSynced: 0,
     activitiesSynced: 0,
+    syncedAccountIds,
+    pendingReviewCount,
+    dateRange: minTxDate && maxTxDate ? { from: minTxDate, to: maxTxDate } : null,
   };
 }

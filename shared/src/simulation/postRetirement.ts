@@ -1,8 +1,13 @@
 import { estimateAnnualIncomeTax } from '../analytics/payrollTax';
+import type { ProvinceCode } from '../types/finance';
 
 export type WithdrawalOrder = 'rrsp_first' | 'non_reg_first' | 'balanced';
 export type PostRetirementTaxMode = 'quebec_auto' | 'custom_flat';
 export type SpendingPhase = 'go_go' | 'slow_go' | 'no_go';
+
+export function getPensionLabel(province?: ProvinceCode): 'QPP (RRQ)' | 'CPP' {
+  return (province ?? 'QC') === 'QC' ? 'QPP (RRQ)' : 'CPP';
+}
 
 export interface PostRetirementBuckets {
   tfsa: number;
@@ -44,7 +49,7 @@ export interface PostRetirementInputs {
   noGoAge: number;
   noGoPct: number;
   noGoHealthcareMonthly: number;
-  /** Quebec Pension Plan (QPP / RRQ) in today's CAD, starting ages 60-70. */
+  /** Quebec Pension Plan (QPP / RRQ) or CPP in today's CAD, starting ages 60-70. */
   qppMonthly: number;
   qppStartAge: number;
   /** Old Age Security (OAS / PSV) in today's CAD, starting ages 65-70. */
@@ -64,6 +69,8 @@ export interface PostRetirementInputs {
   /** Estimated taxable fraction of Non-Reg withdrawals (default 50% for capital gains). */
   nonRegInclusionPct: number;
   startCalendarYear?: number;
+  /** Canadian province/territory used for provincial income tax & CPP/QPP label (defaults to 'QC'). */
+  province?: ProvinceCode;
 }
 
 export interface PostRetirementYearRow {
@@ -105,6 +112,8 @@ export interface PostRetirementYearRow {
 }
 
 export interface PostRetirementResult {
+  province: ProvinceCode;
+  pensionLabel: 'QPP (RRQ)' | 'CPP';
   rows: PostRetirementYearRow[];
   depletedAge: number | null;
   horizonYears: number;
@@ -205,11 +214,12 @@ function computeTaxForIncome(
       marginalRatePct: rate * 100,
     };
   }
-  const qcTax = estimateAnnualIncomeTax(income, 'QC');
+  const province: ProvinceCode = inputs.province ?? 'QC';
+  const provTax = estimateAnnualIncomeTax(income, province);
   return {
-    totalTax: qcTax.totalTax,
-    effectiveRatePct: qcTax.effectiveRatePct,
-    marginalRatePct: qcTax.marginalRatePct,
+    totalTax: provTax.totalTax,
+    effectiveRatePct: provTax.effectiveRatePct,
+    marginalRatePct: provTax.marginalRatePct,
   };
 }
 
@@ -410,7 +420,12 @@ export function runPostRetirementSimulation(
   const avgEffectiveTaxRatePct =
     totalTaxableIncomeReal > 0 ? round2((totalTaxesPaidReal / totalTaxableIncomeReal) * 100) : 0;
 
+  const province: ProvinceCode = inputs.province ?? 'QC';
+  const pensionLabel = getPensionLabel(province);
+
   return {
+    province,
+    pensionLabel,
     rows,
     depletedAge,
     horizonYears,

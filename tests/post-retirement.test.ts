@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { estimateAnnualIncomeTax } from '../shared/src/analytics/payrollTax';
 import {
+  getPensionLabel,
   runPostRetirementSimulation,
   splitTotalByProportions,
   type PostRetirementInputs,
@@ -213,5 +214,77 @@ describe('Quebec Post-Retirement Tax & Drawdown Engine', () => {
     expect(age64.pensionReal).toBeCloseTo(24_000 + 6_000 + 12_000 / Math.pow(1.02, 4), 1);
     // Age 65 (yearIndex 5): bridge ended, only RREGOP + eroded annuity remain
     expect(age65.pensionReal).toBeCloseTo(24_000 + 12_000 / Math.pow(1.02, 5), 1);
+  });
+
+  it('returns dynamic province, QPP/CPP pensionLabel, and non-QC provincial taxes for ON, BC, and AB', () => {
+    expect(getPensionLabel()).toBe('QPP (RRQ)');
+    expect(getPensionLabel('QC')).toBe('QPP (RRQ)');
+    expect(getPensionLabel('ON')).toBe('CPP');
+    expect(getPensionLabel('BC')).toBe('CPP');
+    expect(getPensionLabel('AB')).toBe('CPP');
+    expect(getPensionLabel('NS')).toBe('CPP');
+
+    const sharedScenario: Partial<PostRetirementInputs> = {
+      startingBalances: { tfsa: 0, rrsp: 1_500_000, nonReg: 0, cash: 0 },
+      monthlySpendingCad: 4_000,
+      qppMonthly: 0,
+      oasMonthly: 0,
+      pensionMonthly: 0,
+      withdrawalOrder: 'rrsp_first',
+      taxMode: 'quebec_auto',
+    };
+
+    const defaultRes = runPostRetirementSimulation(baseInputs(sharedScenario));
+    const qcRes = runPostRetirementSimulation(baseInputs({ ...sharedScenario, province: 'QC' }));
+    const onRes = runPostRetirementSimulation(baseInputs({ ...sharedScenario, province: 'ON' }));
+    const bcRes = runPostRetirementSimulation(baseInputs({ ...sharedScenario, province: 'BC' }));
+    const abRes = runPostRetirementSimulation(baseInputs({ ...sharedScenario, province: 'AB' }));
+
+    expect(defaultRes.province).toBe('QC');
+    expect(defaultRes.pensionLabel).toBe('QPP (RRQ)');
+    expect(qcRes.province).toBe('QC');
+    expect(qcRes.pensionLabel).toBe('QPP (RRQ)');
+    expect(onRes.province).toBe('ON');
+    expect(onRes.pensionLabel).toBe('CPP');
+    expect(bcRes.province).toBe('BC');
+    expect(bcRes.pensionLabel).toBe('CPP');
+    expect(abRes.province).toBe('AB');
+    expect(abRes.pensionLabel).toBe('CPP');
+
+    // Year-0 estimated tax aligns with estimateAnnualIncomeTax for each province
+    for (const [prov, res] of [
+      ['QC', qcRes],
+      ['ON', onRes],
+      ['BC', bcRes],
+      ['AB', abRes],
+    ] as const) {
+      const expectedYear0Tax = estimateAnnualIncomeTax(res.rows[0].taxableIncomeReal, prov).totalTax;
+      expect(res.rows[0].estimatedTaxReal).toBeCloseTo(expectedYear0Tax, 1);
+    }
+
+    // ON, BC, and AB have materially lower income tax than QC at ~$75k RRSP drawdown
+    expect(onRes.rows[0].estimatedTaxReal).toBeLessThan(qcRes.rows[0].estimatedTaxReal);
+    expect(bcRes.rows[0].estimatedTaxReal).toBeLessThan(qcRes.rows[0].estimatedTaxReal);
+    expect(abRes.rows[0].estimatedTaxReal).toBeLessThan(qcRes.rows[0].estimatedTaxReal);
+    expect(onRes.totalTaxesPaidReal).toBeLessThan(qcRes.totalTaxesPaidReal);
+    expect(bcRes.totalTaxesPaidReal).toBeLessThan(qcRes.totalTaxesPaidReal);
+    expect(abRes.totalTaxesPaidReal).toBeLessThan(qcRes.totalTaxesPaidReal);
+
+    // Lower tax provinces preserve more ending capital
+    expect(onRes.endingTotalReal).toBeGreaterThan(qcRes.endingTotalReal);
+    expect(bcRes.endingTotalReal).toBeGreaterThan(qcRes.endingTotalReal);
+
+    // Custom flat mode still emits dynamic province & pensionLabel while honoring customTaxRatePct
+    const flatBc = runPostRetirementSimulation(
+      baseInputs({
+        ...sharedScenario,
+        province: 'BC',
+        taxMode: 'custom_flat',
+        customTaxRatePct: 20,
+      }),
+    );
+    expect(flatBc.province).toBe('BC');
+    expect(flatBc.pensionLabel).toBe('CPP');
+    expect(flatBc.rows[0].effectiveTaxRatePct).toBe(20);
   });
 });

@@ -1,6 +1,18 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FocusEvent,
+  type ReactNode,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { Info } from 'lucide-react';
+import type { BudgetSplitConfig } from '@shared/types/finance';
+import { useOptionalApp } from '../../context/AppContext';
+import { DEFAULT_BUDGET_SPLIT, formatSplitLabel } from '../../utils/budgetSplit';
 import './InfoTooltip.css';
 
 export interface InfoTooltipItem {
@@ -9,33 +21,37 @@ export interface InfoTooltipItem {
   dotColor?: string;
 }
 
-export const BUCKET_TOOLTIP_ITEMS: InfoTooltipItem[] = [
-  {
-    label: 'Needs (50% target)',
-    dotColor: 'var(--benchmark)',
-    description: 'Essential living costs like housing, groceries, utilities, transit, and healthcare.',
-  },
-  {
-    label: 'Wants (30% target)',
-    dotColor: 'var(--warning)',
-    description: 'Discretionary lifestyle spending such as dining out, travel, shopping, and entertainment.',
-  },
-  {
-    label: 'Savings (20% target)',
-    dotColor: 'var(--positive)',
-    description: 'Contributions to savings goals, emergency reserves, TFSA/RRSP/FHSA, and investments.',
-  },
-  {
-    label: 'Income',
-    dotColor: 'var(--accent-primary)',
-    description: 'Paycheques, dividends, and other incoming cash flow.',
-  },
-  {
-    label: 'Transfer',
-    dotColor: 'var(--text-muted)',
-    description: 'Internal money movement between your own accounts (excluded from spending & income).',
-  },
-];
+export function buildBucketTooltipItems(split: BudgetSplitConfig = DEFAULT_BUDGET_SPLIT): InfoTooltipItem[] {
+  return [
+    {
+      label: `Needs (${split.needs}% target)`,
+      dotColor: 'var(--benchmark)',
+      description: 'Essential living costs like housing, groceries, utilities, transit, and healthcare.',
+    },
+    {
+      label: `Wants (${split.wants}% target)`,
+      dotColor: 'var(--warning)',
+      description: 'Discretionary lifestyle spending such as dining out, travel, shopping, and entertainment.',
+    },
+    {
+      label: `Savings (${split.savings}% target)`,
+      dotColor: 'var(--positive)',
+      description: 'Contributions to savings goals, emergency reserves, TFSA/RRSP/FHSA, and investments.',
+    },
+    {
+      label: 'Income',
+      dotColor: 'var(--accent-primary)',
+      description: 'Paycheques, dividends, and other incoming cash flow.',
+    },
+    {
+      label: 'Transfer',
+      dotColor: 'var(--text-muted)',
+      description: 'Internal money movement between your own accounts (excluded from spending & income).',
+    },
+  ];
+}
+
+export const BUCKET_TOOLTIP_ITEMS: InfoTooltipItem[] = buildBucketTooltipItems(DEFAULT_BUDGET_SPLIT);
 
 export const TRANSFER_TOOLTIP_ITEMS: InfoTooltipItem[] = [
   {
@@ -102,14 +118,78 @@ export function InfoTooltip({
   align = 'left',
   placement = 'bottom',
 }: InfoTooltipProps) {
+  const app = useOptionalApp();
+  const budgetSplit = app?.budgetSplit ?? DEFAULT_BUDGET_SPLIT;
+
+  const resolvedItems = useMemo(() => {
+    if (!items || items.length === 0) return items;
+    const dynamicBuckets = buildBucketTooltipItems(budgetSplit);
+    const splitCompact = formatSplitLabel(budgetSplit).replace(/ \/ /g, '/');
+    return items.map((item) => {
+      if (item === BUCKET_TOOLTIP_ITEMS[0]) return dynamicBuckets[0];
+      if (item === BUCKET_TOOLTIP_ITEMS[1]) return dynamicBuckets[1];
+      if (item === BUCKET_TOOLTIP_ITEMS[2]) return dynamicBuckets[2];
+      if (item === BUCKET_TOOLTIP_ITEMS[3]) return dynamicBuckets[3];
+      if (item === BUCKET_TOOLTIP_ITEMS[4]) return dynamicBuckets[4];
+      if (item === TRANSFER_TOOLTIP_ITEMS[2]) {
+        return {
+          ...item,
+          description: `Regular income or expense transaction included in your budget, cash-flow, and ${splitCompact} calculations.`,
+        };
+      }
+      return item;
+    });
+  }, [budgetSplit, items]);
+
   const [visible, setVisible] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const popupRef = useRef<HTMLDivElement | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
     top: 0,
     left: 0,
     ready: false,
   });
+
+  const clearCloseTimer = useCallback(() => {
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  }, []);
+
+  const openTooltip = useCallback(() => {
+    clearCloseTimer();
+    setVisible(true);
+  }, [clearCloseTimer]);
+
+  const scheduleClose = useCallback(() => {
+    clearCloseTimer();
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setVisible(false);
+    }, 140);
+  }, [clearCloseTimer]);
+
+  useEffect(() => {
+    return () => {
+      clearCloseTimer();
+    };
+  }, [clearCloseTimer]);
+
+  const handleBlur = useCallback(
+    (event: FocusEvent<HTMLElement>) => {
+      const nextTarget = event.relatedTarget as Node | null;
+      if (
+        nextTarget &&
+        (triggerRef.current?.contains(nextTarget) || popupRef.current?.contains(nextTarget))
+      ) {
+        return;
+      }
+      scheduleClose();
+    },
+    [scheduleClose],
+  );
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current;
@@ -154,18 +234,39 @@ export function InfoTooltip({
       return;
     }
     updatePosition();
-  }, [visible, updatePosition, title, description, items]);
+  }, [visible, updatePosition, title, description, resolvedItems]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!visible) return undefined;
     const handleScrollOrResize = () => updatePosition();
+    const handleOutsideClick = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (triggerRef.current?.contains(target) || popupRef.current?.contains(target))
+      ) {
+        return;
+      }
+      clearCloseTimer();
+      setVisible(false);
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        clearCloseTimer();
+        setVisible(false);
+      }
+    };
     window.addEventListener('scroll', handleScrollOrResize, true);
     window.addEventListener('resize', handleScrollOrResize);
+    window.addEventListener('mousedown', handleOutsideClick);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('scroll', handleScrollOrResize, true);
       window.removeEventListener('resize', handleScrollOrResize);
+      window.removeEventListener('mousedown', handleOutsideClick);
+      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [visible, updatePosition]);
+  }, [visible, updatePosition, clearCloseTimer]);
 
   return (
     <span className="info-tooltip-wrap">
@@ -173,16 +274,18 @@ export function InfoTooltip({
         ref={triggerRef}
         type="button"
         className="info-tooltip-trigger"
+        data-no-blur-gate="true"
         aria-label={ariaLabel}
         aria-expanded={visible}
         onClick={(e) => {
           e.stopPropagation();
+          clearCloseTimer();
           setVisible((prev) => !prev);
         }}
-        onMouseEnter={() => setVisible(true)}
-        onMouseLeave={() => setVisible(false)}
-        onFocus={() => setVisible(true)}
-        onBlur={() => setVisible(false)}
+        onMouseEnter={openTooltip}
+        onMouseLeave={scheduleClose}
+        onFocus={openTooltip}
+        onBlur={handleBlur}
       >
         <Info size={14} />
       </button>
@@ -191,19 +294,24 @@ export function InfoTooltip({
         ? createPortal(
             <div
               ref={popupRef}
-              className="info-tooltip-popup"
+              className="info-tooltip-popup info-tooltip-popover"
               role="tooltip"
               style={{
                 top: coords.top,
                 left: coords.left,
                 visibility: coords.ready ? 'visible' : 'hidden',
+                pointerEvents: 'auto',
               }}
+              onMouseEnter={openTooltip}
+              onMouseLeave={scheduleClose}
+              onBlur={handleBlur}
+              onClick={(e) => e.stopPropagation()}
             >
               {title ? <div className="info-tooltip-title">{title}</div> : null}
               {description ? <div className="info-tooltip-item-desc">{description}</div> : null}
-              {items && items.length > 0 ? (
+              {resolvedItems && resolvedItems.length > 0 ? (
                 <div className="info-tooltip-list">
-                  {items.map((item) => (
+                  {resolvedItems.map((item) => (
                     <div key={item.label} className="info-tooltip-item">
                       <span className="info-tooltip-item-label">
                         {item.dotColor ? (
@@ -226,3 +334,4 @@ export function InfoTooltip({
     </span>
   );
 }
+

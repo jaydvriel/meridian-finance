@@ -7,9 +7,10 @@ import {
   type DragEvent,
   type FormEvent,
 } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   Copy,
   ExternalLink,
@@ -26,6 +27,7 @@ import {
   Trash2,
   Unplug,
   Upload,
+  X,
 } from 'lucide-react';
 import type {
   AutoSyncStatusResponse,
@@ -33,6 +35,7 @@ import type {
   CredentialsStatusResponse,
   DashboardAccountSummary,
   DashboardRegisteredRoomSummary,
+  ImportConfirmResponse,
   PlaidLinkTokenResponse,
   SaveCredentialsRequest,
   UpdateAccountRequest,
@@ -49,29 +52,46 @@ import type {
   ImportRow,
   ImportSourceType,
   RegisteredAccountType,
+  RegisteredYtdMode,
 } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
   EmptyState,
+  InstitutionLinkButton,
+  KpiCard,
   Modal,
   MoneyText,
+  PageBackButton,
   SegmentedControl,
   StatusBadge,
   type SegmentedOption,
   type StatusTone,
-  PageBackButton,
 } from '../components/ui';
 import {
+  formatCurrency,
   formatDate,
   formatPct,
   getBucketLabel,
   getSubtypeLabel,
 } from '../utils/format';
+import { resolveInstitutionLinks } from '../utils/institutions';
+import {
+  buildAccountsHref,
+  buildBankingHref,
+  buildInvestmentsHref,
+  buildOverviewHref,
+  buildPlannerHref,
+  buildSettingsHref,
+  buildStocksHref,
+  buildTransactionHref,
+  buildTransactionsHref,
+} from '../utils/navigation';
 import './AccountsPage.css';
 
 type AccountsTab = 'accounts' | 'sync' | 'import';
 type ImportSourceOption = 'auto' | ImportSourceType;
+type GroupFilter = 'assets' | 'liabilities';
 
 interface PlaidLinkHandler {
   open: () => void;
@@ -95,31 +115,37 @@ const ACCOUNT_CLASS_GROUPS: Array<{
   accountClass: AccountClass;
   title: string;
   subtitle: string;
+  groupKind: GroupFilter;
 }> = [
   {
     accountClass: 'banking',
     title: 'Banking',
     subtitle: 'Chequing and high-interest savings accounts',
+    groupKind: 'assets',
   },
   {
     accountClass: 'credit',
     title: 'Credit Cards',
     subtitle: 'Revolving cards and credit lines',
+    groupKind: 'liabilities',
   },
   {
     accountClass: 'investment',
     title: 'Investments & NBDB',
     subtitle: 'Registered and non-registered brokerage accounts',
+    groupKind: 'assets',
   },
   {
     accountClass: 'liability',
     title: 'Loans & Liabilities',
     subtitle: 'Mortgages, auto loans, and term debt',
+    groupKind: 'liabilities',
   },
   {
     accountClass: 'asset',
     title: 'Custom Assets',
     subtitle: 'Real estate and non-custodial assets',
+    groupKind: 'assets',
   },
 ];
 
@@ -176,6 +202,38 @@ const SOURCE_LABELS: Record<DataSource, string> = {
   seed: 'Demo Seed',
 };
 
+const YTD_MODE_OPTIONS: ReadonlyArray<SegmentedOption<RegisteredYtdMode>> = [
+  { value: 'auto', label: 'Auto from activities' },
+  { value: 'manual', label: 'Manual override' },
+];
+
+const VALID_ACCOUNT_CLASSES = new Set<AccountClass>([
+  'banking',
+  'credit',
+  'investment',
+  'liability',
+  'asset',
+]);
+
+const VALID_IMPORT_SOURCES = new Set<ImportSourceType>([
+  'nbc_csv',
+  'nbc_ofx',
+  'nbdb_csv',
+  'generic_csv',
+]);
+
+function isValidAccountClass(raw: string | null): raw is AccountClass {
+  return raw !== null && VALID_ACCOUNT_CLASSES.has(raw as AccountClass);
+}
+
+function isValidImportSource(raw: string | null): raw is ImportSourceType {
+  return raw !== null && VALID_IMPORT_SOURCES.has(raw as ImportSourceType);
+}
+
+function isRegisteredRoomType(raw: string | null): raw is RegisteredAccountType {
+  return raw === 'tfsa' || raw === 'rrsp' || raw === 'fhsa';
+}
+
 function connectionStatusMeta(status: ConnectionStatus): { tone: StatusTone; label: string } {
   switch (status) {
     case 'connected':
@@ -188,6 +246,13 @@ function connectionStatusMeta(status: ConnectionStatus): { tone: StatusTone; lab
     default:
       return { tone: 'neutral', label: 'Disconnected' };
   }
+}
+
+function getAccountPrimaryHref(acc: DashboardAccountSummary): string {
+  if (acc.accountClass === 'investment') {
+    return buildInvestmentsHref({ accountId: acc.id });
+  }
+  return buildTransactionsHref({ accountId: acc.id });
 }
 
 async function readStatementFileText(file: File): Promise<string> {
@@ -227,25 +292,89 @@ function loadPlaidLinkScript(): Promise<void> {
 }
 
 export function AccountsPage() {
-  const { workspace, refreshKey, fxRate, fhsaEligible, refreshAll, notify } = useApp();
+  const { workspace, refreshKey, fxRate, fhsaEligible, bumpRefresh, notify } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const navigate = useNavigate();
 
   const rawTab = searchParams.get('tab');
   const activeTab: AccountsTab =
     rawTab === 'sync' || rawTab === 'import' ? rawTab : 'accounts';
-  const focusedConnectionId = searchParams.get('connectionId');
+
+  const paramConnectionId = searchParams.get('connectionId')?.trim() || null;
+  const focusedConnectionId = activeTab === 'sync' ? paramConnectionId : null;
+  const accountConnectionFilter = activeTab === 'accounts' ? paramConnectionId : null;
+
+  const rawClassParam = searchParams.get('class');
+  const classFilter: AccountClass | null =
+    activeTab === 'accounts' &&
+    searchParams.get('add') !== '1' &&
+    isValidAccountClass(rawClassParam)
+      ? rawClassParam
+      : null;
+
+  const rawGroupParam = searchParams.get('group');
+  const groupFilter: GroupFilter | null =
+    activeTab === 'accounts' && (rawGroupParam === 'assets' || rawGroupParam === 'liabilities')
+      ? rawGroupParam
+      : null;
+
+  const rawStatusParam = searchParams.get('status');
+  const syncStatusFilter: ConnectionStatus | null =
+    activeTab === 'sync' &&
+    (rawStatusParam === 'connected' ||
+      rawStatusParam === 'needs_reauth' ||
+      rawStatusParam === 'error')
+      ? rawStatusParam
+      : null;
+
+  const rawProviderParam = searchParams.get('provider');
+  const syncProviderFilter: 'plaid' | 'snaptrade' | null =
+    activeTab === 'sync' && (rawProviderParam === 'plaid' || rawProviderParam === 'snaptrade')
+      ? rawProviderParam
+      : null;
+
+  const targetAccountId =
+    activeTab === 'accounts' ? searchParams.get('accountId')?.trim() || null : null;
+  const paramSection = searchParams.get('section')?.trim() || null;
+  const paramRoom = searchParams.get('room')?.trim() || null;
+  const targetRoomType: RegisteredAccountType | null = isRegisteredRoomType(paramRoom)
+    ? paramRoom
+    : null;
+  const hasRoomsHash = location.hash === '#registered-rooms';
 
   const handleTabChange = useCallback(
     (nextTab: AccountsTab) => {
       const next = new URLSearchParams(searchParams);
       next.set('tab', nextTab);
       next.delete('add');
+      next.delete('editAccountId');
+      next.delete('editRoom');
       if (nextTab !== 'sync') {
+        next.delete('status');
+        next.delete('provider');
+      }
+      if (nextTab !== 'accounts') {
+        next.delete('class');
+        next.delete('group');
+        next.delete('section');
+        next.delete('room');
+      }
+      if (nextTab === 'accounts' && activeTab === 'sync') {
         next.delete('connectionId');
       }
-      setSearchParams(next);
+      if (nextTab !== 'import') {
+        next.delete('source');
+        if (nextTab === 'sync') {
+          next.delete('accountId');
+        }
+      }
+      if (nextTab === 'import') {
+        next.delete('connectionId');
+      }
+      setSearchParams(next, { replace: true });
     },
-    [searchParams, setSearchParams],
+    [activeTab, searchParams, setSearchParams],
   );
 
   // Core Data State
@@ -255,7 +384,69 @@ export function AccountsPage() {
   const [credentials, setCredentials] = useState<CredentialsStatusResponse | null>(null);
   const [effectiveFx, setEffectiveFx] = useState<number>(fxRate);
   const [loading, setLoading] = useState(true);
-  const [showHidden, setShowHidden] = useState(false);
+  const [showHidden, setShowHidden] = useState<boolean>(
+    () => searchParams.get('showHidden') === '1',
+  );
+
+  // Sync showHidden from URL param when explicitly provided
+  const paramShowHidden = searchParams.get('showHidden') === '1';
+  const lastAppliedShowHiddenRef = useRef(paramShowHidden);
+  useEffect(() => {
+    if (paramShowHidden !== lastAppliedShowHiddenRef.current) {
+      lastAppliedShowHiddenRef.current = paramShowHidden;
+      setShowHidden(paramShowHidden);
+    }
+  }, [paramShowHidden]);
+
+  const toggleShowHidden = useCallback(
+    (forced?: boolean) => {
+      setShowHidden((prev) => {
+        const nextVal = forced !== undefined ? forced : !prev;
+        const next = new URLSearchParams(searchParams);
+        if (nextVal) {
+          next.set('showHidden', '1');
+        } else {
+          next.delete('showHidden');
+        }
+        lastAppliedShowHiddenRef.current = nextVal;
+        setSearchParams(next, { replace: true });
+        return nextVal;
+      });
+    },
+    [searchParams, setSearchParams],
+  );
+
+  // Smooth-scroll & highlight flash helper
+  const flashTimersRef = useRef<Map<Element, number>>(new Map());
+  const triggerFlash = useCallback(
+    (el: HTMLElement | null, block: ScrollLogicalPosition = 'center') => {
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block });
+      const prevTimer = flashTimersRef.current.get(el);
+      if (prevTimer !== undefined) {
+        window.clearTimeout(prevTimer);
+      }
+      el.classList.remove('highlight-flash');
+      void el.offsetWidth;
+      el.classList.add('highlight-flash');
+      const timer = window.setTimeout(() => {
+        el.classList.remove('highlight-flash');
+        flashTimersRef.current.delete(el);
+      }, 2100);
+      flashTimersRef.current.set(el, timer);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    const timers = flashTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   // Account Add / Edit Modal
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -288,6 +479,8 @@ export function AccountsPage() {
   const [roomCarryForward, setRoomCarryForward] = useState('0');
   const [roomYtdContributions, setRoomYtdContributions] = useState('0');
   const [roomYtdWithdrawals, setRoomYtdWithdrawals] = useState('0');
+  const [roomYtdMode, setRoomYtdMode] = useState<RegisteredYtdMode>('auto');
+  const [roomFallbackAutoYtd, setRoomFallbackAutoYtd] = useState(0);
   const [roomNotes, setRoomNotes] = useState('');
 
   // Live Sync Tab State
@@ -329,18 +522,19 @@ export function AccountsPage() {
   const [isDragOver, setIsDragOver] = useState(false);
   const [importFileName, setImportFileName] = useState('');
   const [importContent, setImportContent] = useState('');
-  const [importSource, setImportSource] = useState<ImportSourceOption>('auto');
-  const [importAccountId, setImportAccountId] = useState('');
+  const [importSource, setImportSource] = useState<ImportSourceOption>(() => {
+    const src = searchParams.get('source');
+    return isValidImportSource(src) ? src : 'auto';
+  });
+  const [importAccountId, setImportAccountId] = useState(
+    () => searchParams.get('accountId')?.trim() || '',
+  );
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewResult, setPreviewResult] = useState<ImportPreviewResult | null>(null);
   const [previewRows, setPreviewRows] = useState<ImportRow[]>([]);
   const [skipDuplicates, setSkipDuplicates] = useState(true);
   const [confirmingImport, setConfirmingImport] = useState(false);
-  const [lastImportReceipt, setLastImportReceipt] = useState<{
-    importedTransactions: number;
-    importedActivities: number;
-    skippedDuplicates: number;
-  } | null>(null);
+  const [lastImportReceipt, setLastImportReceipt] = useState<ImportConfirmResponse | null>(null);
 
   const fetchSeqRef = useRef(0);
   const fetchAllData = useCallback(async () => {
@@ -409,40 +603,98 @@ export function AccountsPage() {
     }
   }, [focusedConnectionId, plaidConnections, selectedUpdateConnId]);
 
+  // Scroll & highlight focused connection row or provider card in tab=sync
+  const lastSyncScrollRef = useRef<string>('');
   useEffect(() => {
-    if (activeTab !== 'sync' || !focusedConnectionId || loading) return;
-    if (!connections.some((c) => c.id === focusedConnectionId)) return;
-    const rowEl = document.getElementById(`sync-conn-${focusedConnectionId}`);
-    if (rowEl) {
-      rowEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (activeTab !== 'sync' || (!focusedConnectionId && !syncProviderFilter)) {
+      lastSyncScrollRef.current = '';
+      return;
     }
-  }, [activeTab, connections, focusedConnectionId, loading]);
+    if (loading) return;
+    if (focusedConnectionId && connections.some((c) => c.id === focusedConnectionId)) {
+      const key = `${workspace}:conn:${focusedConnectionId}`;
+      if (lastSyncScrollRef.current === key) return;
+      const rowEl = document.getElementById(`sync-conn-${focusedConnectionId}`);
+      if (rowEl) {
+        lastSyncScrollRef.current = key;
+        triggerFlash(rowEl, 'center');
+      }
+      return;
+    }
+    if (syncProviderFilter) {
+      const key = `${workspace}:provider:${syncProviderFilter}`;
+      if (lastSyncScrollRef.current === key) return;
+      const cardEl = document.getElementById(
+        syncProviderFilter === 'plaid' ? 'sync-plaid-card' : 'sync-snaptrade-card',
+      );
+      if (cardEl) {
+        lastSyncScrollRef.current = key;
+        triggerFlash(cardEl, 'start');
+      }
+    }
+  }, [
+    activeTab,
+    connections,
+    focusedConnectionId,
+    loading,
+    syncProviderFilter,
+    triggerFlash,
+    workspace,
+  ]);
 
-  // Default importAccountId if empty
+  // Sync ?source= and ?accountId= for tab=import
+  const paramImportSource = activeTab === 'import' ? searchParams.get('source') : null;
+  const lastAppliedSourceRef = useRef<string | null>(null);
   useEffect(() => {
-    if (accounts.length > 0 && !accounts.some((a) => a.id === importAccountId)) {
+    if (activeTab !== 'import') {
+      lastAppliedSourceRef.current = null;
+      return;
+    }
+    if (paramImportSource !== lastAppliedSourceRef.current) {
+      lastAppliedSourceRef.current = paramImportSource;
+      if (isValidImportSource(paramImportSource)) {
+        setImportSource(paramImportSource);
+      }
+    }
+  }, [activeTab, paramImportSource]);
+
+  const paramImportAccountId = activeTab === 'import' ? searchParams.get('accountId')?.trim() || null : null;
+  const lastAppliedImportAccRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (accounts.length === 0) return;
+    if (activeTab === 'import' && paramImportAccountId && paramImportAccountId !== lastAppliedImportAccRef.current) {
+      if (accounts.some((a) => a.id === paramImportAccountId)) {
+        lastAppliedImportAccRef.current = paramImportAccountId;
+        setImportAccountId(paramImportAccountId);
+        return;
+      }
+    }
+    if (!accounts.some((a) => a.id === importAccountId)) {
       setImportAccountId(accounts[0].id);
     }
-  }, [accounts, importAccountId]);
+  }, [accounts, activeTab, importAccountId, paramImportAccountId]);
 
-  const openAddAccountModal = useCallback((forImport = false) => {
-    setEditingAccount(null);
-    setAccountReturnToImport(forImport);
-    setAccInstitution('National Bank of Canada');
-    setAccName('');
-    setAccMask('');
-    setAccClass('banking');
-    setAccSubtype('chequing');
-    setAccCurrency('CAD');
-    setAccBalance('');
-    setAccCreditLimit('');
-    setAccApr('');
-    setAccMinPayment('');
-    setAccHidden(false);
-    setAccountModalOpen(true);
-  }, []);
+  const openAddAccountModal = useCallback(
+    (forImport = false, initialClass: AccountClass = 'banking') => {
+      setEditingAccount(null);
+      setAccountReturnToImport(forImport);
+      setAccInstitution('National Bank of Canada');
+      setAccName('');
+      setAccMask('');
+      setAccClass(initialClass);
+      setAccSubtype(DEFAULT_SUBTYPE_BY_CLASS[initialClass]);
+      setAccCurrency('CAD');
+      setAccBalance('');
+      setAccCreditLimit('');
+      setAccApr('');
+      setAccMinPayment('');
+      setAccHidden(false);
+      setAccountModalOpen(true);
+    },
+    [],
+  );
 
-  const openEditAccountModal = (acc: DashboardAccountSummary) => {
+  const openEditAccountModal = useCallback((acc: DashboardAccountSummary) => {
     setEditingAccount(acc);
     setAccountReturnToImport(false);
     setAccInstitution(acc.institution);
@@ -457,17 +709,40 @@ export function AccountsPage() {
     setAccMinPayment(acc.minimumPayment !== null ? String(acc.minimumPayment) : '');
     setAccHidden(acc.isHidden);
     setAccountModalOpen(true);
-  };
+  }, []);
 
-  // Support optional ?add=1 query param
+  // Support ?add=1 (works regardless of initial tab, plus optional ?class= prefill)
   useEffect(() => {
-    if (searchParams.get('add') === '1' && activeTab === 'accounts') {
-      openAddAccountModal(false);
+    if (searchParams.get('add') === '1') {
+      const rawCls = searchParams.get('class');
+      const initialClass = isValidAccountClass(rawCls) ? rawCls : 'banking';
+      openAddAccountModal(false, initialClass);
       const next = new URLSearchParams(searchParams);
       next.delete('add');
+      if (rawCls) next.delete('class');
+      next.set('tab', 'accounts');
       setSearchParams(next, { replace: true });
     }
-  }, [activeTab, openAddAccountModal, searchParams, setSearchParams]);
+  }, [openAddAccountModal, searchParams, setSearchParams]);
+
+  // Support ?editAccountId= auto-opening edit modal once accounts load
+  useEffect(() => {
+    if (loading || accounts.length === 0) return;
+    const editId = searchParams.get('editAccountId')?.trim();
+    if (!editId) return;
+    const target = accounts.find((a) => a.id === editId);
+    const next = new URLSearchParams(searchParams);
+    next.delete('editAccountId');
+    if (target) {
+      if (activeTab !== 'accounts') {
+        next.set('tab', 'accounts');
+      }
+      openEditAccountModal(target);
+    } else {
+      notify('Account not found in this workspace.', 'warning');
+    }
+    setSearchParams(next, { replace: true });
+  }, [accounts, activeTab, loading, notify, openEditAccountModal, searchParams, setSearchParams]);
 
   const handleSaveAccount = async (e: FormEvent) => {
     e.preventDefault();
@@ -537,7 +812,8 @@ export function AccountsPage() {
         }
       }
       setAccountModalOpen(false);
-      await refreshAll();
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save account', 'error');
     } finally {
@@ -552,7 +828,8 @@ export function AccountsPage() {
         acc.isHidden ? `${acc.name} shown on dashboard` : `${acc.name} hidden from totals`,
         'info',
       );
-      await refreshAll();
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to update account visibility', 'error');
     }
@@ -565,7 +842,8 @@ export function AccountsPage() {
       await api.accounts.remove(deleteTarget.id);
       notify(`Deleted ${deleteTarget.name}`, 'success');
       setDeleteTarget(null);
-      await refreshAll();
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to delete account', 'error');
     } finally {
@@ -598,6 +876,9 @@ export function AccountsPage() {
         carryForwardRoom: 0,
         ytdContributions: 0,
         ytdWithdrawals: 0,
+        ytdMode: 'auto',
+        autoYtdContributions: 0,
+        accountIds: [],
         notes: null,
         updatedAt: '',
         totalRoom: fallbackAnnual,
@@ -608,32 +889,92 @@ export function AccountsPage() {
     });
   }, [registeredRooms, selectedTaxYear, workspace, fhsaEligible]);
 
-  const openEditRoomModal = (room: DashboardRegisteredRoomSummary) => {
+  const openEditRoomModal = useCallback((room: DashboardRegisteredRoomSummary) => {
     setRoomType(room.accountType);
     setRoomTaxYear(String(room.taxYear));
     setRoomAnnualLimit(String(room.annualLimit));
     setRoomCarryForward(String(room.carryForwardRoom));
     setRoomYtdContributions(String(room.ytdContributions));
     setRoomYtdWithdrawals(String(room.ytdWithdrawals));
+    setRoomYtdMode(room.ytdMode === 'manual' ? 'manual' : 'auto');
+    setRoomFallbackAutoYtd(room.autoYtdContributions ?? 0);
     setRoomNotes(room.notes ?? '');
     setRoomModalOpen(true);
-  };
+  }, []);
+
+  // Support ?editRoom=tfsa|rrsp|fhsa auto-opening edit room modal once loaded
+  useEffect(() => {
+    if (loading) return;
+    const rawEditRoom = searchParams.get('editRoom')?.trim() || null;
+    if (!isRegisteredRoomType(rawEditRoom)) return;
+    const existing =
+      registeredRooms.find((r) => r.taxYear === selectedTaxYear && r.accountType === rawEditRoom) ??
+      registeredRooms.find((r) => r.accountType === rawEditRoom);
+    const fallbackAnnual = rawEditRoom === 'tfsa' ? 7000 : rawEditRoom === 'fhsa' ? 8000 : 0;
+    const roomToOpen: DashboardRegisteredRoomSummary = existing ?? {
+      id: `placeholder-${selectedTaxYear}-${rawEditRoom}`,
+      workspace,
+      taxYear: selectedTaxYear,
+      accountType: rawEditRoom,
+      annualLimit: fallbackAnnual,
+      carryForwardRoom: 0,
+      ytdContributions: 0,
+      ytdWithdrawals: 0,
+      ytdMode: 'auto',
+      autoYtdContributions: 0,
+      accountIds: [],
+      notes: null,
+      updatedAt: '',
+      totalRoom: fallbackAnnual,
+      remainingRoom: fallbackAnnual,
+      utilizationPct: 0,
+    };
+    const next = new URLSearchParams(searchParams);
+    next.delete('editRoom');
+    if (activeTab !== 'accounts') {
+      next.set('tab', 'accounts');
+    }
+    openEditRoomModal(roomToOpen);
+    setSearchParams(next, { replace: true });
+  }, [
+    activeTab,
+    loading,
+    openEditRoomModal,
+    registeredRooms,
+    searchParams,
+    selectedTaxYear,
+    setSearchParams,
+    workspace,
+  ]);
+
+  const modalAutoYtd = useMemo(() => {
+    const yr = Math.round(Number(roomTaxYear));
+    const found = registeredRooms.find(
+      (r) => r.taxYear === yr && r.accountType === roomType,
+    );
+    return found?.autoYtdContributions ?? roomFallbackAutoYtd;
+  }, [registeredRooms, roomFallbackAutoYtd, roomTaxYear, roomType]);
 
   const roomPreview = useMemo(() => {
     const annual = Math.max(0, Number(roomAnnualLimit) || 0);
     const carry = Math.max(0, Number(roomCarryForward) || 0);
-    const ytd = Math.max(0, Number(roomYtdContributions) || 0);
+    const manualOrFallbackYtd = Math.max(0, Number(roomYtdContributions) || 0);
+    const effectiveYtd =
+      roomYtdMode === 'auto' && modalAutoYtd > 0 ? modalAutoYtd : manualOrFallbackYtd;
     const total = annual + carry;
-    const remaining = Math.max(0, total - ytd);
-    return { total, remaining };
-  }, [roomAnnualLimit, roomCarryForward, roomYtdContributions]);
+    const remaining = total - effectiveYtd;
+    return { total, remaining, effectiveYtd };
+  }, [modalAutoYtd, roomAnnualLimit, roomCarryForward, roomYtdContributions, roomYtdMode]);
 
   const handleSaveRoom = async (e: FormEvent) => {
     e.preventDefault();
     const taxYearNum = Math.round(Number(roomTaxYear));
     const annualNum = Number(roomAnnualLimit);
     const carryNum = Number(roomCarryForward);
-    const ytdContribNum = Number(roomYtdContributions);
+    const ytdContribNum =
+      roomYtdMode === 'auto' && modalAutoYtd > 0
+        ? modalAutoYtd
+        : Number(roomYtdContributions);
     const ytdWithdrawNum = Number(roomYtdWithdrawals);
 
     if (!Number.isInteger(taxYearNum) || taxYearNum < 2009 || taxYearNum > 2100) {
@@ -658,6 +999,7 @@ export function AccountsPage() {
         carryForwardRoom: carryNum,
         ytdContributions: ytdContribNum,
         ytdWithdrawals: ytdWithdrawNum,
+        ytdMode: roomYtdMode,
         notes: roomNotes.trim() || null,
       };
       const res = await api.accounts.upsertRegisteredRoom(req);
@@ -665,7 +1007,8 @@ export function AccountsPage() {
       setSelectedTaxYear(taxYearNum);
       setRoomModalOpen(false);
       notify(`Saved ${roomType.toUpperCase()} room for ${taxYearNum}`, 'success');
-      await refreshAll();
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save contribution room', 'error');
     } finally {
@@ -681,6 +1024,15 @@ export function AccountsPage() {
         (acc.subtype === 'fhsa' || acc.name.toLowerCase().includes('fhsa'))),
     [fhsaEligible],
   );
+
+  // Auto-reveal hidden accounts if deep-linked directly to a hidden accountId
+  useEffect(() => {
+    if (!targetAccountId || showHidden || accounts.length === 0) return;
+    const match = accounts.find((a) => a.id === targetAccountId);
+    if (match && isAccountHidden(match)) {
+      setShowHidden(true);
+    }
+  }, [accounts, isAccountHidden, showHidden, targetAccountId]);
 
   const visibleAccounts = useMemo(
     () => (showHidden ? accounts : accounts.filter((a) => !isAccountHidden(a))),
@@ -709,14 +1061,202 @@ export function AccountsPage() {
   }, [accounts, isAccountHidden]);
 
   const groupedAccounts = useMemo(() => {
-    return ACCOUNT_CLASS_GROUPS.map((group) => {
-      const items = visibleAccounts.filter((a) => a.accountClass === group.accountClass);
-      const groupTotalCad = items.reduce((sum, a) => sum + a.totalValueCad, 0);
-      return { ...group, items, groupTotalCad };
-    }).filter((g) => g.items.length > 0);
-  }, [visibleAccounts]);
+    return ACCOUNT_CLASS_GROUPS.filter((group) => {
+      if (classFilter && group.accountClass !== classFilter) return false;
+      if (groupFilter && group.groupKind !== groupFilter) return false;
+      return true;
+    })
+      .map((group) => {
+        const items = visibleAccounts.filter((a) => {
+          if (a.accountClass !== group.accountClass) return false;
+          if (accountConnectionFilter && a.connectionId !== accountConnectionFilter) return false;
+          return true;
+        });
+        const groupTotalCad = items.reduce((sum, a) => sum + a.totalValueCad, 0);
+        return { ...group, items, groupTotalCad };
+      })
+      .filter((g) => g.items.length > 0);
+  }, [accountConnectionFilter, classFilter, groupFilter, visibleAccounts]);
+
+  const filterConnectionName = useMemo(() => {
+    if (!accountConnectionFilter) return null;
+    return (
+      connections.find((c) => c.id === accountConnectionFilter)?.institutionName ??
+      accountConnectionFilter
+    );
+  }, [accountConnectionFilter, connections]);
+
+  const filteredConnections = useMemo(() => {
+    return connections.filter((c) => {
+      if (syncStatusFilter && c.status !== syncStatusFilter) return false;
+      if (syncProviderFilter && c.provider !== syncProviderFilter) return false;
+      return true;
+    });
+  }, [connections, syncProviderFilter, syncStatusFilter]);
+
+  const hasActiveAccountFilter = Boolean(
+    classFilter || groupFilter || accountConnectionFilter,
+  );
+
+  const clearAccountFilterParam = useCallback(
+    (key: 'class' | 'group' | 'connectionId') => {
+      const next = new URLSearchParams(searchParams);
+      next.delete(key);
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+
+  const clearAllAccountFilters = useCallback(() => {
+    const next = new URLSearchParams(searchParams);
+    next.delete('class');
+    next.delete('group');
+    next.delete('connectionId');
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams]);
+
+  const handleGroupKpiClick = useCallback(
+    (group: GroupFilter) => {
+      const next = new URLSearchParams(searchParams);
+      if (groupFilter === group) {
+        next.delete('group');
+      } else {
+        next.set('group', group);
+      }
+      next.delete('class');
+      setSearchParams(next, { replace: true });
+      window.setTimeout(() => {
+        triggerFlash(document.getElementById('accounts-ledger-groups'), 'start');
+      }, 40);
+    },
+    [groupFilter, searchParams, setSearchParams, triggerFlash],
+  );
+
+  const handleSetSyncStatusFilter = useCallback(
+    (status: ConnectionStatus | null) => {
+      const next = new URLSearchParams(searchParams);
+      if (status) {
+        next.set('status', status);
+      } else {
+        next.delete('status');
+      }
+      setSearchParams(next, { replace: true });
+    },
+    [searchParams, setSearchParams],
+  );
+
+  // Smooth-scroll & highlight target accountId, group, section=rooms, or room= on tab=accounts
+  const lastAccountTabScrollRef = useRef<string>('');
+  useEffect(() => {
+    const hasScrollTarget = Boolean(
+      targetAccountId || targetRoomType || paramSection === 'rooms' || hasRoomsHash || groupFilter,
+    );
+    if (activeTab !== 'accounts' || !hasScrollTarget) {
+      lastAccountTabScrollRef.current = '';
+      return;
+    }
+    if (loading) return;
+
+    if (targetAccountId && accounts.length > 0) {
+      const key = `${workspace}:acc:${targetAccountId}`;
+      if (lastAccountTabScrollRef.current === key) return;
+      const el = document.getElementById(`account-row-${targetAccountId}`);
+      if (el) {
+        lastAccountTabScrollRef.current = key;
+        triggerFlash(el, 'center');
+      }
+      return;
+    }
+
+    if (targetRoomType) {
+      const key = `${workspace}:room:${targetRoomType}`;
+      if (lastAccountTabScrollRef.current === key) return;
+      const el = document.getElementById(`room-card-${targetRoomType}`);
+      if (el) {
+        lastAccountTabScrollRef.current = key;
+        triggerFlash(el, 'center');
+      }
+      return;
+    }
+
+    if (paramSection === 'rooms' || hasRoomsHash) {
+      const key = `${workspace}:rooms`;
+      if (lastAccountTabScrollRef.current === key) return;
+      const el = document.getElementById('registered-rooms');
+      if (el) {
+        lastAccountTabScrollRef.current = key;
+        triggerFlash(el, 'start');
+      }
+      return;
+    }
+
+    if (groupFilter) {
+      const key = `${workspace}:group:${groupFilter}`;
+      if (lastAccountTabScrollRef.current === key) return;
+      const el = document.getElementById('accounts-ledger-groups');
+      if (el) {
+        lastAccountTabScrollRef.current = key;
+        triggerFlash(el, 'start');
+      }
+    }
+  }, [
+    accounts.length,
+    activeTab,
+    groupFilter,
+    hasRoomsHash,
+    loading,
+    paramSection,
+    targetAccountId,
+    targetRoomType,
+    triggerFlash,
+    workspace,
+  ]);
 
   // Live Sync Handlers
+  const notifyPlaidSyncResult = useCallback(
+    (
+      institutionName: string,
+      res: {
+        accountsSynced: number;
+        transactionsSynced: number;
+        pendingReviewCount?: number;
+        dateRange?: { from: string; to: string } | null;
+      },
+    ) => {
+      const pendingCount = res.pendingReviewCount ?? 0;
+      if (pendingCount > 0) {
+        notify({
+          title: `${institutionName} synced`,
+          message: `${res.transactionsSynced} transaction${res.transactionsSynced === 1 ? '' : 's'} synced (${pendingCount} pending review)`,
+          tone: 'success',
+          actionLabel: 'Review New Items',
+          actionTo: buildTransactionsHref({ review: true }),
+        });
+      } else if (res.transactionsSynced > 0) {
+        notify({
+          title: `${institutionName} synced`,
+          message: `${res.transactionsSynced} transaction${res.transactionsSynced === 1 ? '' : 's'} synced across ${res.accountsSynced} account${res.accountsSynced === 1 ? '' : 's'}`,
+          tone: 'success',
+          actionLabel: 'View Transactions',
+          actionTo: buildTransactionsHref({
+            ...(res.dateRange?.from ? { from: res.dateRange.from } : {}),
+            ...(res.dateRange?.to ? { to: res.dateRange.to } : {}),
+            includeTransfers: true,
+          }),
+        });
+      } else {
+        notify({
+          title: `${institutionName} up to date`,
+          message: `Synced ${res.accountsSynced} account${res.accountsSynced === 1 ? '' : 's'}`,
+          tone: 'success',
+          actionLabel: 'Open Banking',
+          actionTo: buildBankingHref(),
+        });
+      }
+    },
+    [notify],
+  );
+
   const handleSavePlaidCreds = async (e: FormEvent) => {
     e.preventDefault();
     const payload: SaveCredentialsRequest = {
@@ -796,28 +1336,35 @@ export function AccountsPage() {
                     '2FA refresh did not complete. Please reconnect in Plaid Update Mode.',
                   tone: 'warning',
                   actionLabel: 'Open Account Sync',
-                  actionTo: `/accounts?tab=sync&connectionId=${encodeURIComponent(activeSession.connectionId)}`,
+                  actionTo: buildAccountsHref({
+                    tab: 'sync',
+                    connectionId: activeSession.connectionId,
+                  }),
                 });
+              } else {
+                notifyPlaidSyncResult(res.connection.institutionName, res);
               }
             } else {
-              await api.connections.exchangePlaidToken({
+              const res = await api.connections.exchangePlaidToken({
                 publicToken,
                 institutionId: metadata?.institution?.institution_id,
                 institutionName: metadata?.institution?.name || 'National Bank of Canada',
               });
+              notifyPlaidSyncResult(res.connection.institutionName, res);
             }
             setPlaidTokenSession(null);
-            await refreshAll();
+            await fetchAllData();
+            bumpRefresh();
           } catch (err) {
             notify({
               title: 'Account sync failed',
               message: err instanceof Error ? err.message : 'Plaid exchange/sync failed',
               tone: 'error',
               actionLabel: 'Open Account Sync',
-              actionTo:
-                activeSession.connectionId
-                  ? `/accounts?tab=sync&connectionId=${encodeURIComponent(activeSession.connectionId)}`
-                  : '/accounts?tab=sync',
+              actionTo: buildAccountsHref({
+                tab: 'sync',
+                connectionId: activeSession.connectionId,
+              }),
             });
           }
         },
@@ -873,21 +1420,23 @@ export function AccountsPage() {
     }
     setExchangingToken(true);
     try {
-      await api.connections.exchangePlaidToken({
+      const res = await api.connections.exchangePlaidToken({
         publicToken: publicTokenInput.trim(),
         institutionName: exchangeInstName.trim() || 'National Bank of Canada',
         institutionId: exchangeInstId.trim() || undefined,
       });
       setPublicTokenInput('');
       setPlaidTokenSession(null);
-      await refreshAll();
+      notifyPlaidSyncResult(res.connection.institutionName, res);
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify({
         title: 'Account sync failed',
         message: err instanceof Error ? err.message : 'Plaid token exchange failed',
         tone: 'error',
         actionLabel: 'Open Account Sync',
-        actionTo: '/accounts?tab=sync',
+        actionTo: buildAccountsHref({ tab: 'sync' }),
       });
     } finally {
       setExchangingToken(false);
@@ -911,7 +1460,7 @@ export function AccountsPage() {
 
   const handleSyncConnection = async (conn: ConnectionItem) => {
     setSyncingConnId(conn.id);
-    const syncLink = `/accounts?tab=sync&connectionId=${encodeURIComponent(conn.id)}`;
+    const syncLink = buildAccountsHref({ tab: 'sync', connectionId: conn.id });
     try {
       if (conn.provider === 'plaid') {
         const res = await api.connections.syncPlaid(conn.id);
@@ -924,11 +1473,21 @@ export function AccountsPage() {
             actionLabel: 'Open Account Sync',
             actionTo: syncLink,
           });
+        } else {
+          notifyPlaidSyncResult(res.connection.institutionName, res);
         }
       } else {
-        await api.connections.syncSnapTrade();
+        const res = await api.connections.syncSnapTrade();
+        notify({
+          title: `${res.connection?.institutionName || conn.institutionName} synced`,
+          message: `Updated ${res.holdingsSynced} holding${res.holdingsSynced === 1 ? '' : 's'} and ${res.activitiesSynced} activit${res.activitiesSynced === 1 ? 'y' : 'ies'}`,
+          tone: 'success',
+          actionLabel: 'View Investments',
+          actionTo: buildInvestmentsHref(),
+        });
       }
-      await refreshAll();
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify({
         title: `${conn.institutionName} failed to sync`,
@@ -945,12 +1504,21 @@ export function AccountsPage() {
   const handleSyncSnapTradeDirect = async () => {
     setSyncingConnId('snaptrade-direct');
     const snapConn = connections.find((c) => c.provider === 'snaptrade');
-    const syncLink = snapConn
-      ? `/accounts?tab=sync&connectionId=${encodeURIComponent(snapConn.id)}`
-      : '/accounts?tab=sync';
+    const syncLink = buildAccountsHref({
+      tab: 'sync',
+      connectionId: snapConn?.id,
+    });
     try {
-      await api.connections.syncSnapTrade();
-      await refreshAll();
+      const res = await api.connections.syncSnapTrade();
+      notify({
+        title: `${res.connection?.institutionName || 'NBDB'} synced`,
+        message: `Updated ${res.holdingsSynced} holding${res.holdingsSynced === 1 ? '' : 's'} and ${res.activitiesSynced} activit${res.activitiesSynced === 1 ? 'y' : 'ies'}`,
+        tone: 'success',
+        actionLabel: 'View Investments',
+        actionTo: buildInvestmentsHref(),
+      });
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify({
         title: 'NBDB failed to sync',
@@ -1004,9 +1572,16 @@ export function AccountsPage() {
       if (res.skipped && res.reason === 'NO_ELIGIBLE_CONNECTIONS') {
         notify('Connect National Bank or NBDB first to run Sync All.', 'info');
       } else if (res.skipped && res.reason === 'DEMO_WORKSPACE') {
-        notify('Switch to My Real Data to sync live bank & brokerage connections.', 'info');
+        notify({
+          title: 'Demo Mode active',
+          message: 'Switch to My Real Data to sync live bank & brokerage connections.',
+          tone: 'info',
+          actionLabel: 'Workspace Settings',
+          actionTo: buildSettingsHref({ section: 'workspace' }),
+        });
       } else {
-        await refreshAll();
+        await fetchAllData();
+        bumpRefresh();
         if (res.failedConnections > 0 || res.needsReauth > 0) {
           const updatedConns = await api.connections.list().catch(() => null);
           const brokenConn = updatedConns?.connections.find(
@@ -1025,10 +1600,55 @@ export function AccountsPage() {
             message: parts.join(' · '),
             tone: res.failedConnections > 0 ? 'error' : 'warning',
             actionLabel: 'Open Account Sync',
-            actionTo: brokenConn
-              ? `/accounts?tab=sync&connectionId=${encodeURIComponent(brokenConn.id)}`
-              : '/accounts?tab=sync',
+            actionTo: buildAccountsHref({
+              tab: 'sync',
+              connectionId: brokenConn?.id,
+            }),
           });
+        } else {
+          const syncedDetails = res.details.filter((d) => d.status === 'synced');
+          const totalTx = syncedDetails.reduce((s, d) => s + (d.transactionsSynced ?? 0), 0);
+          const totalHoldings = syncedDetails.reduce((s, d) => s + (d.holdingsSynced ?? 0), 0);
+          const pendingCount = syncedDetails.reduce((s, d) => s + (d.pendingReviewCount ?? 0), 0);
+
+          if (pendingCount > 0) {
+            notify({
+              title: 'All connections synced',
+              message: `${totalTx} transaction${totalTx === 1 ? '' : 's'} synced (${pendingCount} pending review)`,
+              tone: 'success',
+              actionLabel: 'Review New Items',
+              actionTo: buildTransactionsHref({ review: true }),
+            });
+          } else if (totalTx > 0) {
+            const ranges = syncedDetails
+              .map((d) => d.dateRange)
+              .filter((r): r is { from: string; to: string } => Boolean(r?.from && r?.to));
+            const from = ranges.length > 0 ? ranges.map((r) => r.from).sort()[0] : undefined;
+            const to = ranges.length > 0 ? ranges.map((r) => r.to).sort().slice(-1)[0] : undefined;
+            notify({
+              title: 'All connections synced',
+              message: `${totalTx} transaction${totalTx === 1 ? '' : 's'} synced across ${res.syncedConnections} connection${res.syncedConnections === 1 ? '' : 's'}`,
+              tone: 'success',
+              actionLabel: 'View Transactions',
+              actionTo: buildTransactionsHref({ from, to, includeTransfers: true }),
+            });
+          } else if (totalHoldings > 0) {
+            notify({
+              title: 'Brokerage holdings synced',
+              message: `Updated ${totalHoldings} holding${totalHoldings === 1 ? '' : 's'}`,
+              tone: 'success',
+              actionLabel: 'View Investments',
+              actionTo: buildInvestmentsHref(),
+            });
+          } else {
+            notify({
+              title: 'All accounts up to date',
+              message: `Checked ${res.syncedConnections} connection${res.syncedConnections === 1 ? '' : 's'}`,
+              tone: 'success',
+              actionLabel: 'Open Banking',
+              actionTo: buildBankingHref(),
+            });
+          }
         }
       }
     } catch (err) {
@@ -1037,7 +1657,7 @@ export function AccountsPage() {
         message: err instanceof Error ? err.message : 'Sync All failed',
         tone: 'error',
         actionLabel: 'Open Account Sync',
-        actionTo: '/accounts?tab=sync',
+        actionTo: buildAccountsHref({ tab: 'sync' }),
       });
     } finally {
       setRunningAutoSync(false);
@@ -1051,7 +1671,8 @@ export function AccountsPage() {
       await api.connections.remove(disconnectTarget.id);
       notify(`Disconnected ${disconnectTarget.institutionName}`, 'info');
       setDisconnectTarget(null);
-      await refreshAll();
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to disconnect institution', 'error');
     } finally {
@@ -1078,7 +1699,9 @@ export function AccountsPage() {
       setPreviewRows([]);
       setLastImportReceipt(null);
 
-      setImportSource('auto');
+      if (!isValidImportSource(paramImportSource)) {
+        setImportSource('auto');
+      }
       notify(`Loaded ${file.name} (${file.size.toLocaleString()} bytes)`, 'info');
     } catch {
       notify('Unable to read statement file', 'error');
@@ -1158,12 +1781,31 @@ export function AccountsPage() {
       setLastImportReceipt(res);
       setPreviewResult(null);
       setPreviewRows([]);
+      const targetAcctId = res.accountId || importAccountId;
       const importedCount = res.importedTransactions + res.importedActivities;
-      notify(
-        `Imported ${importedCount} ${res.importedActivities > 0 ? 'activities' : 'transactions'} (${res.skippedDuplicates} duplicates skipped)`,
-        'success',
-      );
-      await refreshAll();
+      const hasReview = (res.pendingReviewCount ?? 0) > 0 && res.importedTransactions > 0;
+      notify({
+        title: 'Import complete',
+        message: `Imported ${importedCount} ${res.importedActivities > 0 && res.importedTransactions === 0 ? 'activities' : 'entries'} (${res.skippedDuplicates} duplicates skipped)`,
+        tone: 'success',
+        actionLabel: hasReview
+          ? 'Review New Items'
+          : res.importedActivities > 0 && res.importedTransactions === 0
+            ? 'View Activity'
+            : 'View Transactions',
+        actionTo: hasReview
+          ? buildTransactionsHref({ review: true })
+          : res.importedActivities > 0 && res.importedTransactions === 0
+            ? buildInvestmentsHref({ tab: 'activity', activityAccountId: targetAcctId })
+            : buildTransactionsHref({
+                accountId: targetAcctId,
+                importBatchId: res.importBatchId,
+                from: res.dateRange?.from,
+                to: res.dateRange?.to,
+              }),
+      });
+      await fetchAllData();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to confirm import', 'error');
     } finally {
@@ -1191,6 +1833,8 @@ export function AccountsPage() {
       label: 'Statement Importer',
     },
   ];
+
+  const receiptAccountId = lastImportReceipt?.accountId || importAccountId;
 
   return (
     <div className="stack-lg">
@@ -1231,37 +1875,59 @@ export function AccountsPage() {
         <div className="stack-lg">
           {/* Top Summary Strip */}
           <div className="accounts-summary-bar">
-            <div className="kpi-card">
-              <span className="kpi-card-label">Total Assets (CAD)</span>
-              <div className="kpi-card-value">
-                <MoneyText amount={totals.assetsCad} currency="CAD" />
-              </div>
-            </div>
+            <KpiCard
+              label="Total Assets (CAD)"
+              value={<MoneyText amount={totals.assetsCad} currency="CAD" />}
+              subtitle={groupFilter === 'assets' ? 'Filtered · click to show all' : 'Filter asset groups'}
+              onClick={() => handleGroupKpiClick('assets')}
+              title="Filter asset account groups"
+            />
 
-            <div className="kpi-card">
-              <span className="kpi-card-label">Total Liabilities (CAD)</span>
-              <div className="kpi-card-value">
-                <MoneyText amount={totals.liabilitiesCad} currency="CAD" />
-              </div>
-            </div>
+            <KpiCard
+              label="Total Liabilities (CAD)"
+              value={<MoneyText amount={totals.liabilitiesCad} currency="CAD" />}
+              subtitle={
+                groupFilter === 'liabilities'
+                  ? 'Filtered · click to show all'
+                  : 'Filter credit & loan groups'
+              }
+              onClick={() => handleGroupKpiClick('liabilities')}
+              title="Filter liability account groups"
+              action={
+                <Link
+                  to={buildPlannerHref({ focus: 'debt' })}
+                  className="inline-jump-link"
+                  title="Model debt paydown in Planning Lab"
+                >
+                  Paydown →
+                </Link>
+              }
+            />
 
-            <div className="kpi-card">
-              <span className="kpi-card-label">Net Balance (CAD)</span>
-              <div className="kpi-card-value">
-                <MoneyText amount={totals.netCad} currency="CAD" />
-              </div>
-            </div>
+            <KpiCard
+              label="Net Balance (CAD)"
+              value={<MoneyText amount={totals.netCad} currency="CAD" />}
+              subtitle="Net worth overview"
+              to={buildOverviewHref()}
+              title="Open Net Worth Overview"
+            />
 
             <div className="kpi-card">
               <span className="kpi-card-label">Active Accounts</span>
               <div className="kpi-card-value tabular-nums">{totals.activeCount}</div>
               <div className="kpi-card-meta">
-                <span className="kpi-subtitle">FX 1 USD = {effectiveFx.toFixed(3)} CAD</span>
+                <Link
+                  to={buildSettingsHref({ section: 'fx' })}
+                  className="inline-jump-link"
+                  title="Manage USD/CAD exchange rate override in Settings"
+                >
+                  FX 1 USD = {effectiveFx.toFixed(3)} CAD
+                </Link>
                 {hiddenCount > 0 ? (
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
-                    onClick={() => setShowHidden((v) => !v)}
+                    onClick={() => toggleShowHidden()}
                   >
                     {showHidden ? 'Hide archived' : `Show ${hiddenCount} hidden`}
                   </button>
@@ -1269,6 +1935,67 @@ export function AccountsPage() {
               </div>
             </div>
           </div>
+
+          {hasActiveAccountFilter ? (
+            <div className="accounts-filter-bar" role="status">
+              <div className="accounts-filter-chips">
+                {groupFilter ? (
+                  <span className="accounts-filter-chip">
+                    Group: {groupFilter === 'assets' ? 'Assets' : 'Liabilities'}
+                    <button
+                      type="button"
+                      className="accounts-filter-chip-btn"
+                      onClick={() => clearAccountFilterParam('group')}
+                      aria-label="Clear group filter"
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
+                ) : null}
+                {classFilter ? (
+                  <span className="accounts-filter-chip">
+                    Class:{' '}
+                    {ACCOUNT_CLASS_GROUPS.find((g) => g.accountClass === classFilter)?.title ??
+                      classFilter}
+                    <button
+                      type="button"
+                      className="accounts-filter-chip-btn"
+                      onClick={() => clearAccountFilterParam('class')}
+                      aria-label="Clear class filter"
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
+                ) : null}
+                {accountConnectionFilter ? (
+                  <span className="accounts-filter-chip">
+                    Connection: {filterConnectionName}
+                    <Link
+                      to={buildAccountsHref({ tab: 'sync', connectionId: accountConnectionFilter })}
+                      className="inline-jump-link"
+                    >
+                      Sync →
+                    </Link>
+                    <button
+                      type="button"
+                      className="accounts-filter-chip-btn"
+                      onClick={() => clearAccountFilterParam('connectionId')}
+                      aria-label="Clear connection filter"
+                    >
+                      <X size={13} />
+                    </button>
+                  </span>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={clearAllAccountFilters}
+              >
+                Show all accounts
+              </button>
+            </div>
+          ) : null}
 
           {/* Grouped Ledger Cards */}
           {loading && accounts.length === 0 ? (
@@ -1280,207 +2007,356 @@ export function AccountsPage() {
               </div>
             </div>
           ) : groupedAccounts.length === 0 ? (
-            <div className="card">
-              <EmptyState
-                icon={<Landmark size={22} />}
-                title="No accounts in this workspace"
-                description="Add a manual National Bank or NBDB account, import a CSV/OFX statement, or link a $0/mo live connector."
-                action={
-                  <div className="row row-wrap" style={{ justifyContent: 'center' }}>
+            hasActiveAccountFilter && accounts.length > 0 ? (
+              <div className="card" id="accounts-ledger-groups">
+                <EmptyState
+                  compact
+                  icon={<Landmark size={20} />}
+                  title="No accounts match the active filter"
+                  description="Clear the filter or show hidden accounts to view the full ledger."
+                  action={
                     <button
                       type="button"
-                      className="btn btn-primary"
-                      onClick={() => openAddAccountModal(false)}
+                      className="btn btn-primary btn-sm"
+                      onClick={clearAllAccountFilters}
                     >
-                      <Plus size={15} />
-                      <span>Add Account</span>
+                      Show All Accounts
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => handleTabChange('import')}
-                    >
-                      <Upload size={15} />
-                      <span>Statement Importer</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-secondary"
-                      onClick={() => handleTabChange('sync')}
-                    >
-                      <Link2 size={15} />
-                      <span>Live Sync</span>
-                    </button>
-                  </div>
-                }
-              />
-            </div>
+                  }
+                  secondaryAction={
+                    hiddenCount > 0 && !showHidden ? (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        onClick={() => toggleShowHidden(true)}
+                      >
+                        Show {hiddenCount} hidden
+                      </button>
+                    ) : undefined
+                  }
+                />
+              </div>
+            ) : (
+              <div className="card" id="accounts-ledger-groups">
+                <EmptyState
+                  icon={<Landmark size={22} />}
+                  title="No accounts in this workspace"
+                  description="Add a manual National Bank or NBDB account, import a CSV/OFX statement, or link a $0/mo live connector."
+                  action={
+                    <div className="row row-wrap" style={{ justifyContent: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-primary"
+                        onClick={() => openAddAccountModal(false)}
+                      >
+                        <Plus size={15} />
+                        <span>Add Account</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => handleTabChange('import')}
+                      >
+                        <Upload size={15} />
+                        <span>Statement Importer</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        onClick={() => handleTabChange('sync')}
+                      >
+                        <Link2 size={15} />
+                        <span>Live Sync</span>
+                      </button>
+                    </div>
+                  }
+                />
+              </div>
+            )
           ) : (
-            <div className="stack-md">
-              {groupedAccounts.map((group) => (
-                <section key={group.accountClass} className="card">
-                  <div className="card-header">
-                    <div>
-                      <h2 className="card-title">{group.title}</h2>
-                      <p className="card-subtitle">{group.subtitle}</p>
-                    </div>
-                    <div className="accounts-group-header-meta">
-                      <span className="text-muted tabular-nums" style={{ fontSize: '0.8rem' }}>
-                        {group.items.length} {group.items.length === 1 ? 'account' : 'accounts'}
-                      </span>
-                      <span className="accounts-group-total">
-                        <MoneyText amount={group.groupTotalCad} currency="CAD" />
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="card-body-flush">
-                    {group.items.map((acc) => {
-                      const creditUtilPct =
-                        acc.accountClass === 'credit' && acc.creditLimit && acc.creditLimit > 0
-                          ? (Math.abs(acc.balance) / acc.creditLimit) * 100
-                          : null;
-
-                      return (
-                        <div
-                          key={acc.id}
-                          className={`accounts-ledger-row ${acc.isHidden ? 'is-hidden-account' : ''}`}
+            <div id="accounts-ledger-groups" className="stack-md">
+              {groupedAccounts.map((group) => {
+                const portalLinks =
+                  group.accountClass === 'investment'
+                    ? resolveInstitutionLinks(group.items, 'brokerage')
+                    : group.accountClass === 'banking' || group.accountClass === 'credit'
+                      ? resolveInstitutionLinks(group.items, 'bank')
+                      : [];
+                return (
+                  <section key={group.accountClass} className="card">
+                    <div className="card-header">
+                      <div>
+                        <h2 className="card-title">{group.title}</h2>
+                        <p className="card-subtitle">{group.subtitle}</p>
+                      </div>
+                      <div className="accounts-group-header-meta">
+                        {group.accountClass === 'banking' ? (
+                          <Link
+                            to={buildBankingHref({ section: 'cash' })}
+                            className="inline-jump-link"
+                          >
+                            Banking View →
+                          </Link>
+                        ) : group.accountClass === 'credit' ? (
+                          <Link
+                            to={buildBankingHref({ section: 'credit' })}
+                            className="inline-jump-link"
+                          >
+                            Credit &amp; LOCs →
+                          </Link>
+                        ) : group.accountClass === 'investment' ? (
+                          <Link to={buildInvestmentsHref()} className="inline-jump-link">
+                            Investments →
+                          </Link>
+                        ) : group.accountClass === 'liability' ? (
+                          <Link
+                            to={buildPlannerHref({ focus: 'debt' })}
+                            className="inline-jump-link"
+                          >
+                            Model Debt Paydown →
+                          </Link>
+                        ) : (
+                          <Link to={buildOverviewHref()} className="inline-jump-link">
+                            Net Worth →
+                          </Link>
+                        )}
+                        <InstitutionLinkButton
+                          size="sm"
+                          links={portalLinks}
+                          fallbackLabel="Portal"
+                        />
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => openAddAccountModal(false, group.accountClass)}
+                          title={`Add ${group.title} account`}
                         >
-                          <div className="accounts-row-main">
-                            <div className="accounts-row-title">
-                              <span className="accounts-row-name">{acc.name}</span>
-                              {acc.mask ? (
-                                <span className="accounts-row-mask">•••• {acc.mask}</span>
-                              ) : null}
-                              <StatusBadge
-                                tone="neutral"
-                                label={getSubtypeLabel(acc.subtype)}
-                              />
-                              <StatusBadge
-                                tone={
-                                  acc.source === 'plaid' || acc.source === 'snaptrade'
-                                    ? 'benchmark'
-                                    : 'neutral'
-                                }
-                                label={SOURCE_LABELS[acc.source]}
-                              />
-                              {acc.isHidden ? (
-                                <StatusBadge tone="warning" label="Hidden" />
-                              ) : null}
+                          <Plus size={14} />
+                          <span>Add</span>
+                        </button>
+                        <span className="text-muted tabular-nums" style={{ fontSize: '0.8rem' }}>
+                          {group.items.length} {group.items.length === 1 ? 'account' : 'accounts'}
+                        </span>
+                        <span className="accounts-group-total">
+                          <MoneyText amount={group.groupTotalCad} currency="CAD" />
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="card-body-flush">
+                      {group.items.map((acc) => {
+                        const creditUtilPct =
+                          acc.accountClass === 'credit' && acc.creditLimit && acc.creditLimit > 0
+                            ? (Math.abs(acc.balance) / acc.creditLimit) * 100
+                            : null;
+                        const primaryHref = getAccountPrimaryHref(acc);
+                        const syncConnHref = acc.connectionId
+                          ? buildAccountsHref({ tab: 'sync', connectionId: acc.connectionId })
+                          : buildAccountsHref({ tab: 'sync' });
+                        const investAccHref = buildInvestmentsHref({ accountId: acc.id });
+
+                        return (
+                          <div
+                            key={acc.id}
+                            id={`account-row-${acc.id}`}
+                            className={`accounts-ledger-row accounts-ledger-row--interactive is-clickable${
+                              acc.isHidden ? ' is-hidden-account' : ''
+                            }`}
+                            onClick={() => navigate(primaryHref)}
+                          >
+                            <div className="accounts-row-main">
+                              <div className="accounts-row-title">
+                                <Link
+                                  to={primaryHref}
+                                  className="accounts-row-name accounts-row-link"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  {acc.name}
+                                </Link>
+                                {acc.mask ? (
+                                  <span className="accounts-row-mask">•••• {acc.mask}</span>
+                                ) : null}
+                                <StatusBadge
+                                  tone="neutral"
+                                  label={getSubtypeLabel(acc.subtype)}
+                                />
+                                {acc.source === 'plaid' || acc.source === 'snaptrade' ? (
+                                  <StatusBadge
+                                    tone="benchmark"
+                                    label={SOURCE_LABELS[acc.source]}
+                                    to={syncConnHref}
+                                    onClick={(e) => e.stopPropagation()}
+                                    title="Inspect live sync connection"
+                                  />
+                                ) : (
+                                  <StatusBadge tone="neutral" label={SOURCE_LABELS[acc.source]} />
+                                )}
+                                {acc.isHidden ? (
+                                  <StatusBadge tone="warning" label="Hidden" />
+                                ) : null}
+                              </div>
+
+                              <div className="accounts-row-meta">
+                                <span>{acc.institution}</span>
+                                {acc.accountClass === 'investment' ? (
+                                  <>
+                                    <span>·</span>
+                                    <Link
+                                      to={investAccHref}
+                                      className="accounts-meta-link"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      Holdings{' '}
+                                      <MoneyText amount={acc.holdingsValueCad} currency="CAD" />
+                                    </Link>
+                                    <span>·</span>
+                                    <Link
+                                      to={investAccHref}
+                                      className="accounts-meta-link"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      Cash{' '}
+                                      <MoneyText
+                                        amount={acc.balance}
+                                        currency={acc.currency}
+                                        showCurrencyCode
+                                      />
+                                    </Link>
+                                  </>
+                                ) : null}
+                                {acc.creditLimit !== null ? (
+                                  <>
+                                    <span>·</span>
+                                    <span>
+                                      Limit{' '}
+                                      <MoneyText amount={acc.creditLimit} currency={acc.currency} />
+                                      {creditUtilPct !== null
+                                        ? ` (${formatPct(creditUtilPct, false, 1)} used)`
+                                        : ''}
+                                    </span>
+                                  </>
+                                ) : null}
+                                {acc.apr !== null ? (
+                                  <>
+                                    <span>·</span>
+                                    {acc.accountClass === 'credit' ||
+                                    acc.accountClass === 'liability' ? (
+                                      <Link
+                                        to={buildPlannerHref({ focus: 'debt' })}
+                                        className="accounts-meta-link tabular-nums"
+                                        onClick={(e) => e.stopPropagation()}
+                                        title="Model debt paydown in Planning Lab"
+                                      >
+                                        APR {formatPct(acc.apr, false, 2)}
+                                      </Link>
+                                    ) : (
+                                      <span className="tabular-nums">
+                                        {acc.accountClass === 'banking' ? 'Yield' : 'APR'}{' '}
+                                        {formatPct(acc.apr, false, 2)}
+                                      </span>
+                                    )}
+                                  </>
+                                ) : null}
+                                {acc.minimumPayment !== null ? (
+                                  <>
+                                    <span>·</span>
+                                    <Link
+                                      to={buildPlannerHref({ focus: 'debt' })}
+                                      className="accounts-meta-link"
+                                      onClick={(e) => e.stopPropagation()}
+                                      title="Model debt paydown in Planning Lab"
+                                    >
+                                      Min payment{' '}
+                                      <MoneyText
+                                        amount={acc.minimumPayment}
+                                        currency={acc.currency}
+                                      />
+                                    </Link>
+                                  </>
+                                ) : null}
+                              </div>
                             </div>
 
-                            <div className="accounts-row-meta">
-                              <span>{acc.institution}</span>
-                              {acc.accountClass === 'investment' ? (
-                                <>
-                                  <span>·</span>
-                                  <span>
-                                    Holdings{' '}
-                                    <MoneyText amount={acc.holdingsValueCad} currency="CAD" />
-                                  </span>
-                                  <span>·</span>
-                                  <span>
-                                    Cash{' '}
+                            <div className="accounts-row-right">
+                              <Link
+                                to={primaryHref}
+                                className="accounts-row-balances accounts-row-link"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <div className="accounts-row-cad">
+                                  <MoneyText
+                                    amount={acc.totalValueCad}
+                                    currency="CAD"
+                                    colorize={
+                                      acc.accountClass === 'credit' ||
+                                      acc.accountClass === 'liability'
+                                    }
+                                  />
+                                </div>
+                                {acc.currency !== 'CAD' && acc.accountClass !== 'investment' ? (
+                                  <div className="accounts-row-native">
                                     <MoneyText
                                       amount={acc.balance}
                                       currency={acc.currency}
                                       showCurrencyCode
                                     />
-                                  </span>
-                                </>
-                              ) : null}
-                              {acc.creditLimit !== null ? (
-                                <>
-                                  <span>·</span>
-                                  <span>
-                                    Limit <MoneyText amount={acc.creditLimit} currency={acc.currency} />
-                                    {creditUtilPct !== null
-                                      ? ` (${formatPct(creditUtilPct, false, 1)} used)`
-                                      : ''}
-                                  </span>
-                                </>
-                              ) : null}
-                              {acc.apr !== null ? (
-                                <>
-                                  <span>·</span>
-                                  <span className="tabular-nums">
-                                    {acc.accountClass === 'banking' ? 'Yield' : 'APR'}{' '}
-                                    {formatPct(acc.apr, false, 2)}
-                                  </span>
-                                </>
-                              ) : null}
-                              {acc.minimumPayment !== null ? (
-                                <>
-                                  <span>·</span>
-                                  <span>
-                                    Min payment{' '}
-                                    <MoneyText amount={acc.minimumPayment} currency={acc.currency} />
-                                  </span>
-                                </>
-                              ) : null}
-                            </div>
-                          </div>
+                                  </div>
+                                ) : acc.currency !== 'CAD' && acc.accountClass === 'investment' ? (
+                                  <div className="accounts-row-native">
+                                    USD account · converted at {effectiveFx.toFixed(3)}
+                                  </div>
+                                ) : null}
+                              </Link>
 
-                          <div className="accounts-row-right">
-                            <div className="accounts-row-balances">
-                              <div className="accounts-row-cad">
-                                <MoneyText
-                                  amount={acc.totalValueCad}
-                                  currency="CAD"
-                                  colorize={
-                                    acc.accountClass === 'credit' || acc.accountClass === 'liability'
-                                  }
-                                />
+                              <div
+                                className="accounts-row-actions"
+                                data-no-blur-gate="true"
+                                onClick={(e) => e.stopPropagation()}
+                              >
+                                <Link
+                                  to={buildAccountsHref({ tab: 'import', accountId: acc.id })}
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  title={`Import CSV/OFX into ${acc.name}`}
+                                  aria-label={`Import CSV for ${acc.name}`}
+                                >
+                                  <Upload size={15} />
+                                </Link>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  title="Edit account"
+                                  aria-label={`Edit ${acc.name}`}
+                                  onClick={() => openEditAccountModal(acc)}
+                                >
+                                  <Pencil size={15} />
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  title={acc.isHidden ? 'Show account' : 'Hide account'}
+                                  aria-label={acc.isHidden ? `Show ${acc.name}` : `Hide ${acc.name}`}
+                                  onClick={() => void handleToggleHidden(acc)}
+                                >
+                                  {acc.isHidden ? <Eye size={15} /> : <EyeOff size={15} />}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm"
+                                  title="Delete account"
+                                  aria-label={`Delete ${acc.name}`}
+                                  onClick={() => setDeleteTarget(acc)}
+                                >
+                                  <Trash2 size={15} />
+                                </button>
                               </div>
-                              {acc.currency !== 'CAD' && acc.accountClass !== 'investment' ? (
-                                <div className="accounts-row-native">
-                                  <MoneyText
-                                    amount={acc.balance}
-                                    currency={acc.currency}
-                                    showCurrencyCode
-                                  />
-                                </div>
-                              ) : acc.currency !== 'CAD' && acc.accountClass === 'investment' ? (
-                                <div className="accounts-row-native">USD account · converted at {effectiveFx.toFixed(3)}</div>
-                              ) : null}
-                            </div>
-
-                            <div className="accounts-row-actions">
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-icon btn-sm"
-                                title="Edit account"
-                                aria-label={`Edit ${acc.name}`}
-                                onClick={() => openEditAccountModal(acc)}
-                              >
-                                <Pencil size={15} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-icon btn-sm"
-                                title={acc.isHidden ? 'Show account' : 'Hide account'}
-                                aria-label={acc.isHidden ? `Show ${acc.name}` : `Hide ${acc.name}`}
-                                onClick={() => void handleToggleHidden(acc)}
-                              >
-                                {acc.isHidden ? <Eye size={15} /> : <EyeOff size={15} />}
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-icon btn-sm"
-                                title="Delete account"
-                                aria-label={`Delete ${acc.name}`}
-                                onClick={() => setDeleteTarget(acc)}
-                              >
-                                <Trash2 size={15} />
-                              </button>
                             </div>
                           </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              ))}
+                        );
+                      })}
+                    </div>
+                  </section>
+                );
+              })}
             </div>
           )}
 
@@ -1514,23 +2390,53 @@ export function AccountsPage() {
               </div>
             </div>
 
+            {!fhsaEligible ? (
+              <div className="accounts-fhsa-note">
+                <span>
+                  <strong>FHSA</strong> tracking is currently hidden because First Home Savings
+                  Account eligibility is turned off in Preferences.
+                </span>
+                <Link to={buildSettingsHref({ section: 'fhsa' })} className="inline-jump-link">
+                  Enable FHSA in Settings →
+                </Link>
+              </div>
+            ) : null}
+
             <div className="grid-3">
               {roomsForYear.map(({ meta, room, configured }) => {
-                const fillClass =
-                  room.utilizationPct >= 95
+                const isOver = room.ytdContributions > room.totalRoom;
+                const fillClass = isOver
+                  ? 'is-negative'
+                  : room.utilizationPct >= 95
                     ? 'is-positive'
                     : room.utilizationPct >= 75
                       ? 'is-benchmark'
                       : '';
+                const ytdMode = room.ytdMode === 'manual' ? 'manual' : 'auto';
+                const hasAutoValue = typeof room.autoYtdContributions === 'number';
                 return (
-                  <div key={meta.type} className="accounts-room-card">
+                  <div
+                    key={meta.type}
+                    id={`room-card-${meta.type}`}
+                    className="accounts-room-card"
+                  >
                     <div className="row-between">
-                      <div>
-                        <div className="row-sm">
+                      <div className="stack-xs">
+                        <div className="accounts-room-badges">
                           <span className="card-title">{meta.title}</span>
-                          {!configured ? (
-                            <StatusBadge tone="neutral" label="Default" />
-                          ) : null}
+                          {!configured ? <StatusBadge tone="neutral" label="Default" /> : null}
+                          <StatusBadge
+                            tone={ytdMode === 'manual' ? 'warning' : 'positive'}
+                            label={
+                              ytdMode === 'manual' ? 'Manual override' : 'Auto from activities'
+                            }
+                            title={
+                              ytdMode === 'manual'
+                                ? 'Using manually entered YTD contribution total'
+                                : 'Auto-summed from registered investment deposit activities'
+                            }
+                          />
+                          {isOver ? <StatusBadge tone="negative" label="Over limit" /> : null}
                         </div>
                         <p className="text-muted" style={{ fontSize: '0.75rem' }}>
                           {meta.subtitle} · {room.taxYear}
@@ -1575,6 +2481,11 @@ export function AccountsPage() {
                       <div className="accounts-room-stat">
                         <span className="text-muted">YTD Contributions</span>
                         <MoneyText amount={room.ytdContributions} currency="CAD" />
+                        {ytdMode === 'manual' && hasAutoValue ? (
+                          <span className="accounts-ytd-auto-hint">
+                            Auto: {formatCurrency(room.autoYtdContributions ?? 0, 'CAD')}
+                          </span>
+                        ) : null}
                       </div>
                       <div className="accounts-room-stat">
                         <span className="text-muted">YTD Withdrawals</span>
@@ -1587,6 +2498,21 @@ export function AccountsPage() {
                         {room.notes}
                       </div>
                     ) : null}
+
+                    <div className="accounts-room-links">
+                      <Link
+                        to={buildInvestmentsHref({ tab: 'contribution', accountType: meta.type })}
+                        className="inline-jump-link"
+                      >
+                        Contribution Tracker →
+                      </Link>
+                      <Link
+                        to={buildPlannerHref({ focus: 'contributions' })}
+                        className="inline-jump-link"
+                      >
+                        Plan Contributions →
+                      </Link>
+                    </div>
                   </div>
                 );
               })}
@@ -1634,23 +2560,25 @@ export function AccountsPage() {
                       <span style={{ fontWeight: 600, fontSize: '0.85rem' }}>
                         Automatic Background Sync
                       </span>
-                      <StatusBadge
-                        tone={
-                          workspace === 'demo'
-                            ? 'neutral'
-                            : autoSyncStatus.enabled
-                              ? 'positive'
-                              : 'neutral'
-                        }
-                        dot
-                        label={
-                          workspace === 'demo'
-                            ? 'Disabled in Demo'
-                            : autoSyncStatus.enabled
+                      {workspace === 'demo' ? (
+                        <StatusBadge
+                          tone="neutral"
+                          dot
+                          label="Disabled in Demo"
+                          to={buildSettingsHref({ section: 'workspace' })}
+                          title="Switch to My Real Data in Settings to enable background sync"
+                        />
+                      ) : (
+                        <StatusBadge
+                          tone={autoSyncStatus.enabled ? 'positive' : 'neutral'}
+                          dot
+                          label={
+                            autoSyncStatus.enabled
                               ? `Active · Every ${autoSyncStatus.intervalHours}h`
                               : 'Paused'
-                        }
-                      />
+                          }
+                        />
+                      )}
                     </div>
                     <span className="text-muted" style={{ fontSize: '0.75rem' }}>
                       Last auto-sync:{' '}
@@ -1708,6 +2636,57 @@ export function AccountsPage() {
                 </div>
               ) : null}
 
+              {connections.length > 0 || syncStatusFilter || syncProviderFilter ? (
+                <div className="sync-status-filter-bar">
+                  <div className="sync-status-filter-pills" role="group" aria-label="Filter connections by status">
+                    {(
+                      [
+                        { value: null, label: `All (${connections.length})` },
+                        {
+                          value: 'connected' as ConnectionStatus,
+                          label: `Connected (${connections.filter((c) => c.status === 'connected').length})`,
+                        },
+                        {
+                          value: 'needs_reauth' as ConnectionStatus,
+                          label: `Needs 2FA (${connections.filter((c) => c.status === 'needs_reauth').length})`,
+                        },
+                        {
+                          value: 'error' as ConnectionStatus,
+                          label: `Error (${connections.filter((c) => c.status === 'error').length})`,
+                        },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.value ?? 'all'}
+                        type="button"
+                        className={`btn btn-sm ${
+                          syncStatusFilter === opt.value ? 'btn-secondary' : 'btn-ghost'
+                        }`}
+                        onClick={() => handleSetSyncStatusFilter(opt.value)}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                    {syncProviderFilter ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-secondary"
+                        onClick={() => {
+                          const next = new URLSearchParams(searchParams);
+                          next.delete('provider');
+                          setSearchParams(next, { replace: true });
+                        }}
+                      >
+                        <span>
+                          Provider: {syncProviderFilter === 'plaid' ? 'Plaid' : 'SnapTrade'}
+                        </span>
+                        <X size={13} />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
               {connections.length === 0 ? (
                 <EmptyState
                   compact
@@ -1715,11 +2694,67 @@ export function AccountsPage() {
                   title="No institutions connected yet"
                   description="Save your free Plaid Trial or SnapTrade Personal keys below to connect National Bank of Canada or NBDB at $0/mo."
                 />
+              ) : filteredConnections.length === 0 ? (
+                <EmptyState
+                  compact
+                  icon={<Link2 size={20} />}
+                  title="No connections match the active filter"
+                  description="Clear the active status or provider filter to view all connected institutions."
+                  action={
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => {
+                        const next = new URLSearchParams(searchParams);
+                        next.delete('status');
+                        next.delete('provider');
+                        setSearchParams(next, { replace: true });
+                      }}
+                    >
+                      Show All Connections
+                    </button>
+                  }
+                />
               ) : (
-                connections.map((conn) => {
+                filteredConnections.map((conn) => {
                   const meta = connectionStatusMeta(conn.status);
                   const isSyncing = syncingConnId === conn.id;
                   const isHighlighted = focusedConnectionId === conn.id;
+                  const providerHref =
+                    conn.provider === 'plaid' ? buildBankingHref() : buildInvestmentsHref();
+                  const connAccountsHref = buildAccountsHref({
+                    tab: 'accounts',
+                    connectionId: conn.id,
+                  });
+                  const connPortalLinks = resolveInstitutionLinks(
+                    [
+                      {
+                        id: conn.id,
+                        workspace: conn.workspace,
+                        connectionId: conn.id,
+                        externalAccountId: null,
+                        institution: conn.institutionName,
+                        name: conn.institutionName,
+                        mask: null,
+                        accountClass: conn.provider === 'plaid' ? 'banking' : 'investment',
+                        subtype: conn.provider === 'plaid' ? 'chequing' : 'non_reg',
+                        currency: 'CAD',
+                        balance: 0,
+                        creditLimit: null,
+                        apr: null,
+                        minimumPayment: null,
+                        isHidden: false,
+                        source: conn.provider,
+                        lastSyncedAt: conn.lastSyncAt,
+                        createdAt: conn.createdAt,
+                        updatedAt: conn.updatedAt,
+                        holdingsValueCad: 0,
+                        cashBalanceCad: 0,
+                        totalValueCad: 0,
+                      },
+                    ],
+                    conn.provider === 'plaid' ? 'bank' : 'brokerage',
+                  );
                   return (
                     <div
                       key={conn.id}
@@ -1728,20 +2763,32 @@ export function AccountsPage() {
                     >
                       <div className="stack-xs" style={{ minWidth: 0, flex: 1 }}>
                         <div className="row-sm row-wrap">
-                          <span style={{ fontWeight: 600, fontSize: '0.95rem' }}>
+                          <Link
+                            to={providerHref}
+                            className="accounts-row-link"
+                            style={{ fontWeight: 600, fontSize: '0.95rem' }}
+                          >
                             {conn.institutionName}
-                          </span>
+                          </Link>
                           <StatusBadge
                             tone="neutral"
                             label={conn.provider === 'plaid' ? 'Plaid' : 'SnapTrade'}
+                            to={providerHref}
+                            title={
+                              conn.provider === 'plaid'
+                                ? 'Open Banking view'
+                                : 'Open Investments view'
+                            }
                           />
                           <StatusBadge tone={meta.tone} dot label={meta.label} />
                         </div>
 
                         <div className="text-secondary" style={{ fontSize: '0.8rem' }}>
-                          {conn.accountCount}{' '}
-                          {conn.accountCount === 1 ? 'linked account' : 'linked accounts'} · Last
-                          synced:{' '}
+                          <Link to={connAccountsHref} className="accounts-inline-link">
+                            {conn.accountCount}{' '}
+                            {conn.accountCount === 1 ? 'linked account' : 'linked accounts'}
+                          </Link>{' '}
+                          · Last synced:{' '}
                           {conn.lastSyncAt
                             ? new Date(conn.lastSyncAt).toLocaleString('en-CA')
                             : 'Never'}
@@ -1755,6 +2802,12 @@ export function AccountsPage() {
                       </div>
 
                       <div className="row-sm row-wrap">
+                        <InstitutionLinkButton
+                          size="sm"
+                          links={connPortalLinks}
+                          fallbackLabel="Portal"
+                        />
+
                         {conn.provider === 'plaid' ? (
                           <button
                             type="button"
@@ -1796,7 +2849,7 @@ export function AccountsPage() {
           {/* 2-Column Guided Setup Cards */}
           <div className="grid-2">
             {/* Plaid Trial Card */}
-            <section className="card">
+            <section id="sync-plaid-card" className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">Plaid Trial: National Bank (NBC)</h2>
@@ -1983,7 +3036,8 @@ export function AccountsPage() {
                           label={`Link Token (${plaidTokenSession.token.mode.toUpperCase()})`}
                         />
                         <span className="text-muted" style={{ fontSize: '0.75rem' }}>
-                          Expires {new Date(plaidTokenSession.token.expiration).toLocaleTimeString('en-CA')}
+                          Expires{' '}
+                          {new Date(plaidTokenSession.token.expiration).toLocaleTimeString('en-CA')}
                         </span>
                       </div>
 
@@ -2076,7 +3130,7 @@ export function AccountsPage() {
             </section>
 
             {/* SnapTrade Card */}
-            <section className="card">
+            <section id="sync-snaptrade-card" className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title">SnapTrade: NBDB Brokerage</h2>
@@ -2155,15 +3209,22 @@ export function AccountsPage() {
                         className="input input-sm font-mono"
                         value={snapConsumerKeyInput}
                         onChange={(e) => setSnapConsumerKeyInput(e.target.value)}
-                        placeholder={credentials?.snaptradeConfigured ? '••••••••••••' : 'consumerKey'}
+                        placeholder={
+                          credentials?.snaptradeConfigured ? '••••••••••••' : 'consumerKey'
+                        }
                       />
                     </div>
                   </div>
 
                   <div className="row-between">
-                    <span className="field-hint">
-                      Vault key: {credentials?.vaultKeyPresent ? 'Active (AES-256-GCM)' : 'Auto-managed'}
-                    </span>
+                    <Link
+                      to={buildSettingsHref({ section: 'security' })}
+                      className="field-hint accounts-inline-link"
+                      title="Open Security & Vault settings"
+                    >
+                      Vault key:{' '}
+                      {credentials?.vaultKeyPresent ? 'Active (AES-256-GCM)' : 'Auto-managed'}
+                    </Link>
                     <button
                       type="submit"
                       className="btn btn-secondary btn-sm"
@@ -2242,7 +3303,9 @@ export function AccountsPage() {
                         <button
                           type="button"
                           className="btn btn-secondary btn-sm"
-                          onClick={() => void handleCopyText(snapPortalUrl, 'SnapTrade portal URL')}
+                          onClick={() =>
+                            void handleCopyText(snapPortalUrl, 'SnapTrade portal URL')
+                          }
                         >
                           <Copy size={14} />
                           <span>Copy URL</span>
@@ -2262,28 +3325,68 @@ export function AccountsPage() {
         <div className="stack-lg">
           {lastImportReceipt ? (
             <div className="card">
-              <div className="card-body row-between row-wrap">
-                <div className="row-sm">
-                  <StatusBadge tone="positive" dot label="Import Complete" />
-                  <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>
-                    Imported{' '}
-                    <strong className="tabular-nums">
-                      {lastImportReceipt.importedTransactions}
-                    </strong>{' '}
-                    transactions and{' '}
-                    <strong className="tabular-nums">
-                      {lastImportReceipt.importedActivities}
-                    </strong>{' '}
-                    investment activities ({lastImportReceipt.skippedDuplicates} duplicates skipped).
-                  </span>
+              <div className="card-body stack-md">
+                <div className="row-between row-wrap">
+                  <div className="row-sm row-wrap">
+                    <StatusBadge tone="positive" dot label="Import Complete" />
+                    <span style={{ fontSize: '0.9rem', fontWeight: 500 }}>
+                      Imported{' '}
+                      <strong className="tabular-nums">
+                        {lastImportReceipt.importedTransactions}
+                      </strong>{' '}
+                      transactions and{' '}
+                      <strong className="tabular-nums">
+                        {lastImportReceipt.importedActivities}
+                      </strong>{' '}
+                      investment activities ({lastImportReceipt.skippedDuplicates} duplicates
+                      skipped).
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    onClick={() => setLastImportReceipt(null)}
+                  >
+                    Dismiss
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-sm"
-                  onClick={() => setLastImportReceipt(null)}
-                >
-                  Dismiss
-                </button>
+
+                <div className="import-receipt-actions">
+                  {lastImportReceipt.importedTransactions > 0 ||
+                  lastImportReceipt.importedActivities === 0 ? (
+                    <Link
+                      to={buildTransactionsHref({
+                        accountId: receiptAccountId || undefined,
+                        importBatchId: lastImportReceipt.importBatchId,
+                        from: lastImportReceipt.dateRange?.from,
+                        to: lastImportReceipt.dateRange?.to,
+                      })}
+                      className="btn btn-primary btn-sm"
+                    >
+                      <span>View Imported Transactions</span>
+                      <ArrowRight size={14} />
+                    </Link>
+                  ) : null}
+
+                  <Link
+                    to={buildTransactionsHref({ review: true })}
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <span>Review New Items</span>
+                  </Link>
+
+                  {lastImportReceipt.importedActivities > 0 ? (
+                    <Link
+                      to={buildInvestmentsHref({
+                        tab: 'activity',
+                        activityAccountId: receiptAccountId || undefined,
+                      })}
+                      className="btn btn-secondary btn-sm"
+                    >
+                      <span>View Investment Activity</span>
+                    </Link>
+                  ) : null}
+                </div>
               </div>
             </div>
           ) : null}
@@ -2297,9 +3400,7 @@ export function AccountsPage() {
                   French) with deterministic duplicate detection
                 </p>
               </div>
-              {importFileName ? (
-                <StatusBadge tone="benchmark" label={importFileName} />
-              ) : null}
+              {importFileName ? <StatusBadge tone="benchmark" label={importFileName} /> : null}
             </div>
 
             <div className="card-body stack-md">
@@ -2338,8 +3439,8 @@ export function AccountsPage() {
                   Drop your .csv, .ofx, or .qfx statement here, or click to browse
                 </div>
                 <div className="text-muted" style={{ fontSize: '0.8125rem' }}>
-                  Automatic UTF-8 &amp; Windows-1252 (French accents) decoding · Zero files leave your
-                  local machine
+                  Automatic UTF-8 &amp; Windows-1252 (French accents) decoding · Zero files leave
+                  your local machine
                 </div>
               </div>
 
@@ -2386,7 +3487,18 @@ export function AccountsPage() {
                     id="import-source-type"
                     className="select"
                     value={importSource}
-                    onChange={(e) => setImportSource(e.target.value as ImportSourceOption)}
+                    onChange={(e) => {
+                      const nextSource = e.target.value as ImportSourceOption;
+                      setImportSource(nextSource);
+                      lastAppliedSourceRef.current = nextSource === 'auto' ? null : nextSource;
+                      const next = new URLSearchParams(searchParams);
+                      if (nextSource === 'auto') {
+                        next.delete('source');
+                      } else {
+                        next.set('source', nextSource);
+                      }
+                      setSearchParams(next, { replace: true });
+                    }}
                   >
                     <option value="auto">Auto-detect (Recommended)</option>
                     <option value="nbc_csv">National Bank (CSV)</option>
@@ -2405,7 +3517,18 @@ export function AccountsPage() {
                       id="import-target-account"
                       className="select"
                       value={importAccountId}
-                      onChange={(e) => setImportAccountId(e.target.value)}
+                      onChange={(e) => {
+                        const nextAccId = e.target.value;
+                        setImportAccountId(nextAccId);
+                        lastAppliedImportAccRef.current = nextAccId || null;
+                        const next = new URLSearchParams(searchParams);
+                        if (nextAccId) {
+                          next.set('accountId', nextAccId);
+                        } else {
+                          next.delete('accountId');
+                        }
+                        setSearchParams(next, { replace: true });
+                      }}
                     >
                       {accounts.length === 0 ? (
                         <option value="">No accounts: create one first</option>
@@ -2432,8 +3555,13 @@ export function AccountsPage() {
 
               <div className="row-between row-wrap">
                 <span className="field-hint">
-                  Rules in Transactions &amp; transfer detection are automatically applied during
-                  preview and confirm.
+                  <Link
+                    to={buildTransactionsHref({ rules: true })}
+                    className="accounts-inline-link"
+                  >
+                    Rules in Transactions
+                  </Link>{' '}
+                  &amp; transfer detection are automatically applied during preview and confirm.
                 </span>
                 <button
                   type="button"
@@ -2559,9 +3687,19 @@ export function AccountsPage() {
                               </td>
                               <td>
                                 <div style={{ fontWeight: 500 }}>
-                                  {previewResult.sourceType === 'nbdb_csv' && row.symbol
-                                    ? `${row.symbol} · ${(row.activityType ?? 'trade').toUpperCase()}`
-                                    : row.merchant || row.description}
+                                  {previewResult.sourceType === 'nbdb_csv' && row.symbol ? (
+                                    <>
+                                      <Link
+                                        to={buildStocksHref({ symbol: row.symbol })}
+                                        className="accounts-symbol-link"
+                                      >
+                                        {row.symbol}
+                                      </Link>{' '}
+                                      · {(row.activityType ?? 'trade').toUpperCase()}
+                                    </>
+                                  ) : (
+                                    row.merchant || row.description
+                                  )}
                                 </div>
                                 <div className="text-muted" style={{ fontSize: '0.75rem' }}>
                                   {row.description}
@@ -2590,7 +3728,20 @@ export function AccountsPage() {
                               </td>
                               <td>
                                 {row.isDuplicate ? (
-                                  <StatusBadge tone="warning" label="Duplicate" />
+                                  row.duplicateOfId ? (
+                                    <StatusBadge
+                                      tone="warning"
+                                      label="Duplicate"
+                                      to={buildTransactionHref({
+                                        id: row.duplicateOfId,
+                                        date: row.date,
+                                        isTransfer: row.isTransfer,
+                                      })}
+                                      title="View existing matching transaction"
+                                    />
+                                  ) : (
+                                    <StatusBadge tone="warning" label="Duplicate" />
+                                  )
                                 ) : (
                                   <StatusBadge tone="positive" label="New" />
                                 )}
@@ -2605,10 +3756,12 @@ export function AccountsPage() {
 
                 <div className="row-between row-wrap">
                   <span className="text-secondary" style={{ fontSize: '0.84rem' }}>
-                    Ready to import <strong className="tabular-nums">{effectiveSelectedCount}</strong>{' '}
-                    of {previewResult.totalRows} rows into{' '}
+                    Ready to import{' '}
+                    <strong className="tabular-nums">{effectiveSelectedCount}</strong> of{' '}
+                    {previewResult.totalRows} rows into{' '}
                     <strong>
-                      {accounts.find((a) => a.id === importAccountId)?.name ?? 'No account selected'}
+                      {accounts.find((a) => a.id === importAccountId)?.name ??
+                        'No account selected'}
                     </strong>
                   </span>
 
@@ -2764,7 +3917,9 @@ export function AccountsPage() {
                 className="input tabular-nums"
                 value={accBalance}
                 onChange={(e) => setAccBalance(e.target.value)}
-                placeholder={accClass === 'credit' || accClass === 'liability' ? '-1640.00' : '2500.00'}
+                placeholder={
+                  accClass === 'credit' || accClass === 'liability' ? '-1640.00' : '2500.00'
+                }
                 required
               />
             </div>
@@ -2923,7 +4078,32 @@ export function AccountsPage() {
                 id="room-type"
                 className="select"
                 value={roomType}
-                onChange={(e) => setRoomType(e.target.value as RegisteredAccountType)}
+                onChange={(e) => {
+                  const nextType = e.target.value as RegisteredAccountType;
+                  setRoomType(nextType);
+                  const yrNum = Math.round(Number(roomTaxYear));
+                  const found = registeredRooms.find(
+                    (r) => r.taxYear === yrNum && r.accountType === nextType,
+                  );
+                  if (found) {
+                    setRoomAnnualLimit(String(found.annualLimit));
+                    setRoomCarryForward(String(found.carryForwardRoom));
+                    setRoomYtdContributions(String(found.ytdContributions));
+                    setRoomYtdWithdrawals(String(found.ytdWithdrawals));
+                    setRoomYtdMode(found.ytdMode === 'manual' ? 'manual' : 'auto');
+                    setRoomFallbackAutoYtd(found.autoYtdContributions ?? 0);
+                    setRoomNotes(found.notes ?? '');
+                  } else {
+                    const defAnnual = nextType === 'tfsa' ? 7000 : nextType === 'fhsa' ? 8000 : 0;
+                    setRoomAnnualLimit(String(defAnnual));
+                    setRoomCarryForward('0');
+                    setRoomYtdContributions('0');
+                    setRoomYtdWithdrawals('0');
+                    setRoomYtdMode('auto');
+                    setRoomFallbackAutoYtd(0);
+                    setRoomNotes('');
+                  }
+                }}
               >
                 <option value="tfsa">TFSA</option>
                 <option value="rrsp">RRSP</option>
@@ -2940,7 +4120,25 @@ export function AccountsPage() {
                 type="number"
                 className="input tabular-nums"
                 value={roomTaxYear}
-                onChange={(e) => setRoomTaxYear(e.target.value)}
+                onChange={(e) => {
+                  const nextYearStr = e.target.value;
+                  setRoomTaxYear(nextYearStr);
+                  const yrNum = Math.round(Number(nextYearStr));
+                  if (Number.isInteger(yrNum) && yrNum >= 2009 && yrNum <= 2100) {
+                    const found = registeredRooms.find(
+                      (r) => r.taxYear === yrNum && r.accountType === roomType,
+                    );
+                    if (found) {
+                      setRoomAnnualLimit(String(found.annualLimit));
+                      setRoomCarryForward(String(found.carryForwardRoom));
+                      setRoomYtdContributions(String(found.ytdContributions));
+                      setRoomYtdWithdrawals(String(found.ytdWithdrawals));
+                      setRoomYtdMode(found.ytdMode === 'manual' ? 'manual' : 'auto');
+                      setRoomFallbackAutoYtd(found.autoYtdContributions ?? 0);
+                      setRoomNotes(found.notes ?? '');
+                    }
+                  }
+                }}
                 required
               />
             </div>
@@ -2980,10 +4178,36 @@ export function AccountsPage() {
             </div>
           </div>
 
+          <div className="field">
+            <span className="field-label">YTD Contributions Source</span>
+            <div className="row-between row-wrap" style={{ gap: '8px' }}>
+              <SegmentedControl<RegisteredYtdMode>
+                size="sm"
+                ariaLabel="YTD contribution source mode"
+                options={YTD_MODE_OPTIONS}
+                value={roomYtdMode}
+                onChange={(nextMode) => {
+                  setRoomYtdMode(nextMode);
+                  if (nextMode === 'auto') {
+                    setRoomYtdContributions(String(modalAutoYtd));
+                  }
+                }}
+              />
+              <span className="text-muted" style={{ fontSize: '0.78rem' }}>
+                Auto-summed from activities:{' '}
+                <strong className="tabular-nums">
+                  {formatCurrency(modalAutoYtd, 'CAD')}
+                </strong>
+              </span>
+            </div>
+          </div>
+
           <div className="grid-2">
             <div className="field">
               <label htmlFor="room-contrib" className="field-label">
-                YTD Contributions (CAD)
+                {roomYtdMode === 'auto' && modalAutoYtd > 0
+                  ? 'YTD Contributions (Auto-computed CAD)'
+                  : 'YTD Contributions (CAD)'}
               </label>
               <input
                 id="room-contrib"
@@ -2991,10 +4215,20 @@ export function AccountsPage() {
                 step="0.01"
                 min="0"
                 className="input tabular-nums"
-                value={roomYtdContributions}
+                value={
+                  roomYtdMode === 'auto' && modalAutoYtd > 0
+                    ? String(modalAutoYtd)
+                    : roomYtdContributions
+                }
+                disabled={roomYtdMode === 'auto' && modalAutoYtd > 0}
                 onChange={(e) => setRoomYtdContributions(e.target.value)}
                 required
               />
+              {roomYtdMode === 'auto' && modalAutoYtd > 0 ? (
+                <span className="field-hint">
+                  Switch to Manual override above to enter a custom YTD total.
+                </span>
+              ) : null}
             </div>
 
             <div className="field">
@@ -3031,7 +4265,12 @@ export function AccountsPage() {
               Total Available: <MoneyText amount={roomPreview.total} currency="CAD" />
             </span>
             <span style={{ fontSize: '0.9rem', fontWeight: 600 }}>
-              Remaining Room: <MoneyText amount={roomPreview.remaining} currency="CAD" />
+              Remaining Room:{' '}
+              <MoneyText
+                amount={roomPreview.remaining}
+                currency="CAD"
+                colorize={roomPreview.remaining < 0}
+              />
             </span>
           </div>
         </form>

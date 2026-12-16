@@ -1,8 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
+  ArrowLeftRight,
+  ArrowUpRight,
   Bookmark,
   Check,
   ChevronDown,
+  ExternalLink,
   Keyboard,
   Pencil,
   SkipForward,
@@ -17,8 +21,20 @@ import type {
   SavedTransactionView,
 } from '@shared/types/api';
 import type { Transaction, TransactionBucket } from '@shared/types/finance';
-import { MoneyText, SearchableSelect, type SearchableSelectOptionMeta } from './ui';
+import {
+  MoneyText,
+  SearchableSelect,
+  StatusBadge,
+  type SearchableSelectOptionMeta,
+  type StatusTone,
+} from './ui';
 import { formatDate } from '../utils/format';
+import {
+  buildAccountsHref,
+  buildBudgetHref,
+  buildTransactionHref,
+  buildTransactionsHref,
+} from '../utils/navigation';
 
 export function txDisplayName(tx: Transaction): string {
   return tx.displayMerchant || tx.merchant || tx.description;
@@ -26,6 +42,23 @@ export function txDisplayName(tx: Transaction): string {
 
 export function txOriginalText(tx: Transaction): string {
   return tx.description || tx.merchant;
+}
+
+function sourceBadgeMeta(source: Transaction['source']): { label: string; tone: StatusTone } {
+  switch (source) {
+    case 'plaid':
+      return { label: 'Plaid', tone: 'benchmark' };
+    case 'snaptrade':
+      return { label: 'SnapTrade', tone: 'benchmark' };
+    case 'import':
+      return { label: 'Import', tone: 'warning' };
+    case 'manual':
+      return { label: 'Manual', tone: 'neutral' };
+    case 'seed':
+      return { label: 'Demo', tone: 'neutral' };
+    default:
+      return { label: String(source), tone: 'neutral' };
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -53,11 +86,16 @@ interface ReviewCardBodyProps {
   categoryOptions: string[];
   categoryOptionMeta: Record<string, SearchableSelectOptionMeta>;
   accountName: string;
+  accountHref?: string;
   busy: boolean;
   onAccept: () => void;
   onSkip: () => void;
   onSplit: () => void;
   onEdit: () => void;
+  onMarkTransfer?: () => void;
+  onFilterMerchant?: (merchant: string) => void;
+  onFilterAccount?: (accountId: string) => void;
+  onFilterPending?: () => void;
   onClose: () => void;
   onToggleShortcuts: () => void;
 }
@@ -71,11 +109,16 @@ export function ReviewCardBody({
   categoryOptions,
   categoryOptionMeta,
   accountName,
+  accountHref,
   busy,
   onAccept,
   onSkip,
   onSplit,
   onEdit,
+  onMarkTransfer,
+  onFilterMerchant,
+  onFilterAccount,
+  onFilterPending,
   onClose,
   onToggleShortcuts,
 }: ReviewCardBodyProps) {
@@ -87,9 +130,21 @@ export function ReviewCardBody({
         </span>
         <strong>All caught up</strong>
         <p>Nothing is waiting for review right now. New transactions will show up here.</p>
-        <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
-          Back to ledger
-        </button>
+        <div className="rv-empty-actions">
+          <button type="button" className="btn btn-primary btn-sm" onClick={onClose}>
+            Back to ledger
+          </button>
+          <Link to={buildBudgetHref()} className="btn btn-secondary btn-sm" onClick={onClose}>
+            Check Budget
+          </Link>
+          <Link
+            to={buildAccountsHref({ tab: 'sync' })}
+            className="btn btn-secondary btn-sm"
+            onClick={onClose}
+          >
+            Sync Accounts
+          </Link>
+        </div>
       </div>
     );
   }
@@ -102,6 +157,8 @@ export function ReviewCardBody({
       ? (item.suggestions[selection.chip] ?? null)
       : null;
   const canAccept = selection.manual !== null || selectedSuggestion !== null;
+  const resolvedAccountHref =
+    accountHref ?? buildAccountsHref({ tab: 'accounts', accountId: tx.accountId });
 
   return (
     <div className="rv-card">
@@ -121,7 +178,25 @@ export function ReviewCardBody({
       <div className="rv-head">
         <div className="rv-head-main">
           <h3 className="rv-merchant" title={original}>
-            {name}
+            {onFilterMerchant ? (
+              <button
+                type="button"
+                className="rv-merchant-btn"
+                onClick={() => onFilterMerchant(name)}
+                title={`Inspect all transactions matching "${name}"`}
+              >
+                {name}
+              </button>
+            ) : (
+              <Link
+                to={buildTransactionsHref({ search: name })}
+                className="rv-merchant-btn"
+                onClick={onClose}
+                title={`Inspect all transactions matching "${name}"`}
+              >
+                {name}
+              </Link>
+            )}
           </h3>
           {original && original !== name ? (
             <p className="rv-original" title="Original bank text">
@@ -142,10 +217,71 @@ export function ReviewCardBody({
       <div className="rv-meta">
         <span>{formatDate(tx.date, 'medium')}</span>
         <span aria-hidden="true">·</span>
-        <span>{accountName}</span>
-        {tx.pending ? <span className="rv-pending">Pending</span> : null}
+        <span className="tx-badge-with-jump">
+          {onFilterAccount ? (
+            <button
+              type="button"
+              className="rv-meta-link"
+              onClick={() => onFilterAccount(tx.accountId)}
+              title={`Filter ledger to ${accountName}`}
+            >
+              {accountName}
+            </button>
+          ) : (
+            <Link
+              to={buildTransactionsHref({ accountId: tx.accountId })}
+              className="rv-meta-link"
+              onClick={onClose}
+              title={`Filter ledger to ${accountName}`}
+            >
+              {accountName}
+            </Link>
+          )}
+          <Link
+            to={resolvedAccountHref}
+            className="inline-jump-link"
+            onClick={onClose}
+            title={`Open ${accountName}`}
+            aria-label={`Open ${accountName}`}
+          >
+            <ArrowUpRight size={11} />
+          </Link>
+        </span>
+        {tx.pending ? (
+          onFilterPending ? (
+            <button
+              type="button"
+              className="rv-pending rv-pending-btn"
+              onClick={onFilterPending}
+              title="Filter pending transactions in ledger"
+            >
+              Pending
+            </button>
+          ) : (
+            <Link
+              to={buildTransactionsHref({ pending: true })}
+              className="rv-pending rv-pending-btn"
+              onClick={onClose}
+              title="Filter pending transactions in ledger"
+            >
+              Pending
+            </Link>
+          )
+        ) : null}
         <span aria-hidden="true">·</span>
-        <span className="rv-current">Currently: {tx.category}</span>
+        <Link
+          to={buildBudgetHref({
+            tab: 'categories',
+            category: tx.category,
+            month: tx.date.slice(0, 7),
+          })}
+          className="rv-current rv-meta-link"
+          onClick={onClose}
+          title={`View "${tx.category}" in Budget`}
+        >
+          <span>Currently: {tx.category}</span>
+          <ArrowUpRight size={11} aria-hidden="true" />
+        </Link>
       </div>
 
       <div className="rv-section-label">Suggested category</div>
@@ -214,6 +350,27 @@ export function ReviewCardBody({
           <Pencil size={14} />
           <span>Edit</span>
         </button>
+        {onMarkTransfer ? (
+          <button
+            type="button"
+            className="btn btn-secondary"
+            disabled={busy}
+            onClick={onMarkTransfer}
+            title="Mark as internal transfer and clear from review queue"
+          >
+            <ArrowLeftRight size={14} />
+            <span>Mark Transfer</span>
+          </button>
+        ) : null}
+        <Link
+          to={buildTransactionHref(tx)}
+          className="btn btn-ghost"
+          onClick={onClose}
+          title="Highlight this transaction in the ledger"
+        >
+          <ExternalLink size={14} />
+          <span>View in ledger</span>
+        </Link>
       </div>
     </div>
   );
@@ -236,24 +393,59 @@ export function RulePromptBar({
   busy,
   onCreate,
   onDismiss,
+  onPreviewMatches,
+  onOpenRules,
 }: {
   prompt: RulePromptState;
   busy: boolean;
   onCreate: () => void;
   onDismiss: () => void;
+  onPreviewMatches?: () => void;
+  onOpenRules?: () => void;
 }) {
   return (
     <div className="rule-prompt" role="status" aria-live="polite">
       <div className="rule-prompt-text">
         Always categorize <strong>{prompt.merchant}</strong> as <strong>{prompt.category}</strong>?
         {prompt.matchCount > 0 ? (
-          <span className="rule-prompt-sub">
+          <>
             {' '}
-            Also fixes {prompt.matchCount} past transaction{prompt.matchCount === 1 ? '' : 's'}.
-          </span>
+            {onPreviewMatches ? (
+              <button
+                type="button"
+                className="rule-prompt-sub-btn"
+                onClick={onPreviewMatches}
+                title={`Filter ledger to transactions matching "${prompt.pattern}"`}
+              >
+                Also fixes {prompt.matchCount} past transaction{prompt.matchCount === 1 ? '' : 's'}.
+              </button>
+            ) : (
+              <Link
+                to={buildTransactionsHref({ search: prompt.pattern })}
+                className="rule-prompt-sub-btn"
+                title={`Filter ledger to transactions matching "${prompt.pattern}"`}
+              >
+                Also fixes {prompt.matchCount} past transaction{prompt.matchCount === 1 ? '' : 's'}.
+              </Link>
+            )}
+          </>
         ) : null}
       </div>
       <div className="rule-prompt-actions">
+        {onOpenRules ? (
+          <button
+            type="button"
+            className="btn btn-secondary btn-sm"
+            disabled={busy}
+            onClick={onOpenRules}
+          >
+            Manage Rules
+          </button>
+        ) : (
+          <Link to={buildTransactionsHref({ rules: true })} className="btn btn-secondary btn-sm">
+            Manage Rules
+          </Link>
+        )}
         <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={onCreate}>
           {busy ? 'Creating…' : 'Create rule'}
         </button>
@@ -436,27 +628,99 @@ function DuplicateSide({
   tx,
   accountName,
   onDelete,
+  onEdit,
+  onFilterAccount,
+  onClose,
 }: {
   tx: Transaction;
   accountName: string;
   onDelete: () => void;
+  onEdit?: (tx: Transaction) => void;
+  onFilterAccount?: (accountId: string) => void;
+  onClose?: () => void;
 }) {
+  const srcMeta = sourceBadgeMeta(tx.source);
+  const fullDesc = txOriginalText(tx);
+  const display = txDisplayName(tx);
+
   return (
     <div className="dup-side">
-      <div className="dup-name" title={txOriginalText(tx)}>
-        {txDisplayName(tx)}
+      <div className="dup-head-row">
+        <div className="dup-name" title={fullDesc}>
+          {display}
+        </div>
+        <StatusBadge tone={srcMeta.tone} label={srcMeta.label} />
       </div>
+      {fullDesc ? (
+        <div className="dup-description" title={fullDesc}>
+          {fullDesc}
+        </div>
+      ) : null}
       <div className="dup-meta">
-        {formatDate(tx.date, 'medium')} · {accountName}
+        <span>{formatDate(tx.date, 'medium')}</span>
+        <span aria-hidden="true">·</span>
+        {onFilterAccount ? (
+          <button
+            type="button"
+            className="dup-meta-link"
+            onClick={() => onFilterAccount(tx.accountId)}
+            title={`Filter ledger to ${accountName}`}
+          >
+            {accountName}
+          </button>
+        ) : (
+          <Link
+            to={buildTransactionsHref({ accountId: tx.accountId })}
+            className="dup-meta-link"
+            onClick={onClose}
+          >
+            {accountName}
+          </Link>
+        )}
       </div>
       <div className="dup-amount tabular-nums">
         <MoneyText amount={tx.amount} currency={tx.currency} signed colorize={!tx.isTransfer} />
       </div>
-      <div className="dup-meta">{tx.category}</div>
-      <button type="button" className="btn btn-ghost btn-sm text-negative" onClick={onDelete}>
-        <Trash2 size={13} />
-        <span>Delete this one</span>
-      </button>
+      <div className="dup-meta">
+        <Link
+          to={buildBudgetHref({
+            tab: 'categories',
+            category: tx.category,
+            month: tx.date.slice(0, 7),
+          })}
+          className="dup-meta-link"
+          onClick={onClose}
+          title={`View "${tx.category}" in Budget`}
+        >
+          <span>{tx.category}</span>
+          <ArrowUpRight size={11} aria-hidden="true" />
+        </Link>
+      </div>
+      <div className="dup-side-actions">
+        <Link
+          to={buildTransactionHref(tx)}
+          className="btn btn-ghost btn-sm"
+          onClick={onClose}
+          title="Highlight this copy in ledger"
+        >
+          <ExternalLink size={13} />
+          <span>View in ledger</span>
+        </Link>
+        {onEdit ? (
+          <button
+            type="button"
+            className="btn btn-ghost btn-sm"
+            onClick={() => onEdit(tx)}
+          >
+            <Pencil size={13} />
+            <span>Edit</span>
+          </button>
+        ) : null}
+        <button type="button" className="btn btn-ghost btn-sm text-negative" onClick={onDelete}>
+          <Trash2 size={13} />
+          <span>Delete this one</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -467,12 +731,18 @@ export function DuplicatesList({
   busyPairId,
   onKeepBoth,
   onDelete,
+  onEdit,
+  onFilterAccount,
+  onClose,
 }: {
   pairs: DuplicatePair[];
   accountName: (accountId: string) => string;
   busyPairId: string | null;
   onKeepBoth: (pair: DuplicatePair) => void;
   onDelete: (tx: Transaction) => void;
+  onEdit?: (tx: Transaction) => void;
+  onFilterAccount?: (accountId: string) => void;
+  onClose?: () => void;
 }) {
   if (pairs.length === 0) {
     return (
@@ -494,11 +764,17 @@ export function DuplicatesList({
               tx={pair.a}
               accountName={accountName(pair.a.accountId)}
               onDelete={() => onDelete(pair.a)}
+              onEdit={onEdit}
+              onFilterAccount={onFilterAccount}
+              onClose={onClose}
             />
             <DuplicateSide
               tx={pair.b}
               accountName={accountName(pair.b.accountId)}
               onDelete={() => onDelete(pair.b)}
+              onEdit={onEdit}
+              onFilterAccount={onFilterAccount}
+              onClose={onClose}
             />
           </div>
           <div className="dup-footer">
@@ -516,3 +792,4 @@ export function DuplicatesList({
     </div>
   );
 }
+

@@ -14,22 +14,35 @@ import {
 } from '../server/src/services/categorizer.js';
 import type {
   AccountsListResponse,
+  AlertsResponse,
   ApplyRulesResponse,
   AutoDetectRecurringResponse,
   BackupImportResponse,
   BudgetOverviewResponse,
+  BudgetSplitResponse,
   BulkCategorizeResponse,
+  CanadianTaxSummaryResponse,
+  ContributionRoomResponse,
   DashboardResponse,
   DemoResetResponse,
+  HouseholdSummaryResponse,
+  ImportConfirmResponse,
+  ImportPreviewResponse,
   InvestmentsOverviewResponse,
   PinActionResponse,
   PlannerDefaultsResponse,
+  PostRetirementConfigResponse,
   RebalanceCalculateResponse,
   RegisteredRoomsResponse,
   SystemStatusResponse,
+  TransactionResponse,
   TransactionsListResponse,
 } from '../shared/src/types/api.js';
-import type { BackupPayload, CategorizationRule } from '../shared/src/types/finance.js';
+import type {
+  BackupPayload,
+  CategorizationRule,
+  PostRetirementConfig,
+} from '../shared/src/types/finance.js';
 
 describe('Meridian Backend API & Services', () => {
   let db: DatabaseSync;
@@ -1041,6 +1054,8 @@ describe('Meridian Backend API & Services', () => {
     });
 
     it('supports GET and PUT /api/investments/contribution-room with 2026 defaults and YTD deposit auto-sum', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
       const initial = (
         await request(app).get('/api/investments/contribution-room').expect(200)
       ).body as {
@@ -1116,6 +1131,1562 @@ describe('Meridian Backend API & Services', () => {
       expect(updatedRrsp?.remainingRoom).toBeCloseTo(20000 - (rrsp?.ytdContributed ?? 0), 2);
     });
   });
+
+  describe('Wave 3 360° Integration Coverage', () => {
+    const torontoToday = (): string =>
+      new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(new Date());
+
+    it('unifies registered_rooms across accounts, investments, dashboard, planner, ytdMode, and fhsaEligible=false', async () => {
+      // Demo workspace exposes seeded RRSP annualLimit = 16146 uniformly
+      const demoRoomRes = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as ContributionRoomResponse;
+      expect(demoRoomRes.buckets.find((b) => b.accountType === 'rrsp')?.annualLimit).toBe(16146);
+
+      // Switch to live
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
+      const tfsaAcc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBDB',
+            name: 'Live TFSA',
+            accountClass: 'investment',
+            subtype: 'tfsa',
+            currency: 'CAD',
+            balance: 1000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const fhsaAcc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBDB',
+            name: 'Live FHSA',
+            accountClass: 'investment',
+            subtype: 'fhsa',
+            currency: 'CAD',
+            balance: 5000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const roomInit = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as ContributionRoomResponse;
+      const taxYear = roomInit.taxYear;
+
+      db.prepare(
+        `INSERT INTO investment_activities
+          (id, workspace, account_id, date, type, symbol, description, quantity, price, amount, currency, fees, source, created_at)
+         VALUES (?, 'live', ?, ?, 'deposit', NULL, 'TFSA Auto Deposit', NULL, NULL, 1500, 'CAD', 0, 'manual', ?)`,
+      ).run('uni-act-1', tfsaAcc.id, `${taxYear}-03-01`, new Date().toISOString());
+
+      // PUT /api/accounts/registered-rooms reflects immediately in investments & dashboard
+      await request(app)
+        .put('/api/accounts/registered-rooms')
+        .send({
+          taxYear,
+          accountType: 'tfsa',
+          annualLimit: 7000,
+          carryForwardRoom: 5000,
+          ytdContributions: 0,
+          ytdMode: 'auto',
+        })
+        .expect(200);
+
+      const invAuto = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as ContributionRoomResponse;
+      const invTfsaAuto = invAuto.buckets.find((b) => b.accountType === 'tfsa')!;
+      expect(invTfsaAuto.ytdMode).toBe('auto');
+      expect(invTfsaAuto.autoYtdContributions).toBe(1500);
+      expect(invTfsaAuto.ytdContributed).toBe(1500);
+      expect(invTfsaAuto.remainingRoom).toBe(10500);
+      expect(invTfsaAuto.accountIds).toContain(tfsaAcc.id);
+
+      const dashAuto = (await request(app).get('/api/dashboard').expect(200))
+        .body as DashboardResponse;
+      const dashTfsaAuto = dashAuto.registeredRooms.find((r) => r.accountType === 'tfsa')!;
+      expect(dashTfsaAuto.totalRoom).toBe(12000);
+      expect(dashTfsaAuto.ytdContributions).toBe(1500);
+      expect(dashTfsaAuto.remainingRoom).toBe(10500);
+
+      // Switch ytdMode to 'manual'
+      await request(app)
+        .put('/api/accounts/registered-rooms')
+        .send({
+          taxYear,
+          accountType: 'tfsa',
+          annualLimit: 7000,
+          carryForwardRoom: 5000,
+          ytdContributions: 4200,
+          ytdMode: 'manual',
+        })
+        .expect(200);
+
+      const invManual = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as ContributionRoomResponse;
+      const invTfsaManual = invManual.buckets.find((b) => b.accountType === 'tfsa')!;
+      expect(invTfsaManual.ytdMode).toBe('manual');
+      expect(invTfsaManual.ytdContributed).toBe(4200);
+      expect(invTfsaManual.autoYtdContributions).toBe(1500);
+      expect(invTfsaManual.remainingRoom).toBe(7800);
+
+      // Switch back to 'auto'
+      await request(app)
+        .put('/api/accounts/registered-rooms')
+        .send({
+          taxYear,
+          accountType: 'tfsa',
+          annualLimit: 7000,
+          carryForwardRoom: 5000,
+          ytdMode: 'auto',
+        })
+        .expect(200);
+
+      const invBackAuto = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as ContributionRoomResponse;
+      expect(invBackAuto.buckets.find((b) => b.accountType === 'tfsa')?.ytdContributed).toBe(1500);
+
+      // fhsaEligible = false hides FHSA everywhere
+      const prefOff = (
+        await request(app)
+          .patch('/api/system/preferences')
+          .send({ fhsaEligible: false })
+          .expect(200)
+      ).body as SystemStatusResponse;
+      expect(prefOff.fhsaEligible).toBe(false);
+
+      const roomsOff = (
+        await request(app).get('/api/accounts/registered-rooms').expect(200)
+      ).body as RegisteredRoomsResponse;
+      expect(roomsOff.registeredRooms.some((r) => r.accountType === 'fhsa')).toBe(false);
+
+      const invOff = (
+        await request(app).get('/api/investments/contribution-room').expect(200)
+      ).body as ContributionRoomResponse;
+      expect(invOff.buckets.some((b) => b.accountType === 'fhsa')).toBe(false);
+
+      const dashOff = (await request(app).get('/api/dashboard').expect(200))
+        .body as DashboardResponse;
+      expect(dashOff.registeredRooms.some((r) => r.accountType === 'fhsa')).toBe(false);
+      expect(dashOff.accountsSummary.some((a) => a.id === fhsaAcc.id)).toBe(false);
+      expect(dashOff.totalInvestmentsCad).toBe(1000);
+
+      const plannerOff = (await request(app).get('/api/planner').expect(200))
+        .body as PlannerDefaultsResponse;
+      expect(plannerOff.registeredRooms.some((r) => r.accountType === 'fhsa')).toBe(false);
+    });
+
+    it('computes household net worth including investment holdings, ?month=, categoryId, and selfSpentCad', async () => {
+      const regA = await request(app)
+        .post('/api/system/auth/register')
+        .send({ username: 'alice', displayName: 'Alice', password: 'alice-password-1' })
+        .expect(201);
+      const cookieA = (regA.headers['set-cookie'] as string[])[0];
+
+      const regB = await request(app)
+        .post('/api/system/auth/register')
+        .send({ username: 'bob', displayName: 'Bob', password: 'bob-password-1' })
+        .expect(201);
+      const cookieB = (regB.headers['set-cookie'] as string[])[0];
+
+      await request(app)
+        .patch('/api/system/household/opt-in')
+        .set('Cookie', cookieA)
+        .send({ optedIn: true })
+        .expect(200);
+      await request(app)
+        .patch('/api/system/household/opt-in')
+        .set('Cookie', cookieB)
+        .send({ optedIn: true })
+        .expect(200);
+
+      const accACheq = (
+        await request(app)
+          .post('/api/accounts')
+          .set('Cookie', cookieA)
+          .send({
+            institution: 'NBC',
+            name: 'Alice Chequing',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 2000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const accATfsa = (
+        await request(app)
+          .post('/api/accounts')
+          .set('Cookie', cookieA)
+          .send({
+            institution: 'NBDB',
+            name: 'Alice TFSA',
+            accountClass: 'investment',
+            subtype: 'tfsa',
+            currency: 'CAD',
+            balance: 500,
+          })
+          .expect(201)
+      ).body.account;
+
+      // 10 shares of XEQT.TO @ seeded quote 34.80 = 348.00 CAD
+      await request(app)
+        .post('/api/investments/holdings')
+        .set('Cookie', cookieA)
+        .send({
+          accountId: accATfsa.id,
+          symbol: 'XEQT.TO',
+          name: 'iShares Core Equity ETF Portfolio',
+          quantity: 10,
+          avgCost: 30,
+          currency: 'CAD',
+          assetClass: 'equity',
+          sector: 'Broad Market ETF',
+          geography: 'Global',
+          targetWeight: 100,
+        })
+        .expect(201);
+
+      const catA = (
+        await request(app)
+          .post('/api/budget/categories')
+          .set('Cookie', cookieA)
+          .send({ name: 'Household Food', bucket: 'needs', monthlyLimit: 600, color: '#10b981' })
+          .expect(201)
+      ).body.category;
+
+      await request(app)
+        .put(`/api/budget/categories/${catA.id}/limit`)
+        .set('Cookie', cookieA)
+        .send({ month: '2026-11', monthlyLimit: 750 })
+        .expect(200);
+
+      await request(app)
+        .post('/api/transactions')
+        .set('Cookie', cookieA)
+        .send({
+          accountId: accACheq.id,
+          date: '2026-11-10',
+          description: 'IGA NOVEMBER',
+          merchant: 'IGA',
+          amount: -180,
+          category: 'Household Food',
+          bucket: 'needs',
+        })
+        .expect(201);
+
+      // Different month should not pollute ?month=2026-11
+      await request(app)
+        .post('/api/transactions')
+        .set('Cookie', cookieA)
+        .send({
+          accountId: accACheq.id,
+          date: '2026-12-03',
+          description: 'IGA DECEMBER',
+          merchant: 'IGA',
+          amount: -90,
+          category: 'Household Food',
+          bucket: 'needs',
+        })
+        .expect(201);
+
+      const accBSav = (
+        await request(app)
+          .post('/api/accounts')
+          .set('Cookie', cookieB)
+          .send({
+            institution: 'TD',
+            name: 'Bob Savings',
+            accountClass: 'banking',
+            subtype: 'savings',
+            currency: 'CAD',
+            balance: 1000,
+          })
+          .expect(201)
+      ).body.account;
+
+      await request(app)
+        .post('/api/transactions')
+        .set('Cookie', cookieB)
+        .send({
+          accountId: accBSav.id,
+          date: '2026-11-12',
+          description: 'METRO NOVEMBER',
+          merchant: 'Metro',
+          amount: -120,
+          category: 'Household Food',
+          bucket: 'needs',
+        })
+        .expect(201);
+
+      const hh = (
+        await request(app)
+          .get('/api/system/household?month=2026-11')
+          .set('Cookie', cookieA)
+          .expect(200)
+      ).body as HouseholdSummaryResponse;
+
+      expect(hh.isOptedIn).toBe(true);
+      expect(hh.month).toBe('2026-11');
+      expect(hh.memberCount).toBe(2);
+      const aliceMember = hh.members.find((m) => m.username === 'alice')!;
+      expect(aliceMember.assetsCad).toBeCloseTo(2848, 2);
+      expect(aliceMember.netWorthCad).toBeCloseTo(2848, 2);
+      expect(hh.combined?.netWorthCad).toBeCloseTo(3848, 2);
+
+      const hhFood = hh.categoryTotals.find((c) => c.name === 'Household Food')!;
+      expect(hhFood.categoryId).toBe(catA.id);
+      expect(hhFood.spentCad).toBe(300);
+      expect(hhFood.selfSpentCad).toBe(180);
+      expect(hhFood.budgetedCad).toBe(750);
+    });
+
+    it('emits all 8 alert categories with exact deep-link hrefs and triggeredAt', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+      const today = torontoToday();
+      const currentMonth = today.slice(0, 7);
+      const taxYear = Number(today.slice(0, 4));
+      const nowIso = new Date().toISOString();
+
+      const acc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'Live Chequing',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 3000,
+          })
+          .expect(201)
+      ).body.account;
+
+      // 1. sync alert
+      db.prepare(
+        `INSERT INTO connections
+          (id, workspace, provider, institution_name, institution_id, status, encrypted_credentials, last_error, created_at, updated_at)
+         VALUES ('conn-alert-1', 'live', 'plaid', 'NBC Bank', 'ins_nbc', 'needs_reauth', 'enc', '2FA expired', ?, ?)`,
+      ).run(nowIso, nowIso);
+
+      // 2. budget alert
+      const cat = (
+        await request(app)
+          .post('/api/budget/categories')
+          .send({ name: 'AlertDining', bucket: 'wants', monthlyLimit: 100, color: '#ef4444' })
+          .expect(201)
+      ).body.category;
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'BISTRO',
+          merchant: 'Bistro',
+          amount: -115,
+          category: 'AlertDining',
+          bucket: 'wants',
+        })
+        .expect(201);
+
+      // 3. bill alert
+      const bill = (
+        await request(app)
+          .post('/api/budget/recurring')
+          .send({
+            name: 'Hydro Alert Bill',
+            merchant: 'Hydro',
+            amount: 95,
+            isIncome: false,
+            cadence: 'monthly',
+            category: 'Utilities',
+            bucket: 'needs',
+            nextDueDate: today,
+          })
+          .expect(201)
+      ).body.item;
+
+      // 4. stock alert with triggeredAt
+      const stockAlert = (
+        await request(app)
+          .post('/api/stocks/alerts')
+          .send({ symbol: 'XEQT.TO', kind: 'above', threshold: 30 })
+          .expect(201)
+      ).body as { id: string };
+      const triggeredAt = '2026-12-16T12:00:00.000Z';
+      db.prepare(
+        `UPDATE stock_alerts SET triggered_at = ?, triggered_detail = 'Above $30.00' WHERE id = ?`,
+      ).run(triggeredAt, stockAlert.id);
+
+      // 5. review alert (uncategorized)
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'UNMAPPED MERCHANT XYZ',
+          amount: -22,
+        })
+        .expect(201);
+
+      // 6. duplicates alert
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'DUP BAKERY',
+          merchant: 'Dup Bakery',
+          amount: -14.5,
+          category: 'Groceries',
+          bucket: 'needs',
+        })
+        .expect(201);
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'DUP BAKERY',
+          merchant: 'Dup Bakery',
+          amount: -14.5,
+          category: 'Groceries',
+          bucket: 'needs',
+        })
+        .expect(201);
+
+      // 7. over-contributed room alert
+      await request(app)
+        .put('/api/accounts/registered-rooms')
+        .send({
+          taxYear,
+          accountType: 'tfsa',
+          annualLimit: 7000,
+          carryForwardRoom: 0,
+          ytdContributions: 8200,
+          ytdMode: 'manual',
+        })
+        .expect(200);
+
+      // 8. disconnected backup drive alert
+      const savedBackupDir = process.env.MERIDIAN_BACKUP_DIR;
+      process.env.MERIDIAN_BACKUP_DIR = '/Volumes/MissingMeridianDriveForTest';
+      try {
+        const res = (await request(app).get('/api/system/alerts').expect(200))
+          .body as AlertsResponse;
+
+        const byCategory = new Map(res.alerts.map((a) => [a.category, a]));
+        expect(byCategory.get('sync')?.href).toBe('/accounts?tab=sync&connectionId=conn-alert-1');
+        expect(byCategory.get('budget')?.href).toBe(
+          `/budget?tab=categories&month=${currentMonth}&categoryId=${encodeURIComponent(cat.id)}`,
+        );
+        expect(byCategory.get('bill')?.href).toBe(
+          `/budget?tab=bills&billId=${encodeURIComponent(bill.id)}`,
+        );
+        expect(byCategory.get('stock')?.href).toBe('/stocks?symbol=XEQT.TO&tab=plan');
+        expect(byCategory.get('stock')?.triggeredAt).toBe(triggeredAt);
+        expect(byCategory.get('review')?.href).toBe('/transactions?review=1');
+        expect(byCategory.get('duplicates')?.href).toBe('/transactions?duplicates=1');
+        expect(byCategory.get('room')?.href).toBe('/investments?tab=contribution&accountType=tfsa');
+        expect(byCategory.get('backup')?.href).toBe('/settings?section=drive');
+      } finally {
+        if (savedBackupDir === undefined) {
+          delete process.env.MERIDIAN_BACKUP_DIR;
+        } else {
+          process.env.MERIDIAN_BACKUP_DIR = savedBackupDir;
+        }
+      }
+    });
+
+    it('keeps Dashboard and Budget in parity across monthly limit overrides, parent_id rollups, and custom split', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+      const today = torontoToday();
+      const currentMonth = today.slice(0, 7);
+
+      const acc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'Chequing',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 5000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const foodCat = (
+        await request(app)
+          .post('/api/budget/categories')
+          .send({ name: 'Food Parent', bucket: 'needs', monthlyLimit: 800, color: '#10b981' })
+          .expect(201)
+      ).body.category;
+
+      await request(app)
+        .post('/api/budget/categories')
+        .send({
+          name: 'Specialty Coffee',
+          bucket: 'needs',
+          parentId: foodCat.id,
+          monthlyLimit: 150,
+          color: '#059669',
+        })
+        .expect(201);
+
+      await request(app)
+        .post('/api/budget/categories')
+        .send({ name: 'Fun Wants', bucket: 'wants', monthlyLimit: 400, color: '#f59e0b' })
+        .expect(201);
+
+      await request(app)
+        .put(`/api/budget/categories/${foodCat.id}/limit`)
+        .send({ month: currentMonth, monthlyLimit: 900 })
+        .expect(200);
+
+      // Invalid split rejected
+      await request(app)
+        .put('/api/budget/split')
+        .send({ needs: 50, wants: 40, savings: 20 })
+        .expect(400);
+
+      // Valid custom split persisted
+      const splitPut = (
+        await request(app)
+          .put('/api/budget/split')
+          .send({ needs: 60, wants: 25, savings: 15 })
+          .expect(200)
+      ).body as BudgetSplitResponse;
+      expect(splitPut.split).toEqual({ needs: 60, wants: 25, savings: 15 });
+
+      const splitGet = (await request(app).get('/api/budget/split').expect(200))
+        .body as BudgetSplitResponse;
+      expect(splitGet.isDefault).toBe(false);
+      expect(splitGet.split).toEqual({ needs: 60, wants: 25, savings: 15 });
+
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'PAYROLL',
+          merchant: 'Employer',
+          amount: 5000,
+          category: 'Payroll',
+          bucket: 'income',
+        })
+        .expect(201);
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'GROCERY RUN',
+          merchant: 'IGA',
+          amount: -950,
+          category: 'Food Parent',
+          bucket: 'needs',
+        })
+        .expect(201);
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: today,
+          description: 'ESPRESSO BEANS',
+          merchant: 'Cafe',
+          amount: -200,
+          category: 'Specialty Coffee',
+          bucket: 'needs',
+        })
+        .expect(201);
+
+      const budget = (
+        await request(app).get(`/api/budget?month=${currentMonth}`).expect(200)
+      ).body as BudgetOverviewResponse;
+      const dashboard = (await request(app).get('/api/dashboard').expect(200))
+        .body as DashboardResponse;
+
+      const foodStatus = budget.categories.find((c) => c.id === foodCat.id)!;
+      expect(foodStatus.monthlyLimit).toBe(900);
+      expect(foodStatus.spentCad).toBe(1150); // 950 + 200 child rollup
+      expect(foodStatus.hasLimitOverride).toBe(true);
+
+      // Total budgeted = 900 + 400 = 1300 (child 150 not double-counted)
+      expect(budget.totalBudgetedCad).toBe(1300);
+      expect(dashboard.budgetSummary.totalBudgetedCad).toBe(budget.totalBudgetedCad);
+      expect(dashboard.budgetSummary.totalSpentCad).toBe(budget.totalSpentThisMonthCad);
+      expect(dashboard.budgetSummary.buckets).toEqual(budget.bucketBreakdown);
+      expect(dashboard.budgetSummary.buckets.map((b) => b.targetPct)).toEqual([60, 25, 15]);
+      expect(dashboard.budgetSummary.topOverspent[0]).toMatchObject({
+        category: 'Food Parent',
+        categoryId: foodCat.id,
+        bucket: 'needs',
+        month: currentMonth,
+        spentCad: 1150,
+        limitCad: 900,
+      });
+    });
+
+    it('cascades category rename and delete to transactions and recurring_items', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
+      const acc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'Chequing',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 1000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const parentCat = (
+        await request(app)
+          .post('/api/budget/categories')
+          .send({ name: 'Dining Old', bucket: 'wants', monthlyLimit: 200 })
+          .expect(201)
+      ).body.category;
+
+      await request(app)
+        .post('/api/budget/categories')
+        .send({ name: 'Boba Drinks', bucket: 'wants', parentId: parentCat.id, monthlyLimit: 50 })
+        .expect(201);
+
+      const txParent = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: acc.id,
+            date: '2026-12-05',
+            description: 'Bistro',
+            amount: -45,
+            category: 'Dining Old',
+            bucket: 'wants',
+          })
+          .expect(201)
+      ).body.transaction;
+
+      const txChild = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: acc.id,
+            date: '2026-12-06',
+            description: 'Tea Shop',
+            amount: -9,
+            category: 'Boba Drinks',
+            bucket: 'wants',
+          })
+          .expect(201)
+      ).body.transaction;
+
+      const recParent = (
+        await request(app)
+          .post('/api/budget/recurring')
+          .send({
+            name: 'Supper Club',
+            merchant: 'Supper Club',
+            amount: 40,
+            cadence: 'monthly',
+            category: 'Dining Old',
+            bucket: 'wants',
+            nextDueDate: '2027-01-05',
+          })
+          .expect(201)
+      ).body.item;
+
+      const recChild = (
+        await request(app)
+          .post('/api/budget/recurring')
+          .send({
+            name: 'Monthly Boba',
+            merchant: 'Tea Shop',
+            amount: 12,
+            cadence: 'monthly',
+            category: 'Boba Drinks',
+            bucket: 'wants',
+            nextDueDate: '2027-01-06',
+          })
+          .expect(201)
+      ).body.item;
+
+      // Rename parent -> Dining New
+      await request(app)
+        .patch(`/api/budget/categories/${parentCat.id}`)
+        .send({ name: 'Dining New' })
+        .expect(200);
+
+      const afterRenameTx = (
+        await request(app).get(`/api/transactions/${txParent.id}`).expect(200)
+      ).body as TransactionResponse;
+      expect(afterRenameTx.transaction.category).toBe('Dining New');
+
+      const afterRenameBudget = (await request(app).get('/api/budget').expect(200))
+        .body as BudgetOverviewResponse;
+      expect(afterRenameBudget.recurringItems.find((r) => r.id === recParent.id)?.category).toBe(
+        'Dining New',
+      );
+
+      // Delete parent -> cascades both Dining New and child Boba Drinks to 'Uncategorized'
+      await request(app).delete(`/api/budget/categories/${parentCat.id}`).expect(200);
+
+      const afterDeleteParentTx = (
+        await request(app).get(`/api/transactions/${txParent.id}`).expect(200)
+      ).body as TransactionResponse;
+      const afterDeleteChildTx = (
+        await request(app).get(`/api/transactions/${txChild.id}`).expect(200)
+      ).body as TransactionResponse;
+      expect(afterDeleteParentTx.transaction.category).toBe('Uncategorized');
+      expect(afterDeleteChildTx.transaction.category).toBe('Uncategorized');
+
+      const afterDeleteBudget = (await request(app).get('/api/budget').expect(200))
+        .body as BudgetOverviewResponse;
+      expect(afterDeleteBudget.recurringItems.find((r) => r.id === recParent.id)?.category).toBe(
+        'Uncategorized',
+      );
+      expect(afterDeleteBudget.recurringItems.find((r) => r.id === recChild.id)?.category).toBe(
+        'Uncategorized',
+      );
+    });
+
+    it('auto-syncs savings goal balances and supports POST /api/budget/goals/:id/sync-balance', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
+      const tfsaAcc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBDB',
+            name: 'Goal TFSA',
+            accountClass: 'investment',
+            subtype: 'tfsa',
+            currency: 'CAD',
+            balance: 500,
+          })
+          .expect(201)
+      ).body.account;
+
+      // 10 * 34.80 = 348 + 500 cash = 848 total CAD
+      await request(app)
+        .post('/api/investments/holdings')
+        .send({
+          accountId: tfsaAcc.id,
+          symbol: 'XEQT.TO',
+          name: 'iShares XEQT',
+          quantity: 10,
+          avgCost: 30,
+          currency: 'CAD',
+          assetClass: 'equity',
+          sector: 'Broad Market ETF',
+          geography: 'Global',
+        })
+        .expect(201);
+
+      const autoGoal = (
+        await request(app)
+          .post('/api/budget/goals')
+          .send({
+            name: 'Auto TFSA Goal',
+            targetAmount: 10000,
+            currentAmount: 10,
+            linkedAccountId: tfsaAcc.id,
+            autoSyncBalance: true,
+          })
+          .expect(201)
+      ).body.goal;
+      expect(autoGoal.autoSyncBalance).toBe(true);
+      expect(autoGoal.currentAmount).toBeCloseTo(848, 2);
+      expect(autoGoal.linkedAccountBalanceCad).toBeCloseTo(848, 2);
+
+      const manualGoal = (
+        await request(app)
+          .post('/api/budget/goals')
+          .send({
+            name: 'Manual TFSA Goal',
+            targetAmount: 10000,
+            currentAmount: 250,
+            linkedAccountId: tfsaAcc.id,
+            autoSyncBalance: false,
+          })
+          .expect(201)
+      ).body.goal;
+
+      const unlinkedGoal = (
+        await request(app)
+          .post('/api/budget/goals')
+          .send({ name: 'Unlinked Goal', targetAmount: 5000, currentAmount: 100 })
+          .expect(201)
+      ).body.goal;
+
+      // Increase cash balance by $400 -> 1248 total
+      await request(app).patch(`/api/accounts/${tfsaAcc.id}`).send({ balance: 900 }).expect(200);
+
+      const budget = (await request(app).get('/api/budget').expect(200))
+        .body as BudgetOverviewResponse;
+      expect(budget.savingsGoals.find((g) => g.id === autoGoal.id)?.currentAmount).toBeCloseTo(
+        1248,
+        2,
+      );
+      expect(budget.savingsGoals.find((g) => g.id === manualGoal.id)?.currentAmount).toBe(250);
+
+      // Explicit sync-balance updates manual goal
+      const synced = (
+        await request(app).post(`/api/budget/goals/${manualGoal.id}/sync-balance`).expect(200)
+      ).body.goal;
+      expect(synced.currentAmount).toBeCloseTo(1248, 2);
+
+      await request(app).post(`/api/budget/goals/${unlinkedGoal.id}/sync-balance`).expect(400);
+    });
+
+    it('supports new GET /api/transactions filters, GET /:id, transferPairDate, and export reviewState=pending', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
+      const accCheq = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'Chequing Main',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 3000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const accSav = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'HISA',
+            accountClass: 'banking',
+            subtype: 'savings',
+            currency: 'CAD',
+            balance: 2000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const txJan = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: accCheq.id,
+            date: '2026-01-15',
+            description: 'JANUARY GROCERIES',
+            merchant: 'Metro',
+            amount: -88,
+            category: 'Groceries',
+            bucket: 'needs',
+            pending: true,
+          })
+          .expect(201)
+      ).body.transaction;
+
+      const txPendingRev = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: accCheq.id,
+            date: '2026-12-05',
+            description: 'MYSTERY PURCHASE',
+            merchant: 'Mystery Shop',
+            amount: -19.5,
+          })
+          .expect(201)
+      ).body.transaction;
+
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: accCheq.id,
+          date: '2026-12-08',
+          description: 'PAYROLL DEPOSIT',
+          merchant: 'Employer',
+          amount: 3000,
+          category: 'Payroll',
+          bucket: 'income',
+          isRecurring: true,
+        })
+        .expect(201);
+
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: accCheq.id,
+          date: '2026-12-10',
+          description: 'STM OPUS',
+          merchant: 'STM',
+          amount: -100,
+          category: 'Transit',
+          bucket: 'needs',
+          isRecurring: true,
+        })
+        .expect(201);
+
+      const trfOut = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: accCheq.id,
+            date: '2026-12-04',
+            description: 'INTERNAL OUT',
+            amount: -400,
+            category: 'Uncategorized',
+            bucket: 'wants',
+          })
+          .expect(201)
+      ).body.transaction;
+      const trfIn = (
+        await request(app)
+          .post('/api/transactions')
+          .send({
+            accountId: accSav.id,
+            date: '2026-12-06',
+            description: 'INTERNAL IN',
+            amount: 400,
+            category: 'Uncategorized',
+            bucket: 'income',
+          })
+          .expect(201)
+      ).body.transaction;
+
+      expect(detectTransferPairs(db, 'live')).toBe(1);
+
+      // Import batch
+      const preview = (
+        await request(app)
+          .post('/api/connections/import/preview')
+          .send({
+            accountId: accCheq.id,
+            content: 'Date,Description,Amount\n2026-12-11,IGA RACHEL,-55.25\n',
+          })
+          .expect(200)
+      ).body as ImportPreviewResponse;
+      const imported = (
+        await request(app)
+          .post('/api/connections/import/confirm')
+          .send({
+            accountId: accCheq.id,
+            sourceType: preview.sourceType,
+            rows: preview.rows,
+          })
+          .expect(200)
+      ).body as ImportConfirmResponse;
+      expect(imported.importBatchId).toBeTruthy();
+
+      // txId outside month range still returned on offset=0
+      const withTxId = (
+        await request(app)
+          .get(`/api/transactions?from=2026-12-01&to=2026-12-31&txId=${txJan.id}`)
+          .expect(200)
+      ).body as TransactionsListResponse;
+      expect(withTxId.transactions.some((t) => t.id === txJan.id)).toBe(true);
+
+      // categories filter
+      const multiCats = (
+        await request(app).get('/api/transactions?categories=Groceries,Transit').expect(200)
+      ).body as TransactionsListResponse;
+      expect(
+        multiCats.transactions.every((t) => t.category === 'Groceries' || t.category === 'Transit'),
+      ).toBe(true);
+      expect(multiCats.transactions.some((t) => t.category === 'Groceries')).toBe(true);
+      expect(multiCats.transactions.some((t) => t.category === 'Transit')).toBe(true);
+
+      // direction filter
+      const inflows = (
+        await request(app).get('/api/transactions?direction=inflow&includeTransfers=false').expect(200)
+      ).body as TransactionsListResponse;
+      expect(inflows.transactions.every((t) => t.amountCad > 0)).toBe(true);
+      const outflows = (
+        await request(app).get('/api/transactions?direction=outflow&includeTransfers=false').expect(200)
+      ).body as TransactionsListResponse;
+      expect(outflows.transactions.every((t) => t.amountCad < 0)).toBe(true);
+
+      // pendingOnly & recurringOnly & importBatchId
+      const pendingOnly = (
+        await request(app).get('/api/transactions?pendingOnly=1').expect(200)
+      ).body as TransactionsListResponse;
+      expect(pendingOnly.transactions.map((t) => t.id)).toEqual([txJan.id]);
+
+      const recurringOnly = (
+        await request(app).get('/api/transactions?recurringOnly=1').expect(200)
+      ).body as TransactionsListResponse;
+      expect(recurringOnly.transactions.every((t) => t.isRecurring)).toBe(true);
+      expect(recurringOnly.transactions).toHaveLength(2);
+
+      const byBatch = (
+        await request(app)
+          .get(`/api/transactions?importBatchId=${encodeURIComponent(imported.importBatchId!)}`)
+          .expect(200)
+      ).body as TransactionsListResponse;
+      expect(byBatch.transactions).toHaveLength(1);
+      expect(byBatch.transactions[0].description).toBe('IGA RACHEL');
+
+      // transferPairDate & accountName on GET /:id and list
+      const trfSingle = (
+        await request(app).get(`/api/transactions/${trfOut.id}`).expect(200)
+      ).body as TransactionResponse;
+      expect(trfSingle.transaction.accountName).toBe('Chequing Main');
+      expect(trfSingle.transaction.transferPairDate).toBe('2026-12-06');
+      expect(trfSingle.transaction.transferPairAccountId).toBe(accSav.id);
+      expect(trfSingle.transaction.transferPairId).toBe(trfIn.id);
+
+      await request(app).get('/api/transactions/does-not-exist').expect(404);
+
+      // export honors reviewState=pending
+      const csvRes = await request(app)
+        .get('/api/transactions/export?reviewState=pending')
+        .expect(200);
+      expect(csvRes.text).toContain('MYSTERY PURCHASE');
+      expect(csvRes.text).not.toContain('JANUARY GROCERIES');
+      expect(csvRes.text).not.toContain('STM OPUS');
+    });
+
+    it('honors per-user fxOverride across tax-summary, rebalance, contribution-room, split, and household', async () => {
+      const reg = await request(app)
+        .post('/api/system/auth/register')
+        .send({ username: 'fxuser', displayName: 'FX User', password: 'fx-password-1' })
+        .expect(201);
+      const cookie = (reg.headers['set-cookie'] as string[])[0];
+
+      await request(app)
+        .patch('/api/system/preferences')
+        .set('Cookie', cookie)
+        .send({ fxOverride: 1.5 })
+        .expect(200);
+      await request(app)
+        .patch('/api/system/household/opt-in')
+        .set('Cookie', cookie)
+        .send({ optedIn: true })
+        .expect(200);
+
+      const nonRegUsd = (
+        await request(app)
+          .post('/api/accounts')
+          .set('Cookie', cookie)
+          .send({
+            institution: 'NBDB',
+            name: 'NonReg USD',
+            accountClass: 'investment',
+            subtype: 'non_reg',
+            currency: 'USD',
+            balance: 100,
+          })
+          .expect(201)
+      ).body.account;
+
+      const tfsaUsd = (
+        await request(app)
+          .post('/api/accounts')
+          .set('Cookie', cookie)
+          .send({
+            institution: 'NBDB',
+            name: 'TFSA USD',
+            accountClass: 'investment',
+            subtype: 'tfsa',
+            currency: 'USD',
+            balance: 0,
+          })
+          .expect(201)
+      ).body.account;
+
+      // Holding without market quote uses avgCost ($20 USD * 10 = $200 USD -> $300 CAD @ 1.5)
+      await request(app)
+        .post('/api/investments/holdings')
+        .set('Cookie', cookie)
+        .send({
+          accountId: nonRegUsd.id,
+          symbol: 'CUSTOMUSD',
+          name: 'Custom USD Equity',
+          quantity: 10,
+          avgCost: 20,
+          currency: 'USD',
+          assetClass: 'equity',
+          sector: 'Technology',
+          geography: 'US',
+          targetWeight: 100,
+        })
+        .expect(201);
+
+      const userWs = `u:${reg.body.user.id}:live`;
+      const roomInit = (
+        await request(app)
+          .get('/api/investments/contribution-room')
+          .set('Cookie', cookie)
+          .expect(200)
+      ).body as ContributionRoomResponse;
+      const taxYear = roomInit.taxYear;
+
+      db.prepare(
+        `INSERT INTO investment_activities
+          (id, workspace, account_id, date, type, symbol, description, quantity, price, amount, currency, fees, source, created_at)
+         VALUES (?, ?, ?, ?, 'dividend', 'CUSTOMUSD', 'USD Div', NULL, NULL, 100, 'USD', 0, 'manual', ?)`,
+      ).run('fx-act-div', userWs, nonRegUsd.id, `${taxYear}-04-01`, new Date().toISOString());
+
+      db.prepare(
+        `INSERT INTO investment_activities
+          (id, workspace, account_id, date, type, symbol, description, quantity, price, amount, currency, fees, source, created_at)
+         VALUES (?, ?, ?, ?, 'deposit', NULL, 'TFSA USD Deposit', NULL, NULL, 1000, 'USD', 0, 'manual', ?)`,
+      ).run('fx-act-dep', userWs, tfsaUsd.id, `${taxYear}-05-01`, new Date().toISOString());
+
+      const taxSummary = (
+        await request(app)
+          .get(`/api/investments/tax-summary?year=${taxYear}`)
+          .set('Cookie', cookie)
+          .expect(200)
+      ).body as CanadianTaxSummaryResponse;
+      expect(taxSummary.fxRate).toBe(1.5);
+      expect(taxSummary.taxableDividendsCad).toBe(150);
+
+      const rebal = (
+        await request(app)
+          .post('/api/investments/rebalance/calculate')
+          .set('Cookie', cookie)
+          .send({ contributionCad: 300, allowSells: false })
+          .expect(200)
+      ).body as RebalanceCalculateResponse;
+      expect(rebal.fxRate).toBe(1.5);
+      expect(rebal.suggestions[0].currentValueCad).toBe(300);
+
+      const rooms = (
+        await request(app)
+          .get('/api/investments/contribution-room')
+          .set('Cookie', cookie)
+          .expect(200)
+      ).body as ContributionRoomResponse;
+      expect(rooms.buckets.find((b) => b.accountType === 'tfsa')?.ytdContributed).toBe(1500);
+
+      const usdTx = (
+        await request(app)
+          .post('/api/transactions')
+          .set('Cookie', cookie)
+          .send({
+            accountId: nonRegUsd.id,
+            date: '2026-12-05',
+            description: 'USD CHARGE',
+            amount: -100,
+            currency: 'USD',
+            category: 'Shopping',
+            bucket: 'wants',
+          })
+          .expect(201)
+      ).body.transaction;
+
+      const splitRes = (
+        await request(app)
+          .post(`/api/transactions/${usdTx.id}/split`)
+          .set('Cookie', cookie)
+          .send({
+            splits: [
+              { amount: -60, category: 'Shopping', bucket: 'wants' },
+              { amount: -40, category: 'Dining & Coffee', bucket: 'wants' },
+            ],
+          })
+          .expect(200)
+      ).body as { transactions: Array<{ amount: number; amountCad: number }> };
+      const cadAmounts = splitRes.transactions.map((t) => t.amountCad).sort((a, b) => a - b);
+      expect(cadAmounts).toEqual([-90, -60]);
+
+      const hh = (
+        await request(app).get('/api/system/household').set('Cookie', cookie).expect(200)
+      ).body as HouseholdSummaryResponse;
+      // (100 cash + 200 holding) * 1.5 = 450 CAD
+      expect(hh.members[0].assetsCad).toBe(450);
+    });
+
+    it('persists province preference, post-retirement config, and scenario SWR/spending', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
+      const prefOn = (
+        await request(app)
+          .patch('/api/system/preferences')
+          .send({ province: 'ON' })
+          .expect(200)
+      ).body as SystemStatusResponse;
+      expect(prefOn.province).toBe('ON');
+
+      const plannerOn = (await request(app).get('/api/planner').expect(200))
+        .body as PlannerDefaultsResponse;
+      expect(plannerOn.province).toBe('ON');
+
+      // New salary profile without explicit province inherits workspace province ('ON')
+      const salRes = await request(app)
+        .put('/api/budget/salary')
+        .send({
+          name: 'Ontario Salary',
+          payFrequency: 'biweekly',
+          grossPerPay: 3500,
+          netPerPay: 2500,
+          deductions: [],
+        })
+        .expect(200);
+      expect(salRes.body.salaryProfile.province).toBe('ON');
+
+      // Updating global province updates existing salary profile too
+      await request(app)
+        .patch('/api/system/preferences')
+        .send({ province: 'AB' })
+        .expect(200);
+      const budgetAb = (await request(app).get('/api/budget').expect(200))
+        .body as BudgetOverviewResponse;
+      expect(budgetAb.salaryProfile?.province).toBe('AB');
+
+      // Post-retirement GET/PUT
+      const emptyPostRet = (
+        await request(app).get('/api/planner/post-retirement').expect(200)
+      ).body as PostRetirementConfigResponse;
+      expect(emptyPostRet.config).toBeNull();
+
+      const postRetPayload: PostRetirementConfig = {
+        inputs: {
+          startingBalances: { tfsa: 250_000, rrsp: 400_000, nonReg: 150_000, cash: 40_000 },
+          retirementAge: 62,
+          planUntilAge: 92,
+          monthlySpendingCad: 4500,
+          slowGoAge: 75,
+          slowGoPct: 85,
+          noGoAge: 85,
+          noGoPct: 75,
+          noGoHealthcareMonthly: 300,
+          qppMonthly: 950,
+          qppStartAge: 65,
+          oasMonthly: 720,
+          oasStartAge: 65,
+          pensionMonthly: 0,
+          pensionStartAge: 65,
+          expectedReturnPct: 5.2,
+          cashReturnPct: 2.5,
+          inflationPct: 2.1,
+          withdrawalOrder: 'balanced',
+          taxMode: 'quebec_auto',
+          customTaxRatePct: 15,
+          nonRegInclusionPct: 50,
+          province: 'AB',
+        },
+        locked: true,
+        lockedFields: ['startingBalances', 'retirementAge'],
+        valuationMode: 'nominal',
+      };
+
+      const savedPostRet = (
+        await request(app)
+          .put('/api/planner/post-retirement')
+          .send(postRetPayload)
+          .expect(200)
+      ).body as PostRetirementConfigResponse;
+      expect(savedPostRet.config?.locked).toBe(true);
+      expect(savedPostRet.config?.inputs.province).toBe('AB');
+      expect(savedPostRet.config?.updatedAt).toBeTruthy();
+
+      const fetchedPostRet = (
+        await request(app).get('/api/planner/post-retirement').expect(200)
+      ).body as PostRetirementConfigResponse;
+      expect(fetchedPostRet.config?.valuationMode).toBe('nominal');
+      expect(fetchedPostRet.config?.lockedFields).toEqual(['startingBalances', 'retirementAge']);
+
+      // Planning scenario safeWithdrawalRatePct & annualRetirementSpending
+      const scenRes = await request(app)
+        .post('/api/planner/scenarios')
+        .send({
+          name: 'FIRE AB',
+          monthlyIncome: 5500,
+          monthlyExpenses: 3200,
+          monthlyContribution: 1800,
+          currentNetWorth: 200000,
+          currentInvested: 180000,
+          currentDebt: 0,
+          debtApr: 0,
+          monthlyDebtPayment: 0,
+          expectedReturnPct: 6.5,
+          inflationPct: 2.1,
+          horizonYears: 20,
+          safeWithdrawalRatePct: 3.5,
+          annualRetirementSpending: 64000,
+        })
+        .expect(201);
+      expect(scenRes.body.scenario.safeWithdrawalRatePct).toBe(3.5);
+      expect(scenRes.body.scenario.annualRetirementSpending).toBe(64000);
+
+      const scenPatch = await request(app)
+        .patch(`/api/planner/scenarios/${scenRes.body.scenario.id}`)
+        .send({ safeWithdrawalRatePct: 4.25, annualRetirementSpending: 72000 })
+        .expect(200);
+      expect(scenPatch.body.scenario.safeWithdrawalRatePct).toBe(4.25);
+      expect(scenPatch.body.scenario.annualRetirementSpending).toBe(72000);
+    });
+
+    it('round-trips JSON backup with stock_alerts, stock_plans, budget_category_limits, parent_id, review_state, audit_tag, auto_sync_balance, ytd_mode, postRetirementConfig, budgetSplit, and province', async () => {
+      await request(app).post('/api/system/workspace').send({ workspace: 'live' }).expect(200);
+
+      await request(app)
+        .patch('/api/system/preferences')
+        .send({ province: 'BC' })
+        .expect(200);
+      await request(app)
+        .put('/api/budget/split')
+        .send({ needs: 55, wants: 30, savings: 15 })
+        .expect(200);
+
+      const acc = (
+        await request(app)
+          .post('/api/accounts')
+          .send({
+            institution: 'NBC',
+            name: 'Backup Chequing',
+            accountClass: 'banking',
+            subtype: 'chequing',
+            currency: 'CAD',
+            balance: 4000,
+          })
+          .expect(201)
+      ).body.account;
+
+      const parentCat = (
+        await request(app)
+          .post('/api/budget/categories')
+          .send({ name: 'Transport Parent', bucket: 'needs', monthlyLimit: 300 })
+          .expect(201)
+      ).body.category;
+      const childCat = (
+        await request(app)
+          .post('/api/budget/categories')
+          .send({
+            name: 'EV Charging',
+            bucket: 'needs',
+            parentId: parentCat.id,
+            monthlyLimit: 100,
+          })
+          .expect(201)
+      ).body.category;
+      await request(app)
+        .put(`/api/budget/categories/${parentCat.id}/limit`)
+        .send({ month: '2026-12', monthlyLimit: 375 })
+        .expect(200);
+
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: '2026-12-03',
+          description: 'PENDING REVIEW TX',
+          amount: -25,
+        })
+        .expect(201);
+      await request(app)
+        .post('/api/transactions')
+        .send({
+          accountId: acc.id,
+          date: '2026-12-04',
+          description: 'AUDIT REMOVE TX',
+          amount: -35,
+          category: 'EV Charging',
+          bucket: 'needs',
+          auditTag: 'remove',
+        })
+        .expect(201);
+
+      await request(app)
+        .post('/api/budget/goals')
+        .send({
+          name: 'Backup Auto Goal',
+          targetAmount: 10000,
+          linkedAccountId: acc.id,
+          autoSyncBalance: true,
+        })
+        .expect(201);
+
+      await request(app)
+        .put('/api/accounts/registered-rooms')
+        .send({
+          taxYear: 2026,
+          accountType: 'tfsa',
+          annualLimit: 7000,
+          carryForwardRoom: 3000,
+          ytdContributions: 2500,
+          ytdMode: 'manual',
+        })
+        .expect(200);
+
+      await request(app)
+        .post('/api/planner/scenarios')
+        .send({
+          name: 'Backup Scenario',
+          monthlyIncome: 6000,
+          monthlyExpenses: 3500,
+          monthlyContribution: 1500,
+          currentNetWorth: 50000,
+          currentInvested: 46000,
+          currentDebt: 0,
+          debtApr: 0,
+          monthlyDebtPayment: 0,
+          expectedReturnPct: 6,
+          inflationPct: 2,
+          horizonYears: 15,
+          safeWithdrawalRatePct: 3.75,
+          annualRetirementSpending: 68000,
+        })
+        .expect(201);
+
+      await request(app)
+        .put('/api/planner/post-retirement')
+        .send({
+          inputs: {
+            startingBalances: { tfsa: 100000, rrsp: 200000, nonReg: 50000, cash: 20000 },
+            retirementAge: 60,
+            planUntilAge: 90,
+            monthlySpendingCad: 4200,
+            slowGoAge: 75,
+            slowGoPct: 85,
+            noGoAge: 85,
+            noGoPct: 75,
+            noGoHealthcareMonthly: 200,
+            qppMonthly: 800,
+            qppStartAge: 65,
+            oasMonthly: 700,
+            oasStartAge: 65,
+            pensionMonthly: 0,
+            pensionStartAge: 65,
+            expectedReturnPct: 5,
+            cashReturnPct: 2.5,
+            inflationPct: 2.1,
+            withdrawalOrder: 'balanced',
+            taxMode: 'quebec_auto',
+            customTaxRatePct: 15,
+            nonRegInclusionPct: 50,
+            province: 'BC',
+          },
+          locked: true,
+          valuationMode: 'real',
+        })
+        .expect(200);
+
+      await request(app)
+        .put('/api/stocks/plan/XEQT.TO')
+        .send({ targetBuy: 33.5, targetSell: 45, thesis: 'Core global holding', tags: ['core'] })
+        .expect(200);
+
+      await request(app)
+        .post('/api/stocks/alerts')
+        .send({ symbol: 'XEQT.TO', kind: 'below', threshold: 32 })
+        .expect(201);
+
+      const exported = (
+        await request(app).get('/api/system/backup/export?workspace=live').expect(200)
+      ).body as BackupPayload;
+
+      expect(exported.preferences?.province).toBe('BC');
+      expect(exported.preferences?.budgetSplit).toEqual({ needs: 55, wants: 30, savings: 15 });
+      expect(exported.budgetCategoryLimits?.some((l) => l.monthlyLimit === 375)).toBe(true);
+      expect(
+        exported.budgetCategories.find((c) => c.name === 'EV Charging')?.parentId,
+      ).toBe(parentCat.id);
+      expect(exported.transactions.some((t) => t.reviewState === 'pending')).toBe(true);
+      expect(exported.transactions.some((t) => t.auditTag === 'remove')).toBe(true);
+      expect(exported.savingsGoals[0].autoSyncBalance).toBe(true);
+      expect(
+        exported.registeredRooms.find((r) => r.accountType === 'tfsa' && r.taxYear === 2026)?.ytdMode,
+      ).toBe('manual');
+      expect(exported.planningScenarios[0].safeWithdrawalRatePct).toBe(3.75);
+      expect(exported.planningScenarios[0].annualRetirementSpending).toBe(68000);
+      expect(exported.postRetirementConfig?.inputs.province).toBe('BC');
+      expect(exported.stockPlans).toHaveLength(1);
+      expect(exported.stockAlerts).toHaveLength(1);
+
+      // Clobber preferences & clear live tables before restoring
+      await request(app).patch('/api/system/preferences').send({ province: 'QC' }).expect(200);
+      await request(app)
+        .put('/api/budget/split')
+        .send({ needs: 50, wants: 30, savings: 20 })
+        .expect(200);
+      db.prepare(`DELETE FROM app_settings WHERE key = 'post_retirement:live'`).run();
+
+      const importRes = (
+        await request(app)
+          .post('/api/system/backup/import')
+          .send({ payload: exported, targetWorkspace: 'live', mode: 'replace' })
+          .expect(200)
+      ).body as BackupImportResponse;
+
+      expect(importRes.ok).toBe(true);
+      expect(importRes.imported.stockPlans).toBe(1);
+      expect(importRes.imported.stockAlerts).toBe(1);
+
+      // Verify every item survived round-trip
+      const statusAfter = (await request(app).get('/api/system/status').expect(200))
+        .body as SystemStatusResponse;
+      expect(statusAfter.province).toBe('BC');
+      expect(statusAfter.budgetSplit).toEqual({ needs: 55, wants: 30, savings: 15 });
+
+      const budgetAfter = (
+        await request(app).get('/api/budget?month=2026-12').expect(200)
+      ).body as BudgetOverviewResponse;
+      const restoredParent = budgetAfter.categories.find((c) => c.name === 'Transport Parent')!;
+      const restoredChild = budgetAfter.categories.find((c) => c.name === 'EV Charging')!;
+      expect(restoredChild.parentId).toBe(restoredParent.id);
+      expect(restoredParent.monthlyLimit).toBe(375);
+      expect(restoredParent.hasLimitOverride).toBe(true);
+      expect(budgetAfter.savingsGoals[0].autoSyncBalance).toBe(true);
+      expect(budgetAfter.savingsGoals[0].currentAmount).toBe(4000);
+
+      const txsAfter = (await request(app).get('/api/transactions').expect(200))
+        .body as TransactionsListResponse;
+      expect(
+        txsAfter.transactions.find((t) => t.description === 'PENDING REVIEW TX')?.reviewState,
+      ).toBe('pending');
+      expect(
+        txsAfter.transactions.find((t) => t.description === 'AUDIT REMOVE TX')?.auditTag,
+      ).toBe('remove');
+
+      const roomsAfter = (
+        await request(app).get('/api/investments/contribution-room?taxYear=2026').expect(200)
+      ).body as ContributionRoomResponse;
+      const restoredTfsa = roomsAfter.buckets.find((b) => b.accountType === 'tfsa')!;
+      expect(restoredTfsa.ytdMode).toBe('manual');
+      expect(restoredTfsa.ytdContributed).toBe(2500);
+
+      const plannerAfter = (await request(app).get('/api/planner').expect(200))
+        .body as PlannerDefaultsResponse;
+      expect(plannerAfter.scenarios[0].safeWithdrawalRatePct).toBe(3.75);
+      expect(plannerAfter.scenarios[0].annualRetirementSpending).toBe(68000);
+
+      const postRetAfter = (
+        await request(app).get('/api/planner/post-retirement').expect(200)
+      ).body as PostRetirementConfigResponse;
+      expect(postRetAfter.config?.inputs.province).toBe('BC');
+      expect(postRetAfter.config?.locked).toBe(true);
+
+      const plansAfter = await request(app).get('/api/stocks/plans').expect(200);
+      expect(plansAfter.body.plans).toHaveLength(1);
+      expect(plansAfter.body.plans[0].symbol).toBe('XEQT.TO');
+      expect(plansAfter.body.plans[0].targetBuy).toBe(33.5);
+
+      const alertsAfter = await request(app).get('/api/stocks/alerts').expect(200);
+      expect(alertsAfter.body.alerts).toHaveLength(1);
+      expect(alertsAfter.body.alerts[0].threshold).toBe(32);
+
+      // Avoid unused variable warning on childCat
+      expect(childCat.name).toBe('EV Charging');
+    });
+  });
 });
+
 
 

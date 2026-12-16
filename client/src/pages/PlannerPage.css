@@ -983,3 +983,299 @@
   border-radius: 50%;
   flex-shrink: 0;
 }
+
+/* ==========================================================================
+   360° Interactive Surfaces, Provenance Links & Post-Retirement Enhancements
+   ========================================================================== */
+
+.planner-provenance-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-color: var(--border-strong);
+  text-underline-offset: 2px;
+  cursor: pointer;
+  transition: color var(--transition-fast), text-decoration-color var(--transition-fast);
+}
+
+.planner-provenance-link:hover {
+  color: var(--accent-primary);
+  text-decoration-color: var(--accent-primary);
+  text-decoration-style: solid;
+}
+
+.planner-provenance-link:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+.planner-snapshot-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78125rem;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-subtle);
+}
+
+.planner-snapshot-toggle input[type='checkbox'] {
+  width: 13px;
+  height: 13px;
+  accent-color: var(--accent-primary);
+  cursor: pointer;
+}
+
+.planner-extra-savings-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background-color: var(--accent-primary-soft);
+  border: 1px solid rgba(27, 110, 80, 0.22);
+  font-size: var(--text-sm);
+}
+
+.planner-extra-savings-input {
+  width: 102px;
+}
+
+.planner-legend-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  padding: 2px 6px;
+  margin: -2px -6px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
+}
+
+.planner-legend-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.planner-legend-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.compound-stat {
+  padding: 10px 12px;
+  margin: -10px -12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  text-decoration: none;
+  color: inherit;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.compound-stat.is-clickable {
+  cursor: pointer;
+}
+
+.compound-stat.is-clickable:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-hairline);
+}
+
+.compound-stat.is-clickable:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.compound-stat-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.milestone-card {
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.milestone-card.is-clickable {
+  cursor: pointer;
+}
+
+.milestone-card.is-clickable:hover {
+  border-color: var(--accent-primary);
+  background-color: var(--bg-hover);
+}
+
+.milestone-card.is-clickable:active {
+  transform: translateY(1px);
+}
+
+.milestone-card.is-clickable:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.milestone-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.debt-invest-callout {
+  border: 1px solid transparent;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.debt-invest-callout.is-clickable {
+  cursor: pointer;
+}
+
+.debt-invest-callout.is-clickable:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.debt-invest-callout.is-clickable:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.debt-invest-callout-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.data-table tbody tr.is-selected-horizon > td {
+  background-color: var(--accent-primary-soft);
+}
+
+.risk-stat {
+  padding: 10px 12px;
+  margin: -10px -12px;
+  border-radius: var(--radius-md);
+  border: 1px solid transparent;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.risk-stat.is-clickable {
+  cursor: pointer;
+}
+
+.risk-stat.is-clickable:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-hairline);
+}
+
+.risk-stat.is-clickable.is-overlay-active {
+  background-color: var(--negative-soft);
+  border-color: rgba(180, 67, 50, 0.35);
+}
+
+.risk-stat.is-clickable:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.risk-stat-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.pr-resync-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border-radius: var(--radius-md);
+  background-color: var(--warning-soft);
+  border: 1px solid rgba(150, 96, 22, 0.28);
+  font-size: 0.8125rem;
+}
+
+.pr-bucket-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.pr-bucket-header label {
+  cursor: pointer;
+  line-height: 1.25;
+}
+
+.pr-province-select {
+  width: 100%;
+}
+
+.pr-schedule-age-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.pr-schedule-detail-row > td {
+  background-color: var(--bg-subtle);
+  padding: 10px 14px;
+}
+
+.pr-schedule-detail-grid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.8125rem;
+}
+
+.pr-schedule-buckets {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.pr-schedule-bucket-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-secondary);
+}
+

@@ -22,6 +22,7 @@ export function initSchema(db: DatabaseSync): void {
       privacy_blur INTEGER NOT NULL DEFAULT 0 CHECK (privacy_blur IN (0, 1)),
       fx_override REAL,
       household_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (household_opt_in IN (0, 1)),
+      province TEXT NOT NULL DEFAULT 'QC',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -294,6 +295,7 @@ export function initSchema(db: DatabaseSync): void {
       monthly_contribution REAL NOT NULL DEFAULT 0,
       target_date TEXT,
       linked_account_id TEXT REFERENCES accounts(id) ON DELETE SET NULL,
+      auto_sync_balance INTEGER NOT NULL DEFAULT 0 CHECK (auto_sync_balance IN (0, 1)),
       priority INTEGER NOT NULL DEFAULT 1,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -309,6 +311,7 @@ export function initSchema(db: DatabaseSync): void {
       carry_forward_room REAL NOT NULL DEFAULT 0,
       ytd_contributions REAL NOT NULL DEFAULT 0,
       ytd_withdrawals REAL NOT NULL DEFAULT 0,
+      ytd_mode TEXT NOT NULL DEFAULT 'auto' CHECK (ytd_mode IN ('auto', 'manual')),
       notes TEXT,
       updated_at TEXT NOT NULL
     );
@@ -336,6 +339,8 @@ export function initSchema(db: DatabaseSync): void {
       tfsa_annual_contribution REAL NOT NULL DEFAULT 0,
       rrsp_annual_contribution REAL NOT NULL DEFAULT 0,
       fhsa_annual_contribution REAL NOT NULL DEFAULT 0,
+      safe_withdrawal_rate_pct REAL NOT NULL DEFAULT 4,
+      annual_retirement_spending REAL,
       retirement_age INTEGER,
       current_age INTEGER,
       created_at TEXT NOT NULL,
@@ -374,6 +379,7 @@ export function initSchema(db: DatabaseSync): void {
 
   migrateWorkspaceCheckConstraints(db);
   migrateUsersRecoveryColumns(db);
+  migrateIntegrationColumns(db);
   migratePasskeysRpIdColumn(db);
   migrateTransactionsAuditTagColumn(db);
   migrateTransactionsReviewColumns(db);
@@ -381,6 +387,44 @@ export function initSchema(db: DatabaseSync): void {
   migrateBudgetCategoriesParentId(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
+}
+
+function getTableColumns(db: DatabaseSync, table: string): Set<string> {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  return new Set(cols.map((c) => c.name));
+}
+
+function migrateIntegrationColumns(db: DatabaseSync): void {
+  const userCols = getTableColumns(db, 'users');
+  if (!userCols.has('province')) {
+    db.exec(`ALTER TABLE users ADD COLUMN province TEXT NOT NULL DEFAULT 'QC';`);
+  }
+
+  const goalCols = getTableColumns(db, 'savings_goals');
+  if (!goalCols.has('auto_sync_balance')) {
+    db.exec(
+      `ALTER TABLE savings_goals ADD COLUMN auto_sync_balance INTEGER NOT NULL DEFAULT 0 CHECK (auto_sync_balance IN (0, 1));`,
+    );
+  }
+
+  const roomCols = getTableColumns(db, 'registered_rooms');
+  if (!roomCols.has('ytd_mode')) {
+    db.exec(
+      `ALTER TABLE registered_rooms ADD COLUMN ytd_mode TEXT NOT NULL DEFAULT 'auto' CHECK (ytd_mode IN ('auto', 'manual'));`,
+    );
+  }
+
+  const scenarioCols = getTableColumns(db, 'planning_scenarios');
+  if (!scenarioCols.has('safe_withdrawal_rate_pct')) {
+    db.exec(`ALTER TABLE planning_scenarios ADD COLUMN safe_withdrawal_rate_pct REAL NOT NULL DEFAULT 4;`);
+  }
+  if (!scenarioCols.has('annual_retirement_spending')) {
+    db.exec(`ALTER TABLE planning_scenarios ADD COLUMN annual_retirement_spending REAL;`);
+  }
+
+  db.exec(
+    `CREATE INDEX IF NOT EXISTS idx_transactions_import_batch ON transactions(workspace, import_batch_id) WHERE import_batch_id IS NOT NULL;`,
+  );
 }
 
 function migratePasskeysRpIdColumn(db: DatabaseSync): void {

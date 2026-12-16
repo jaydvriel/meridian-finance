@@ -477,6 +477,9 @@ export function computeRebalancePlan(
     currentValueCad: number;
     rawTargetWeight: number;
     currentPrice: number;
+    accountIds: Set<string>;
+    accountNames: Set<string>;
+    holdingIds: string[];
   }
 
   const symbolMap = new Map<string, SymbolBucket>();
@@ -495,6 +498,9 @@ export function computeRebalancePlan(
     if (existing) {
       existing.currentValueCad += h.marketValueCad;
       existing.rawTargetWeight += h.targetWeight;
+      existing.accountIds.add(h.accountId);
+      if (h.accountName) existing.accountNames.add(h.accountName);
+      if (!existing.holdingIds.includes(h.id)) existing.holdingIds.push(h.id);
     } else {
       symbolMap.set(bucketKey, {
         symbol: h.symbol,
@@ -503,6 +509,9 @@ export function computeRebalancePlan(
         currentValueCad: h.marketValueCad,
         rawTargetWeight: h.targetWeight,
         currentPrice: price,
+        accountIds: new Set([h.accountId]),
+        accountNames: new Set(h.accountName ? [h.accountName] : []),
+        holdingIds: [h.id],
       });
     }
   }
@@ -592,6 +601,9 @@ export function computeRebalancePlan(
       amountCad: finalAmountCad,
       estimatedShares,
       currentPrice: round2(b.currentPrice),
+      accountIds: Array.from(b.accountIds),
+      accountNames: Array.from(b.accountNames),
+      holdingIds: b.holdingIds,
     };
   });
 
