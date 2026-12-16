@@ -33,6 +33,7 @@ import {
   Bell,
   Calculator,
   Check,
+  ChevronDown,
   ChevronRight,
   Edit3,
   Plus,
