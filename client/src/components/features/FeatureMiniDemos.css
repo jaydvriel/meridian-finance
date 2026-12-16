@@ -1434,6 +1434,155 @@
 }
 
 /* ==========================================================================
+   Scene 8b: stock-benchmark-overlay
+   ========================================================================== */
+.demo-bench-bar {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: nowrap;
+}
+
+.demo-bench-pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 0.61rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.demo-bench-pill--sp500 {
+  animation: demoBenchSpPill var(--demo-duration) linear infinite;
+}
+
+.demo-bench-pill--tsx {
+  animation: demoBenchTsxPill var(--demo-duration) linear infinite;
+}
+
+.demo-bench-pill--idle {
+  opacity: 0.72;
+}
+
+.demo-bench-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.demo-bench-dot--sp500 {
+  background-color: var(--chart-2);
+}
+
+.demo-bench-dot--tsx {
+  background-color: var(--chart-3);
+}
+
+.demo-bench-dot--nasdaq {
+  background-color: var(--chart-4);
+}
+
+.demo-bench-pct {
+  font-size: 0.58rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.demo-bench-pct--sp500 {
+  max-width: 0;
+  opacity: 0;
+  animation: demoBenchSpPct var(--demo-duration) linear infinite;
+}
+
+.demo-bench-pct--tsx {
+  max-width: 0;
+  opacity: 0;
+  animation: demoBenchTsxPct var(--demo-duration) linear infinite;
+}
+
+.demo-bench-line {
+  stroke-dasharray: 360;
+  stroke-dashoffset: 360;
+  opacity: 0;
+}
+
+.demo-bench-line--sp500 {
+  animation: demoBenchSpLine var(--demo-duration) linear infinite;
+}
+
+.demo-bench-line--tsx {
+  animation: demoBenchTsxLine var(--demo-duration) linear infinite;
+}
+
+.demo-cursor--bench {
+  animation: demoCursorBench var(--demo-duration) linear infinite;
+}
+
+@keyframes demoCursorBench {
+  0% { left: 42%; top: 76%; opacity: 0; transform: scale(1); }
+  7% { left: 40%; top: 70%; opacity: 1; transform: scale(1); animation-timing-function: var(--demo-ease); }
+  16%, 20% { left: 21%; top: 34%; opacity: 1; transform: scale(1); }
+  22% { left: 21%; top: 34%; opacity: 1; transform: scale(0.86) rotate(-5deg); }
+  28% { left: 21%; top: 34%; opacity: 1; transform: scale(1); animation-timing-function: var(--demo-ease); }
+  38%, 44% { left: 49%; top: 34%; opacity: 1; transform: scale(1); }
+  46% { left: 49%; top: 34%; opacity: 1; transform: scale(0.86) rotate(-5deg); }
+  52%, 86% { left: 50%; top: 36%; opacity: 1; transform: scale(1); }
+  93%, 100% { left: 50%; top: 36%; opacity: 0; transform: scale(1); }
+}
+
+@keyframes demoBenchSpPill {
+  0%, 14% { border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--text-secondary); transform: scale(1); }
+  16%, 21% { border-color: var(--chart-2); background-color: var(--bg-hover); transform: scale(1); }
+  22%, 25% { border-color: var(--chart-2); background-color: color-mix(in srgb, var(--chart-2) 16%, var(--bg-surface)); color: var(--text-primary); transform: scale(0.95); }
+  27%, 88% { border-color: var(--chart-2); background-color: color-mix(in srgb, var(--chart-2) 14%, var(--bg-surface)); color: var(--text-primary); transform: scale(1); }
+  94%, 100% { border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--text-secondary); transform: scale(1); }
+}
+
+@keyframes demoBenchSpPct {
+  0%, 24% { max-width: 0; opacity: 0; }
+  29%, 88% { max-width: 42px; opacity: 1; }
+  94%, 100% { max-width: 0; opacity: 0; }
+}
+
+@keyframes demoBenchSpLine {
+  0%, 24% { opacity: 0; stroke-dashoffset: 360; }
+  25% { opacity: 1; stroke-dashoffset: 360; }
+  37%, 88% { opacity: 1; stroke-dashoffset: 0; }
+  94%, 100% { opacity: 0; stroke-dashoffset: 360; }
+}
+
+@keyframes demoBenchTsxPill {
+  0%, 38% { border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--text-secondary); transform: scale(1); }
+  40%, 45% { border-color: var(--chart-3); background-color: var(--bg-hover); transform: scale(1); }
+  46%, 49% { border-color: var(--chart-3); background-color: color-mix(in srgb, var(--chart-3) 16%, var(--bg-surface)); color: var(--text-primary); transform: scale(0.95); }
+  51%, 88% { border-color: var(--chart-3); background-color: color-mix(in srgb, var(--chart-3) 14%, var(--bg-surface)); color: var(--text-primary); transform: scale(1); }
+  94%, 100% { border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--text-secondary); transform: scale(1); }
+}
+
+@keyframes demoBenchTsxPct {
+  0%, 48% { max-width: 0; opacity: 0; }
+  53%, 88% { max-width: 42px; opacity: 1; }
+  94%, 100% { max-width: 0; opacity: 0; }
+}
+
+@keyframes demoBenchTsxLine {
+  0%, 48% { opacity: 0; stroke-dashoffset: 360; }
+  49% { opacity: 1; stroke-dashoffset: 360; }
+  61%, 88% { opacity: 1; stroke-dashoffset: 0; }
+  94%, 100% { opacity: 0; stroke-dashoffset: 360; }
+}
+
+/* ==========================================================================
    Scene 9: planner-sync
    ========================================================================== */
 .demo-plan-seg {
@@ -1996,10 +2145,32 @@
 .demo-stage.is-reduced-motion .demo-reb-buy-pill,
 .demo-stage.is-reduced-motion .demo-stock-target-line,
 .demo-stage.is-reduced-motion .demo-stock-target-tag,
+.demo-stage.is-reduced-motion .demo-bench-line,
 .demo-stage.is-reduced-motion .demo-tax-on-state,
 .demo-stage.is-reduced-motion .demo-swap-b {
   opacity: 1;
   transform: none;
+}
+
+.demo-stage.is-reduced-motion .demo-bench-line {
+  stroke-dashoffset: 0;
+}
+
+.demo-stage.is-reduced-motion .demo-bench-pct {
+  max-width: 42px;
+  opacity: 1;
+}
+
+.demo-stage.is-reduced-motion .demo-bench-pill--sp500 {
+  border-color: var(--chart-2);
+  background-color: color-mix(in srgb, var(--chart-2) 14%, var(--bg-surface));
+  color: var(--text-primary);
+}
+
+.demo-stage.is-reduced-motion .demo-bench-pill--tsx {
+  border-color: var(--chart-3);
+  background-color: color-mix(in srgb, var(--chart-3) 14%, var(--bg-surface));
+  color: var(--text-primary);
 }
 
 .demo-stage.is-reduced-motion .demo-cmd-typed {
@@ -2101,10 +2272,32 @@
   .demo-stage .demo-reb-buy-pill,
   .demo-stage .demo-stock-target-line,
   .demo-stage .demo-stock-target-tag,
+  .demo-stage .demo-bench-line,
   .demo-stage .demo-tax-on-state,
   .demo-stage .demo-swap-b {
     opacity: 1;
     transform: none;
+  }
+
+  .demo-stage .demo-bench-line {
+    stroke-dashoffset: 0;
+  }
+
+  .demo-stage .demo-bench-pct {
+    max-width: 42px;
+    opacity: 1;
+  }
+
+  .demo-stage .demo-bench-pill--sp500 {
+    border-color: var(--chart-2);
+    background-color: color-mix(in srgb, var(--chart-2) 14%, var(--bg-surface));
+    color: var(--text-primary);
+  }
+
+  .demo-stage .demo-bench-pill--tsx {
+    border-color: var(--chart-3);
+    background-color: color-mix(in srgb, var(--chart-3) 14%, var(--bg-surface));
+    color: var(--text-primary);
   }
 
   .demo-stage .demo-cmd-typed {
