@@ -37,11 +37,13 @@ import {
   type StatusTone,
 } from '../components/ui';
 import {
+  formatChartAxisDate,
   formatCompactCurrency,
   formatCurrency,
   formatDate,
   formatPct,
   getBucketLabel,
+  seriesSpansMultipleYears,
 } from '../utils/format';
 import {
   buildAccountsHref,
@@ -1044,7 +1046,7 @@ export function OverviewPage() {
 
                         <XAxis
                           dataKey="date"
-                          tickFormatter={(val: string) => formatDate(val, 'short')}
+                          tickFormatter={(val: string) => formatChartAxisDate(val, seriesSpansMultipleYears(data.netWorthHistory.map((p) => p.date)))}
                           tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                           axisLine={false}
                           tickLine={false}
@@ -1142,7 +1144,7 @@ export function OverviewPage() {
                           travellerWidth={8}
                           stroke="var(--accent-primary)"
                           fill="var(--bg-subtle)"
-                          tickFormatter={(val: string) => formatDate(val, 'short')}
+                          tickFormatter={(val: string) => formatChartAxisDate(val, seriesSpansMultipleYears(data.netWorthHistory.map((p) => p.date)))}
                         />
                       </AreaChart>
                     </ResponsiveContainer>

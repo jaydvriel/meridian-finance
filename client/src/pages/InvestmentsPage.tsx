@@ -93,6 +93,7 @@ import { AllocationDonut } from '../components/investments/AllocationDonut';
 import { useApp } from '../context/AppContext';
 import { resolveInstitutionLinks } from '../utils/institutions';
 import {
+  formatChartAxisDate,
   formatCompactCurrency,
   formatCurrency,
   formatDate,
@@ -100,6 +101,7 @@ import {
   formatPct,
   getAssetClassLabel,
   getSubtypeLabel,
+  seriesSpansMultipleYears,
 } from '../utils/format';
 import {
   buildAccountsHref,
@@ -2991,7 +2993,7 @@ export function InvestmentsPage() {
                             <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
                             <XAxis
                               dataKey="date"
-                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                              tickFormatter={(val: string) => formatChartAxisDate(val, seriesSpansMultipleYears(data.performanceSeries.map((p) => p.date)))}
                               stroke="var(--text-muted)"
                               tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                               tickLine={false}
@@ -3065,7 +3067,7 @@ export function InvestmentsPage() {
                               travellerWidth={8}
                               stroke="var(--accent-primary)"
                               fill="var(--bg-subtle)"
-                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                              tickFormatter={(val: string) => formatChartAxisDate(val, seriesSpansMultipleYears(data.performanceSeries.map((p) => p.date)))}
                             />
                           </AreaChart>
                         ) : (
@@ -3101,7 +3103,7 @@ export function InvestmentsPage() {
                             />
                             <XAxis
                               dataKey="date"
-                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                              tickFormatter={(val: string) => formatChartAxisDate(val, seriesSpansMultipleYears(data.performanceSeries.map((p) => p.date)))}
                               stroke="var(--text-muted)"
                               tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                               tickLine={false}
@@ -3185,7 +3187,7 @@ export function InvestmentsPage() {
                               travellerWidth={8}
                               stroke="var(--accent-primary)"
                               fill="var(--bg-subtle)"
-                              tickFormatter={(val: string) => formatDate(val, 'short')}
+                              tickFormatter={(val: string) => formatChartAxisDate(val, seriesSpansMultipleYears(data.performanceSeries.map((p) => p.date)))}
                             />
                           </LineChart>
                         )}

@@ -56,7 +56,14 @@ import {
   type SegmentedOption,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
-import { formatCurrency, formatDate, formatNumber, formatPct } from '../utils/format';
+import {
+  formatChartAxisDate,
+  formatCurrency,
+  formatDate,
+  formatNumber,
+  formatPct,
+  seriesSpansMultipleYears,
+} from '../utils/format';
 import { resolveInstitutionLinks } from '../utils/institutions';
 import { buildInvestmentsHref } from '../utils/navigation';
 import {
@@ -200,13 +207,13 @@ function persistWatchlist(workspace: string, items: string[]): void {
   });
 }
 
-function formatAxisLabel(val: string, isIntraday: boolean): string {
+function formatAxisLabel(val: string, isIntraday: boolean, includeYear = false): string {
   if (isIntraday) {
     const d = new Date(val);
     if (Number.isNaN(d.getTime())) return val;
     return d.toLocaleTimeString('en-CA', { hour: 'numeric', minute: '2-digit' });
   }
-  return formatDate(val, 'short');
+  return formatChartAxisDate(val, includeYear);
 }
 
 function formatFriendlyPointLabel(val: string, isIntraday: boolean): string {
@@ -1885,6 +1892,11 @@ export function StocksPage() {
     return { chartPoints: pts, maxVolume: maxV, hasVolumeBars: maxV > 0 };
   }, [quote, activeBenchmarkDefs, alignedBenchmarks]);
 
+  const chartSpansMultipleYears = useMemo(
+    () => seriesSpansMultipleYears(chartPoints.map((pt) => pt.date)),
+    [chartPoints],
+  );
+
   // Color switches green/red dynamically based on gain or loss!
   const chartColor = periodChange && !periodChange.isGain ? 'var(--negative)' : 'var(--positive)';
   const chartGradientId =
@@ -2918,7 +2930,7 @@ export function StocksPage() {
                     />
                     <XAxis
                       dataKey="date"
-                      tickFormatter={(val: string) => formatAxisLabel(val, quote.isIntraday)}
+                      tickFormatter={(val: string) => formatAxisLabel(val, quote.isIntraday, chartSpansMultipleYears)}
                       stroke="var(--text-muted)"
                       tick={{ fill: 'var(--text-muted)', fontSize: 11 }}
                       tickLine={false}
@@ -3102,7 +3114,7 @@ export function StocksPage() {
                       travellerWidth={8}
                       stroke="var(--accent-primary)"
                       fill="var(--bg-subtle)"
-                      tickFormatter={(val: string) => formatAxisLabel(val, quote.isIntraday)}
+                      tickFormatter={(val: string) => formatAxisLabel(val, quote.isIntraday, chartSpansMultipleYears)}
                     />
                   </ComposedChart>
                 </ResponsiveContainer>

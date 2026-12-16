@@ -174,6 +174,40 @@ export function formatDate(iso: string | null | undefined, style: DateFormatStyl
   }).format(date);
 }
 
+function extractIsoYear(iso: string | null | undefined): number | null {
+  if (!iso) return null;
+  const trimmed = iso.trim();
+  const prefixMatch = /^(\d{4})/.exec(trimmed);
+  if (prefixMatch) {
+    return Number(prefixMatch[1]);
+  }
+  const d = new Date(trimmed);
+  return Number.isNaN(d.getTime()) ? null : d.getUTCFullYear();
+}
+
+export function seriesSpansMultipleYears(
+  dates: readonly (string | null | undefined)[],
+): boolean {
+  let firstYear: number | null = null;
+  for (const d of dates) {
+    const yr = extractIsoYear(d);
+    if (yr === null) continue;
+    if (firstYear === null) {
+      firstYear = yr;
+    } else if (yr !== firstYear) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function formatChartAxisDate(
+  iso: string | null | undefined,
+  includeYear: boolean,
+): string {
+  return formatDate(iso, includeYear ? 'medium' : 'short');
+}
+
 const SUBTYPE_LABELS: Record<string, string> = {
   chequing: 'Chequing',
   savings: 'Savings',
