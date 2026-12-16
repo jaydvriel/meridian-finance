@@ -1877,6 +1877,209 @@
   font-weight: 600;
 }
 
+/* Native 6-Month Pill-Bar Chart (matches FeatureMiniDemos 6-Month Trend GIF) */
+.budget-6m-stage {
+  position: relative;
+  width: 100%;
+  padding-top: 8px;
+}
+
+.budget-6m-gridlines {
+  position: absolute;
+  inset: 8px 0 34px 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  pointer-events: none;
+}
+
+.budget-6m-gridline {
+  width: 100%;
+  border-top: 1px dashed var(--chart-grid);
+}
+
+.budget-6m-cols {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: repeat(var(--budget-6m-cols, 6), minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.budget-6m-col {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: default;
+  outline: none;
+}
+
+.budget-6m-col.is-interactive {
+  cursor: pointer;
+}
+
+.budget-6m-bars {
+  width: 100%;
+  height: 164px;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 5px;
+  padding-bottom: 1px;
+  border-bottom: 1px solid var(--chart-grid);
+}
+
+.budget-6m-bar {
+  display: block;
+  border-radius: 999px 999px 2px 2px;
+  transform-origin: bottom;
+  transition:
+    height 300ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms cubic-bezier(0.2, 0, 0, 1),
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.budget-6m-bar--bud {
+  width: 10px;
+  background-color: var(--border-strong);
+  opacity: 0.45;
+}
+
+.budget-6m-bar--spent {
+  width: 14px;
+  background-color: var(--accent-primary);
+  opacity: 0.42;
+}
+
+.budget-6m-bar--spent.is-over {
+  background-color: var(--negative);
+}
+
+.budget-6m-col.is-interactive:hover .budget-6m-bar--spent,
+.budget-6m-col.is-interactive:focus-visible .budget-6m-bar--spent {
+  opacity: 0.78;
+  transform: scaleY(1.03);
+}
+
+.budget-6m-col.is-interactive:active .budget-6m-bar--spent {
+  transform: scaleY(0.95);
+}
+
+.budget-6m-col.is-selected .budget-6m-bar--bud {
+  opacity: 0.62;
+}
+
+.budget-6m-col.is-selected .budget-6m-bar--spent {
+  opacity: 1;
+  box-shadow: 0 0 0 1.5px var(--text-primary);
+}
+
+.budget-6m-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 10px;
+  border-radius: var(--radius-pill);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  transition:
+    background-color 160ms ease,
+    color 160ms ease,
+    transform 110ms ease;
+}
+
+.budget-6m-col.is-interactive:hover .budget-6m-pill:not(.is-active) {
+  color: var(--text-primary);
+  background-color: var(--bg-hover);
+}
+
+.budget-6m-col.is-interactive:active .budget-6m-pill {
+  transform: scale(0.94);
+}
+
+.budget-6m-pill.is-active {
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-weight: 700;
+}
+
+.budget-6m-col:focus-visible .budget-6m-pill {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.budget-6m-tooltip {
+  position: absolute;
+  bottom: calc(100% - 10px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 20;
+  min-width: 176px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  pointer-events: none;
+  text-align: left;
+  animation: meridianPopIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.budget-6m-tooltip-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.budget-6m-tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+
+.budget-6m-tooltip-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.budget-6m-tooltip-swatch {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .budget-6m-bar,
+  .budget-6m-pill,
+  .budget-6m-tooltip {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
 .budget-progress-wrap.is-clickable,
 .budget-cat-meta.is-clickable {
   cursor: pointer;

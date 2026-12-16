@@ -1,16 +1,4 @@
-import { useRef } from 'react';
-import {
-  Bar,
-  BarChart,
-  Brush,
-  CartesianGrid,
-  Cell,
-  Legend,
-  ResponsiveContainer,
-  Tooltip,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import { useState } from 'react';
 import type { BudgetSixMonthTrendPoint } from '@shared/types/api';
 import { MoneyText } from '../ui';
 import { formatCompactCurrency } from '../../utils/format';
@@ -23,63 +11,9 @@ export interface BudgetSixMonthChartProps {
   className?: string;
 }
 
-interface TrendTooltipProps {
-  active?: boolean;
-  payload?: Array<{ payload?: BudgetSixMonthTrendPoint }>;
-  activeMonth?: string;
-  interactive?: boolean;
-}
-
-function SixMonthTooltip({ active, payload, activeMonth, interactive }: TrendTooltipProps) {
-  if (!active || !payload || payload.length === 0) return null;
-  const point = payload[0]?.payload;
-  if (!point) return null;
-  const delta = point.spentCad - point.budgetedCad;
-  const isOver = point.budgetedCad > 0 && delta > 0;
-  const isActive = Boolean(activeMonth && point.month === activeMonth);
-
-  return (
-    <div className="planner-tooltip">
-      <div className="planner-tooltip-header">
-        <span>
-          {point.label}
-          {isActive ? ' · Active' : ''}
-        </span>
-        <span className={isOver ? 'text-negative' : 'text-positive'}>
-          {point.budgetedCad > 0
-            ? isOver
-              ? 'Over budget'
-              : 'Within budget'
-            : 'No limit'}
-        </span>
-      </div>
-      <div className="planner-tooltip-list">
-        <div className="planner-tooltip-row">
-          <span className="planner-tooltip-name">
-            <span className="planner-legend-swatch" style={{ backgroundColor: 'var(--border-strong)' }} />
-            Budgeted
-          </span>
-          <span className="planner-tooltip-val">
-            <MoneyText amount={point.budgetedCad} currency="CAD" />
-          </span>
-        </div>
-        <div className="planner-tooltip-row">
-          <span className="planner-tooltip-name">
-            <span className="planner-legend-swatch" style={{ backgroundColor: 'var(--accent-primary)' }} />
-            Spent
-          </span>
-          <span className="planner-tooltip-val">
-            <MoneyText amount={point.spentCad} currency="CAD" />
-          </span>
-        </div>
-        {interactive && !isActive ? (
-          <div className="text-muted" style={{ fontSize: '0.72rem', marginTop: 2 }}>
-            Click bar to switch to {point.label}
-          </div>
-        ) : null}
-      </div>
-    </div>
-  );
+function getShortMonthLabel(label: string): string {
+  const first = label.trim().split(/\s+/)[0];
+  return first || label;
 }
 
 export function BudgetSixMonthChart({
@@ -89,18 +23,22 @@ export function BudgetSixMonthChart({
   id,
   className = '',
 }: BudgetSixMonthChartProps) {
-  const brushClickRef = useRef(false);
+  const [hoveredMonth, setHoveredMonth] = useState<string | null>(null);
 
   if (!data || data.length === 0) return null;
 
   const isInteractive = Boolean(onSelectMonth);
-  const prefersReducedMotion =
-    typeof window !== 'undefined' &&
-    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
-  const selectedPoint = activeMonth ? data.find((pt) => pt.month === activeMonth) : undefined;
+  const selectedPoint =
+    (activeMonth ? data.find((pt) => pt.month === activeMonth) : undefined) ??
+    data[data.length - 1];
   const selectedDelta = selectedPoint ? selectedPoint.spentCad - selectedPoint.budgetedCad : 0;
   const selectedOver = Boolean(selectedPoint && selectedPoint.budgetedCad > 0 && selectedDelta > 0);
   const selectedNoLimit = Boolean(selectedPoint && selectedPoint.budgetedCad <= 0);
+
+  const maxVal = Math.max(
+    1,
+    ...data.flatMap((pt) => [pt.budgetedCad || 0, pt.spentCad || 0]),
+  );
 
   return (
     <section
@@ -112,11 +50,11 @@ export function BudgetSixMonthChart({
         <div>
           <h2 className="card-title budget-trend-title-row">
             <span className="budget-trend-title-dot" aria-hidden="true" />
-            <span>6-Month Spending vs Budget</span>
+            <span>6-Month Trend</span>
           </h2>
           <p className="card-subtitle">
-            Each month reflects its own saved category limits
-            {isInteractive ? ' · Click any month bar to inspect' : ''}
+            Monthly spending vs. saved category limits
+            {isInteractive ? ' · Click any bar or month to switch' : ''}
           </p>
         </div>
         {selectedPoint ? (
@@ -130,138 +68,113 @@ export function BudgetSixMonthChart({
                 : undefined
             }
           >
-            <span>{selectedPoint.label.split(' ')[0]}</span>
+            <span>{getShortMonthLabel(selectedPoint.label)}</span>
             <span aria-hidden="true">·</span>
             <span>{formatCompactCurrency(selectedPoint.spentCad, 'CAD')}</span>
           </div>
         ) : null}
       </div>
+
       <div className="card-body">
         <div
-          style={{ width: '100%', height: 240, cursor: isInteractive ? 'pointer' : undefined }}
-          onMouseDownCapture={(e) => {
-            brushClickRef.current = Boolean(
-              (e.target as Element | null)?.closest?.('.recharts-brush'),
-            );
-          }}
+          className="budget-6m-stage"
+          style={{ ['--budget-6m-cols' as string]: data.length }}
         >
-          <ResponsiveContainer width="100%" height="100%">
-            <BarChart
-              data={data}
-              margin={{ top: 8, right: 12, left: 4, bottom: 2 }}
-              onClick={(state) => {
-                if (!onSelectMonth || brushClickRef.current) return;
-                const label = state?.activeLabel;
-                if (label === undefined || label === null) return;
-                const matched = data.find(
-                  (pt) => pt.label === String(label) || pt.month === String(label),
-                );
-                if (matched) {
-                  onSelectMonth(matched.month);
-                }
-              }}
-            >
-              <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
-              <XAxis
-                dataKey="label"
-                tick={{ fontSize: 12, fill: 'var(--text-muted)' }}
-                axisLine={false}
-                tickLine={false}
-              />
-              <YAxis
-                tickFormatter={(v: number) => formatCompactCurrency(v, 'CAD')}
-                tick={{ fontSize: 12, fill: 'var(--text-muted)' }}
-                axisLine={false}
-                tickLine={false}
-                width={60}
-              />
-              <Tooltip
-                content={
-                  <SixMonthTooltip activeMonth={activeMonth} interactive={isInteractive} />
-                }
-              />
-              <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Bar
-                dataKey="budgetedCad"
-                name="Budgeted"
-                fill="var(--border-strong)"
-                radius={[99, 99, 2, 2]}
-                isAnimationActive={!prefersReducedMotion}
-                animationDuration={320}
-              >
-                {data.map((entry) => {
-                  const isActive = !activeMonth || entry.month === activeMonth;
-                  return (
-                    <Cell
-                      key={`bud-${entry.month}`}
-                      fill="var(--border-strong)"
-                      fillOpacity={isActive ? 0.65 : 0.42}
-                      cursor={isInteractive ? 'pointer' : undefined}
-                      style={{
-                        transition: 'fill-opacity 220ms cubic-bezier(0.2, 0, 0, 1)',
-                      }}
-                    />
-                  );
-                })}
-              </Bar>
-              <Bar
-                dataKey="spentCad"
-                name="Spent"
-                fill="var(--accent-primary)"
-                radius={[99, 99, 2, 2]}
-                isAnimationActive={!prefersReducedMotion}
-                animationDuration={320}
-              >
-                {data.map((entry) => {
-                  const isActive = !activeMonth || entry.month === activeMonth;
-                  const isOver = entry.budgetedCad > 0 && entry.spentCad > entry.budgetedCad;
-                  return (
-                    <Cell
-                      key={`spent-${entry.month}`}
-                      fill={isOver ? 'var(--negative)' : 'var(--accent-primary)'}
-                      fillOpacity={isActive ? 1 : 0.42}
-                      stroke={activeMonth && entry.month === activeMonth ? 'var(--text-primary)' : undefined}
-                      strokeWidth={activeMonth && entry.month === activeMonth ? 1.5 : 0}
-                      cursor={isInteractive ? 'pointer' : undefined}
-                      style={{
-                        transition:
-                          'fill-opacity 220ms cubic-bezier(0.2, 0, 0, 1), stroke-width 220ms cubic-bezier(0.2, 0, 0, 1), stroke 220ms cubic-bezier(0.2, 0, 0, 1)',
-                      }}
-                    />
-                  );
-                })}
-              </Bar>
-              <Brush
-                dataKey="label"
-                height={20}
-                travellerWidth={8}
-                stroke="var(--accent-primary)"
-                fill="var(--bg-subtle)"
-              />
-            </BarChart>
-          </ResponsiveContainer>
-        </div>
+          <div className="budget-6m-gridlines" aria-hidden="true">
+            <span className="budget-6m-gridline" />
+            <span className="budget-6m-gridline" />
+            <span className="budget-6m-gridline" />
+          </div>
 
-        {onSelectMonth ? (
-          <div className="budget-trend-month-pills" role="group" aria-label="Select month from 6-month trend">
-            {data.map((pt) => {
-              const isActive = activeMonth === pt.month;
+          <div className="budget-6m-cols" role="group" aria-label="Select month from 6-month trend">
+            {data.map((entry) => {
+              const isSelected = activeMonth ? entry.month === activeMonth : entry.month === selectedPoint?.month;
+              const isHovered = hoveredMonth === entry.month;
+              const isOver = entry.budgetedCad > 0 && entry.spentCad > entry.budgetedCad;
+              const budPct =
+                entry.budgetedCad > 0 ? Math.max(6, Math.round((entry.budgetedCad / maxVal) * 100)) : 0;
+              const spentPct =
+                entry.spentCad > 0 ? Math.max(6, Math.round((entry.spentCad / maxVal) * 100)) : 0;
+              const shortLabel = getShortMonthLabel(entry.label);
+
               return (
                 <button
-                  key={pt.month}
+                  key={entry.month}
                   type="button"
-                  className={`budget-trend-month-pill${isActive ? ' is-active' : ''}`}
-                  aria-pressed={isActive}
-                  onClick={() => onSelectMonth(pt.month)}
+                  className={`budget-6m-col${isSelected ? ' is-selected' : ''}${isHovered ? ' is-hovered' : ''}${isInteractive ? ' is-interactive' : ''}`}
+                  aria-pressed={isSelected}
+                  aria-label={`${entry.label}: Spent ${formatCompactCurrency(entry.spentCad, 'CAD')}${
+                    entry.budgetedCad > 0
+                      ? ` of ${formatCompactCurrency(entry.budgetedCad, 'CAD')} budgeted`
+                      : ''
+                  }`}
+                  onClick={() => onSelectMonth?.(entry.month)}
+                  onMouseEnter={() => setHoveredMonth(entry.month)}
+                  onMouseLeave={() => setHoveredMonth((cur) => (cur === entry.month ? null : cur))}
+                  onFocus={() => setHoveredMonth(entry.month)}
+                  onBlur={() => setHoveredMonth((cur) => (cur === entry.month ? null : cur))}
                 >
-                  {pt.label}
+                  {isHovered ? (
+                    <div className="budget-6m-tooltip" role="tooltip">
+                      <div className="budget-6m-tooltip-head">
+                        <span>{entry.label}</span>
+                        <span className={isOver ? 'text-negative' : 'text-positive'}>
+                          {entry.budgetedCad > 0
+                            ? isOver
+                              ? 'Over budget'
+                              : 'Within budget'
+                            : 'No limit'}
+                        </span>
+                      </div>
+                      <div className="budget-6m-tooltip-row">
+                        <span className="budget-6m-tooltip-label">
+                          <span
+                            className="budget-6m-tooltip-swatch"
+                            style={{ backgroundColor: 'var(--border-strong)' }}
+                          />
+                          Budgeted
+                        </span>
+                        <span className="tabular-nums">
+                          <MoneyText amount={entry.budgetedCad} currency="CAD" />
+                        </span>
+                      </div>
+                      <div className="budget-6m-tooltip-row">
+                        <span className="budget-6m-tooltip-label">
+                          <span
+                            className="budget-6m-tooltip-swatch"
+                            style={{
+                              backgroundColor: isOver ? 'var(--negative)' : 'var(--accent-primary)',
+                            }}
+                          />
+                          Spent
+                        </span>
+                        <span className="tabular-nums">
+                          <MoneyText amount={entry.spentCad} currency="CAD" />
+                        </span>
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="budget-6m-bars">
+                    <span
+                      className="budget-6m-bar budget-6m-bar--bud"
+                      style={{ height: `${budPct}%` }}
+                    />
+                    <span
+                      className={`budget-6m-bar budget-6m-bar--spent${isOver ? ' is-over' : ''}`}
+                      style={{ height: `${spentPct}%` }}
+                    />
+                  </div>
+
+                  <span className={`budget-6m-pill${isSelected ? ' is-active' : ''}`}>
+                    {shortLabel}
+                  </span>
                 </button>
               );
             })}
           </div>
-        ) : null}
+        </div>
       </div>
     </section>
   );
 }
-
