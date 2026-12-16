@@ -725,9 +725,19 @@
 }
 
 .insight-value {
+  display: inline-flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0 6px;
   font-size: var(--text-body);
   font-weight: 600;
   color: var(--text-primary);
+}
+
+.insight-sub-delta {
+  font-size: var(--text-sm);
+  font-weight: 500;
+  opacity: 0.85;
 }
 
 /* ---------------------------------------------------------------------------
