@@ -12,6 +12,11 @@
   -webkit-backdrop-filter: blur(4px);
 }
 
+.modal-backdrop.qf-backdrop.is-closing {
+  animation: meridianFadeOut var(--transition-exit) forwards;
+  pointer-events: none;
+}
+
 .qf-dialog {
   width: 100%;
   max-width: 680px;
@@ -23,7 +28,11 @@
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
   overflow: hidden;
-  animation: meridianSlideUp 170ms cubic-bezier(0.2, 0, 0, 1);
+  animation: meridianPopIn var(--transition-panel);
+}
+
+.qf-dialog.is-closing {
+  animation: meridianPopOut var(--transition-exit) forwards;
 }
 
 /* Search Input Header */
@@ -158,13 +167,18 @@
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .qf-example-chip:hover {
   background-color: var(--accent-primary-soft);
   border-color: color-mix(in srgb, var(--accent-primary) 34%, transparent);
   color: var(--accent-primary);
+}
+
+.qf-example-chip:active {
+  transform: scale(0.96);
 }
 
 /* Result List & Non-Nested Dual-Action Rows */
@@ -184,11 +198,16 @@
   background-color: transparent;
   transition:
     background-color var(--transition-fast),
-    border-color var(--transition-fast);
+    border-color var(--transition-fast),
+    transform var(--transition-fast);
 }
 
 .qf-result-row:hover {
   background-color: var(--bg-hover);
+}
+
+.qf-result-row:active {
+  transform: scale(0.985);
 }
 
 .qf-result-row.is-active {

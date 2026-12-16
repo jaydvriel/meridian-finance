@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 export interface ModalProps {
@@ -12,6 +12,8 @@ export interface ModalProps {
   closeOnBackdrop?: boolean;
 }
 
+const EXIT_DURATION_MS = 160;
+
 export function Modal({
   open,
   onClose,
@@ -22,39 +24,75 @@ export function Modal({
   children,
   closeOnBackdrop = true,
 }: ModalProps) {
-  useEffect(() => {
-    if (!open) return;
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
 
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        onClose();
+  useEffect(() => {
+    if (open) {
+      if (!rendered) {
+        previouslyFocusedRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
       }
+      setRendered(true);
+      setClosing(false);
+      return undefined;
+    }
+
+    if (!rendered) return undefined;
+
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+      const prev = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    }, EXIT_DURATION_MS);
+
+    return () => {
+      window.clearTimeout(timer);
     };
+  }, [open, rendered]);
+
+  useEffect(() => {
+    if (!rendered) return undefined;
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && open) {
+        onCloseRef.current();
+      }
+    };
+
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [rendered, open]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   return (
     <div
-      className="modal-backdrop"
+      className={`modal-backdrop${closing ? ' is-closing' : ''}`}
       role="presentation"
       onMouseDown={(e) => {
-        if (closeOnBackdrop && e.target === e.currentTarget) {
+        if (closeOnBackdrop && !closing && e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
       <div
-        className={`modal-dialog modal-dialog--${size}`}
+        className={`modal-dialog modal-dialog--${size}${closing ? ' is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby="meridian-modal-title"

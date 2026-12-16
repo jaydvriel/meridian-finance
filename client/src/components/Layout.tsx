@@ -132,15 +132,44 @@ export function Layout({ children }: { children: ReactNode }) {
 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [alertsOpen, setAlertsOpen] = useState(false);
+  const [alertsRendered, setAlertsRendered] = useState(false);
+  const [alertsClosing, setAlertsClosing] = useState(false);
+  const [dismissingAlertKeys, setDismissingAlertKeys] = useState<Set<string>>(() => new Set());
   const [finderOpen, setFinderOpen] = useState(false);
   const [alerts, setAlerts] = useState<AlertItem[]>([]);
   const [alertsLoading, setAlertsLoading] = useState(false);
   const alertsWrapRef = useRef<HTMLDivElement | null>(null);
+  const alertDismissTimersRef = useRef<number[]>([]);
   const closeFinder = useCallback(() => {
     setFinderOpen(false);
   }, []);
   const location = useLocation();
   const canLockOrSignOut = pinEnabled || authMode === 'cloud' || multiUserEnabled || demoGuest;
+
+  useEffect(() => {
+    if (alertsOpen) {
+      setAlertsRendered(true);
+      setAlertsClosing(false);
+      return undefined;
+    }
+    if (!alertsRendered) return undefined;
+    setAlertsClosing(true);
+    const timer = window.setTimeout(() => {
+      setAlertsRendered(false);
+      setAlertsClosing(false);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [alertsOpen, alertsRendered]);
+
+  useEffect(() => {
+    const timers = alertDismissTimersRef.current;
+    return () => {
+      for (const t of timers) {
+        window.clearTimeout(t);
+      }
+      timers.length = 0;
+    };
+  }, []);
 
   const alertScope = `${currentUser?.id ?? 'local'}:${workspace}`;
   const hiddenAlertsKey = `meridian:alerts:hidden:${alertScope}`;
@@ -150,6 +179,7 @@ export function Layout({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     setHiddenAlerts(readHiddenAlerts(hiddenAlertsKey));
+    setDismissingAlertKeys(new Set());
   }, [hiddenAlertsKey]);
 
   const persistHiddenAlerts = useCallback(
@@ -175,23 +205,52 @@ export function Layout({ children }: { children: ReactNode }) {
   });
   const hiddenAlertsCount = alerts.length - visibleAlerts.length;
 
+  const scheduleAlertHide = (keys: string[], valueForKey: number) => {
+    if (keys.length === 0) return;
+    setDismissingAlertKeys((prev) => {
+      const next = new Set(prev);
+      for (const k of keys) next.add(k);
+      return next;
+    });
+    const timer = window.setTimeout(() => {
+      setHiddenAlerts((prevHidden) => {
+        const nextHidden = { ...prevHidden };
+        for (const k of keys) {
+          nextHidden[k] = valueForKey;
+        }
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.setItem(hiddenAlertsKey, JSON.stringify(nextHidden));
+          } catch {
+            // Ignore storage quota errors
+          }
+        }
+        return nextHidden;
+      });
+      setDismissingAlertKeys((prev) => {
+        const next = new Set(prev);
+        for (const k of keys) next.delete(k);
+        return next;
+      });
+    }, 160);
+    alertDismissTimersRef.current.push(timer);
+  };
+
   const snoozeAlert = (alertKey: string, durationMs = 24 * 60 * 60 * 1000) => {
-    persistHiddenAlerts({ ...hiddenAlerts, [alertKey]: Date.now() + durationMs });
+    scheduleAlertHide([alertKey], Date.now() + durationMs);
   };
 
   const dismissAlert = (alertKey: string) => {
-    persistHiddenAlerts({ ...hiddenAlerts, [alertKey]: -1 });
+    scheduleAlertHide([alertKey], -1);
   };
 
   const dismissAllAlerts = () => {
-    const next: Record<string, number> = { ...hiddenAlerts };
-    for (const alert of visibleAlerts) {
-      next[getAlertStorageKey(alert)] = -1;
-    }
-    persistHiddenAlerts(next);
+    const keys = visibleAlerts.map((alert) => getAlertStorageKey(alert));
+    scheduleAlertHide(keys, -1);
   };
 
   const restoreAlerts = () => {
+    setDismissingAlertKeys(new Set());
     persistHiddenAlerts({});
   };
 
@@ -731,8 +790,12 @@ export function Layout({ children }: { children: ReactNode }) {
                 ) : null}
               </button>
 
-              {alertsOpen ? (
-                <div className="topbar-alerts-popover" role="region" aria-label="Notifications">
+              {alertsRendered ? (
+                <div
+                  className={`topbar-alerts-popover${alertsClosing ? ' is-closing' : ''}`}
+                  role="region"
+                  aria-label="Notifications"
+                >
                   <div className="topbar-alerts-header">
                     <span>Alerts {visibleAlerts.length > 0 ? `(${visibleAlerts.length})` : ''}</span>
                     <div className="topbar-alerts-header-actions">
@@ -756,7 +819,10 @@ export function Layout({ children }: { children: ReactNode }) {
                         aria-label="Refresh alerts"
                         title="Refresh alerts"
                       >
-                        <RefreshCw size={13} />
+                        <RefreshCw
+                          size={13}
+                          className={alertsLoading ? 'is-spinning' : undefined}
+                        />
                       </button>
                     </div>
                   </div>
@@ -768,6 +834,7 @@ export function Layout({ children }: { children: ReactNode }) {
                     <div className="topbar-alerts-list">
                       {visibleAlerts.map((alert) => {
                         const alertKey = getAlertStorageKey(alert);
+                        const isDismissing = dismissingAlertKeys.has(alertKey);
                         const Icon =
                           alert.category === 'bill'
                             ? CalendarClock
@@ -775,7 +842,10 @@ export function Layout({ children }: { children: ReactNode }) {
                               ? TrendingUp
                               : AlertTriangle;
                         return (
-                          <div key={alertKey} className="topbar-alert-row">
+                          <div
+                            key={alertKey}
+                            className={`topbar-alert-row${isDismissing ? ' is-dismissing' : ''}`}
+                          >
                             <Link
                               to={alert.href}
                               className="topbar-alert-item"

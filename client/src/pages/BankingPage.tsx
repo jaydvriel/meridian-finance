@@ -621,7 +621,7 @@ export function BankingPage() {
                             </Link>
                             <Link
                               to={buildAccountsHref({ tab: 'import', accountId: acc.id })}
-                              className="btn btn-ghost btn-sm"
+                              className="btn btn-ghost btn-sm banking-import-btn"
                               data-no-blur-gate="true"
                               title={`Import statement for ${acc.name}`}
                             >
@@ -778,7 +778,7 @@ export function BankingPage() {
                               </Link>
                               <Link
                                 to={buildAccountsHref({ tab: 'import', accountId: acc.id })}
-                                className="btn btn-ghost btn-sm"
+                                className="btn btn-ghost btn-sm banking-import-btn"
                                 data-no-blur-gate="true"
                                 title={`Import statement for ${acc.name}`}
                               >

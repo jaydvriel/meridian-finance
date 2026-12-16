@@ -39,6 +39,8 @@ const TOP_FLAGSHIP_ITEMS: readonly FeatureSearchResult[] = FEATURES_REGISTRY.fil
     matchedTerms: [],
   }));
 
+const QF_EXIT_DURATION_MS = 160;
+
 type NavigableEntry =
   | { key: string; kind: 'market'; item: MarketSearchItem; href: string }
   | { key: string; kind: 'feature'; result: FeatureSearchResult; href: string };
@@ -58,6 +60,8 @@ function getQuoteTypeBadgeClass(quoteType: MarketSearchItem['quoteType']): strin
 export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const navigate = useNavigate();
   const location = useLocation();
+  const [rendered, setRendered] = useState(open);
+  const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -152,26 +156,59 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
       : [...featureEntries, ...marketEntries];
   }, [isTyping, marketFirst, marketEntries, featureEntries]);
 
-  // Reset state, lock body scroll, and focus input whenever Quick Finder opens
+  // Manage open/close lifecycle with exit animation before unmount
   useEffect(() => {
-    if (!open || typeof document === 'undefined') return undefined;
+    if (typeof document === 'undefined') return undefined;
 
-    didNavigateRef.current = false;
-    previouslyFocusedRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (open) {
+      if (!rendered) {
+        didNavigateRef.current = false;
+        previouslyFocusedRef.current =
+          document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        setQuery('');
+        setActiveIndex(0);
+      }
+      setRendered(true);
+      setClosing(false);
 
-    setQuery('');
-    setActiveIndex(0);
+      const rafId = window.requestAnimationFrame(() => {
+        inputRef.current?.focus();
+      });
+      return () => {
+        window.cancelAnimationFrame(rafId);
+      };
+    }
+
+    if (!rendered) return undefined;
+
+    setClosing(true);
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+      setClosing(false);
+      if (
+        !didNavigateRef.current &&
+        previouslyFocusedRef.current &&
+        previouslyFocusedRef.current.isConnected
+      ) {
+        previouslyFocusedRef.current.focus();
+      }
+      previouslyFocusedRef.current = null;
+    }, QF_EXIT_DURATION_MS);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [open, rendered]);
+
+  // Lock body scroll and handle Escape while Quick Finder is rendered
+  useEffect(() => {
+    if (!rendered || typeof document === 'undefined') return undefined;
 
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
 
-    const rafId = window.requestAnimationFrame(() => {
-      inputRef.current?.focus();
-    });
-
     const handleGlobalKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && open) {
         e.preventDefault();
         e.stopPropagation();
         onCloseRef.current();
@@ -181,19 +218,10 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
     window.addEventListener('keydown', handleGlobalKeyDown);
 
     return () => {
-      window.cancelAnimationFrame(rafId);
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleGlobalKeyDown);
-
-      if (
-        !didNavigateRef.current &&
-        previouslyFocusedRef.current &&
-        previouslyFocusedRef.current.isConnected
-      ) {
-        previouslyFocusedRef.current.focus();
-      }
     };
-  }, [open]);
+  }, [rendered, open]);
 
   // Keep active row index valid when results change
   useEffect(() => {
@@ -253,7 +281,7 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
     }
   };
 
-  if (!open || typeof document === 'undefined') {
+  if (!rendered || typeof document === 'undefined') {
     return null;
   }
 
@@ -460,16 +488,16 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
 
   return createPortal(
     <div
-      className="modal-backdrop qf-backdrop"
+      className={`modal-backdrop qf-backdrop${closing ? ' is-closing' : ''}`}
       role="presentation"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
+        if (!closing && e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
       <div
-        className="qf-dialog"
+        className={`qf-dialog${closing ? ' is-closing' : ''}`}
         role="dialog"
         aria-modal="true"
         aria-label="Quick feature and market finder"

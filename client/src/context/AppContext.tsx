@@ -48,6 +48,7 @@ export interface ToastItem {
   actionLabel?: string;
   actionTo?: string;
   actionOnClick?: () => void;
+  dismissing?: boolean;
 }
 
 export type NotifyInput =
@@ -212,6 +213,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [refreshKey, setRefreshKey] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastTimersRef = useRef<Map<string, number>>(new Map());
+  const toastExitTimersRef = useRef<Map<string, number>>(new Map());
 
   const clearStaleEntityParams = useCallback(() => {
     const { pathname, search, hash } = locationRef.current;
@@ -239,7 +241,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
       window.clearTimeout(timer);
       toastTimersRef.current.delete(id);
     }
-    setToasts((prev) => prev.filter((item) => item.id !== id));
+    if (toastExitTimersRef.current.has(id)) return;
+    setToasts((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, dismissing: true } : item)),
+    );
+    const exitTimer = window.setTimeout(() => {
+      toastExitTimersRef.current.delete(id);
+      setToasts((prev) => prev.filter((item) => item.id !== id));
+    }, 160);
+    toastExitTimersRef.current.set(id, exitTimer);
   }, []);
 
   const notify = useCallback(
@@ -265,14 +275,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       if (durationMs > 0) {
         const timer = window.setTimeout(() => {
           toastTimersRef.current.delete(id);
-          setToasts((prev) => prev.filter((t) => t.id !== id));
+          dismissToast(id);
         }, durationMs);
         toastTimersRef.current.set(id, timer);
       }
 
       return id;
     },
-    [],
+    [dismissToast],
   );
 
   const applyStatus = useCallback((status: SystemStatusResponse) => {
@@ -501,11 +511,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
   // Cleanup toast timers on unmount
   useEffect(() => {
     const timers = toastTimersRef.current;
+    const exitTimers = toastExitTimersRef.current;
     return () => {
       for (const timer of timers.values()) {
         window.clearTimeout(timer);
       }
       timers.clear();
+      for (const timer of exitTimers.values()) {
+        window.clearTimeout(timer);
+      }
+      exitTimers.clear();
     };
   }, []);
 

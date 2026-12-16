@@ -31,7 +31,11 @@ export function ToastHost() {
       {toasts.map((rawToast) => {
         const toast = rawToast as ToastMessage;
         return (
-          <div key={toast.id} className={`toast-item toast-item--${toast.tone}`} role="status">
+          <div
+            key={toast.id}
+            className={`toast-item toast-item--${toast.tone}${toast.dismissing ? ' is-closing' : ''}`}
+            role="status"
+          >
             <ToastIcon tone={toast.tone} />
             <div className="toast-content">
               {toast.title ? <div className="toast-title">{toast.title}</div> : null}

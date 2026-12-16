@@ -94,11 +94,18 @@ export function BudgetSixMonthChart({
   if (!data || data.length === 0) return null;
 
   const isInteractive = Boolean(onSelectMonth);
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+  const selectedPoint = activeMonth ? data.find((pt) => pt.month === activeMonth) : undefined;
+  const selectedDelta = selectedPoint ? selectedPoint.spentCad - selectedPoint.budgetedCad : 0;
+  const selectedOver = Boolean(selectedPoint && selectedPoint.budgetedCad > 0 && selectedDelta > 0);
+  const selectedNoLimit = Boolean(selectedPoint && selectedPoint.budgetedCad <= 0);
 
   return (
     <section
       id={id}
-      className={['card', className].filter(Boolean).join(' ')}
+      className={['card', 'budget-six-month-chart', className].filter(Boolean).join(' ')}
       aria-label="6-month spending vs budget trend"
     >
       <div className="card-header">
@@ -109,6 +116,21 @@ export function BudgetSixMonthChart({
             {isInteractive ? ' · Click any month bar to inspect' : ''}
           </p>
         </div>
+        {selectedPoint ? (
+          <div
+            key={selectedPoint.month}
+            className={`budget-trend-kpi-pill${selectedOver ? ' is-over' : selectedNoLimit ? ' is-neutral' : ''}`}
+            aria-live="polite"
+          >
+            <span>{selectedPoint.label}:</span>
+            <MoneyText amount={selectedPoint.spentCad} currency="CAD" />
+            {selectedPoint.budgetedCad > 0 ? (
+              <span>
+                / <MoneyText amount={selectedPoint.budgetedCad} currency="CAD" />
+              </span>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       <div className="card-body">
         <div
@@ -160,7 +182,8 @@ export function BudgetSixMonthChart({
                 name="Budgeted"
                 fill="var(--border-strong)"
                 radius={[4, 4, 0, 0]}
-                isAnimationActive={false}
+                isAnimationActive={!prefersReducedMotion}
+                animationDuration={320}
               >
                 {data.map((entry) => {
                   const isActive = !activeMonth || entry.month === activeMonth;
@@ -170,6 +193,9 @@ export function BudgetSixMonthChart({
                       fill="var(--border-strong)"
                       fillOpacity={isActive ? 1 : 0.45}
                       cursor={isInteractive ? 'pointer' : undefined}
+                      style={{
+                        transition: 'fill-opacity 220ms cubic-bezier(0.2, 0, 0, 1)',
+                      }}
                     />
                   );
                 })}
@@ -179,7 +205,8 @@ export function BudgetSixMonthChart({
                 name="Spent"
                 fill="var(--accent-primary)"
                 radius={[4, 4, 0, 0]}
-                isAnimationActive={false}
+                isAnimationActive={!prefersReducedMotion}
+                animationDuration={320}
               >
                 {data.map((entry) => {
                   const isActive = !activeMonth || entry.month === activeMonth;
@@ -192,6 +219,10 @@ export function BudgetSixMonthChart({
                       stroke={activeMonth && entry.month === activeMonth ? 'var(--text-primary)' : undefined}
                       strokeWidth={activeMonth && entry.month === activeMonth ? 1.5 : 0}
                       cursor={isInteractive ? 'pointer' : undefined}
+                      style={{
+                        transition:
+                          'fill-opacity 220ms cubic-bezier(0.2, 0, 0, 1), stroke-width 220ms cubic-bezier(0.2, 0, 0, 1), stroke 220ms cubic-bezier(0.2, 0, 0, 1)',
+                      }}
                     />
                   );
                 })}

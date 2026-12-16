@@ -127,7 +127,10 @@
 
 .tx-row-highlighted {
   background-color: var(--accent-primary-soft);
-  box-shadow: inset 3px 0 0 var(--accent-primary);
+  box-shadow:
+    inset 3px 0 0 var(--accent-primary),
+    0 0 0 2px color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  animation: txRowRingFlash 1.4s cubic-bezier(0.2, 0, 0, 1);
   transition: background-color 600ms ease, box-shadow 600ms ease;
 }
 
@@ -138,6 +141,52 @@
 
 .tx-row-highlighted td:first-child {
   box-shadow: inset 3px 0 0 var(--accent-primary);
+}
+
+@keyframes txRowRingFlash {
+  0% {
+    box-shadow:
+      inset 3px 0 0 var(--accent-primary),
+      0 0 0 0 color-mix(in srgb, var(--accent-primary) 45%, transparent);
+  }
+  25% {
+    box-shadow:
+      inset 3px 0 0 var(--accent-primary),
+      0 0 0 4px color-mix(in srgb, var(--accent-primary) 32%, transparent);
+  }
+  100% {
+    box-shadow:
+      inset 3px 0 0 var(--accent-primary),
+      0 0 0 2px color-mix(in srgb, var(--accent-primary) 22%, transparent);
+  }
+}
+
+.tx-matched-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--positive) 38%, transparent);
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  line-height: 1.4;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  animation: txMatchedPillIn 220ms cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+@keyframes txMatchedPillIn {
+  from {
+    opacity: 0;
+    transform: scale(0.86);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
 }
 
 .tx-merchant-cell {
@@ -190,12 +239,20 @@
   font-size: var(--text-sm);
   font-weight: 500;
   white-space: nowrap;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform 100ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .tx-transfer-pill:hover:not(:disabled) {
   border-color: var(--text-primary);
   color: var(--text-primary);
+}
+
+.tx-transfer-pill:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .tx-transfer-pill.is-transfer {
@@ -1331,7 +1388,35 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  animation: meridianFadeIn 120ms ease;
+  transform-origin: top left;
+  animation: txPopoverIn 190ms cubic-bezier(0.22, 1.28, 0.36, 1) forwards;
+}
+
+.tx-transfer-popover.is-closing {
+  pointer-events: none;
+  animation: txPopoverOut 110ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+@keyframes txPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes txPopoverOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-3px) scale(0.96);
+  }
 }
 
 .tx-transfer-popover-item {
@@ -1349,11 +1434,18 @@
   text-align: left;
   text-decoration: none;
   cursor: pointer;
-  transition: background-color var(--transition-fast), color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    color var(--transition-fast),
+    transform 100ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .tx-transfer-popover-item:hover {
   background-color: var(--bg-subtle);
+}
+
+.tx-transfer-popover-item:active {
+  transform: scale(0.97);
 }
 
 .tx-transfer-popover-item.is-danger {

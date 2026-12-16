@@ -3324,7 +3324,7 @@ export function AccountsPage() {
       {activeTab === 'import' ? (
         <div className="stack-lg">
           {lastImportReceipt ? (
-            <div className="card">
+            <div className="card import-receipt-card">
               <div className="card-body stack-md">
                 <div className="row-between row-wrap">
                   <div className="row-sm row-wrap">
@@ -3361,7 +3361,7 @@ export function AccountsPage() {
                         from: lastImportReceipt.dateRange?.from,
                         to: lastImportReceipt.dateRange?.to,
                       })}
-                      className="btn btn-primary btn-sm"
+                      className="btn btn-primary btn-sm import-view-tx-btn"
                     >
                       <span>View Imported Transactions</span>
                       <ArrowRight size={14} />
@@ -3508,9 +3508,18 @@ export function AccountsPage() {
                   </select>
                 </div>
 
-                <div className="field">
+                <div
+                  className={`field import-account-field${
+                    paramImportAccountId && importAccountId === paramImportAccountId
+                      ? ' is-preselected'
+                      : ''
+                  }`}
+                >
                   <label htmlFor="import-target-account" className="field-label">
                     Target Account
+                    {paramImportAccountId && importAccountId === paramImportAccountId ? (
+                      <span className="import-preselect-pill">Preselected</span>
+                    ) : null}
                   </label>
                   <div className="row-sm">
                     <select

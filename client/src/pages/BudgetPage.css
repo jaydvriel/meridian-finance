@@ -239,17 +239,67 @@
   flex-direction: column;
 }
 
+.budget-tab-panel {
+  animation: budgetTabEnter 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes budgetTabEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 .budget-cat-row {
   display: flex;
   flex-direction: column;
   gap: 8px;
   padding: 14px 22px;
   border-bottom: 1px solid var(--border-hairline);
-  transition: background-color var(--transition-fast);
+  transition:
+    background-color var(--transition-base),
+    box-shadow var(--transition-base);
 }
 
 .budget-cat-row:hover {
   background-color: var(--bg-hover);
+}
+
+.budget-cat-row.is-audit-reduced {
+  box-shadow: inset 3px 0 0 var(--positive);
+  background-color: color-mix(in srgb, var(--positive-soft) 45%, transparent);
+}
+
+.budget-cat-row.is-audit-flashing {
+  animation: budgetAuditRowFlash 1.2s cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes budgetAuditRowFlash {
+  0% {
+    background-color: color-mix(in srgb, var(--positive-soft) 90%, transparent);
+  }
+  100% {
+    background-color: color-mix(in srgb, var(--positive-soft) 45%, transparent);
+  }
+}
+
+.budget-audit-delta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--positive) 35%, transparent);
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .budget-cat-row:last-child {
@@ -350,7 +400,9 @@
 
 .budget-progress-fill {
   border-radius: var(--radius-pill);
-  transition: width 220ms ease;
+  transition:
+    width 320ms cubic-bezier(0.2, 0, 0, 1),
+    background-color 320ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .budget-progress-fill.is-near-limit {
@@ -1033,7 +1085,12 @@
   transition:
     background-color var(--transition-fast),
     border-color var(--transition-fast),
-    color var(--transition-fast);
+    color var(--transition-fast),
+    transform 100ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.budget-preview-pill:active:not(:disabled) {
+  transform: scale(0.95);
 }
 
 .budget-preview-pill.is-remove.is-active {
@@ -1066,6 +1123,7 @@
   gap: 8px;
   flex-wrap: wrap;
   font-size: var(--text-sm);
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .budget-cat-expense-row.is-excluded {
@@ -1151,6 +1209,19 @@
   box-shadow: var(--shadow-lg);
   overflow: hidden;
   pointer-events: auto;
+  transform-origin: top center;
+  animation: auditPopoverIn 180ms cubic-bezier(0.22, 1.28, 0.36, 1);
+}
+
+@keyframes auditPopoverIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
 /* Invisible hover bridge so moving mouse slightly from pill to popover doesn't flicker */
@@ -1725,6 +1796,41 @@
   margin-top: 10px;
 }
 
+.budget-six-month-chart .recharts-bar-rectangle path {
+  transition:
+    fill-opacity 220ms cubic-bezier(0.2, 0, 0, 1),
+    stroke-width 220ms cubic-bezier(0.2, 0, 0, 1),
+    stroke 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.budget-trend-kpi-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--positive) 30%, transparent);
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  font-size: 0.78rem;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  animation: meridianSlideUp 200ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.budget-trend-kpi-pill.is-over {
+  border-color: color-mix(in srgb, var(--negative) 32%, transparent);
+  background-color: var(--negative-soft);
+  color: var(--negative);
+}
+
+.budget-trend-kpi-pill.is-neutral {
+  border-color: var(--border-hairline);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
 .budget-trend-month-pill {
   border: 1px solid var(--border-hairline);
   background-color: var(--bg-subtle);
@@ -1734,12 +1840,20 @@
   padding: 3px 10px;
   border-radius: var(--radius-pill);
   cursor: pointer;
-  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform 100ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .budget-trend-month-pill:hover {
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+
+.budget-trend-month-pill:active {
+  transform: scale(0.95);
 }
 
 .budget-trend-month-pill.is-active {

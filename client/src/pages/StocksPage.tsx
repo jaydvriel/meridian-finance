@@ -1411,6 +1411,59 @@ export function StocksPage() {
     return activePlan.targetSell;
   }, [showTargetSellLine, activePlan]);
 
+  const [buyLinePulse, setBuyLinePulse] = useState(false);
+  const [sellLinePulse, setSellLinePulse] = useState(false);
+  const [alertLinePulse, setAlertLinePulse] = useState(false);
+  const prevBuyLineRef = useRef<number | null>(null);
+  const prevSellLineRef = useRef<number | null>(null);
+  const prevAlertKeyRef = useRef<string>('');
+  const prevSymbolPulseRef = useRef<string>(activeUpper);
+
+  useEffect(() => {
+    if (prevSymbolPulseRef.current !== activeUpper) {
+      prevSymbolPulseRef.current = activeUpper;
+      prevBuyLineRef.current = targetBuyLineValue;
+      prevSellLineRef.current = targetSellLineValue;
+      prevAlertKeyRef.current = showAlertLines
+        ? activePriceAlerts.map((a) => `${a.id}:${a.threshold}`).join(',')
+        : '';
+      setBuyLinePulse(false);
+      setSellLinePulse(false);
+      setAlertLinePulse(false);
+      return;
+    }
+
+    let buyTimer: number | undefined;
+    if (targetBuyLineValue !== null && targetBuyLineValue !== prevBuyLineRef.current) {
+      setBuyLinePulse(true);
+      buyTimer = window.setTimeout(() => setBuyLinePulse(false), 900);
+    }
+    prevBuyLineRef.current = targetBuyLineValue;
+
+    let sellTimer: number | undefined;
+    if (targetSellLineValue !== null && targetSellLineValue !== prevSellLineRef.current) {
+      setSellLinePulse(true);
+      sellTimer = window.setTimeout(() => setSellLinePulse(false), 900);
+    }
+    prevSellLineRef.current = targetSellLineValue;
+
+    const nextAlertKey = showAlertLines
+      ? activePriceAlerts.map((a) => `${a.id}:${a.threshold}`).join(',')
+      : '';
+    let alertTimer: number | undefined;
+    if (nextAlertKey && nextAlertKey !== prevAlertKeyRef.current) {
+      setAlertLinePulse(true);
+      alertTimer = window.setTimeout(() => setAlertLinePulse(false), 900);
+    }
+    prevAlertKeyRef.current = nextAlertKey;
+
+    return () => {
+      if (buyTimer !== undefined) window.clearTimeout(buyTimer);
+      if (sellTimer !== undefined) window.clearTimeout(sellTimer);
+      if (alertTimer !== undefined) window.clearTimeout(alertTimer);
+    };
+  }, [activeUpper, targetBuyLineValue, targetSellLineValue, showAlertLines, activePriceAlerts]);
+
   const handlePlanChange = useCallback((saved: StockPlanDto) => {
     const sym = saved.symbol.trim().toUpperCase();
     setPlansBySymbol((prev) => ({ ...prev, [sym]: saved }));
@@ -2412,7 +2465,7 @@ export function StocksPage() {
                   {activePlan?.targetBuy != null && activePlan.targetBuy > 0 ? (
                     <button
                       type="button"
-                      className={`stocks-avg-toggle stocks-target-toggle is-buy${showTargetBuyLine ? ' is-active' : ''}`}
+                      className={`stocks-avg-toggle stocks-target-toggle is-buy${showTargetBuyLine ? ' is-active' : ''}${buyLinePulse ? ' is-pulsing' : ''}`}
                       onClick={() => setShowTargetBuyLine((prev) => !prev)}
                       aria-pressed={showTargetBuyLine}
                     >
@@ -2422,7 +2475,7 @@ export function StocksPage() {
                   {activePlan?.targetSell != null && activePlan.targetSell > 0 ? (
                     <button
                       type="button"
-                      className={`stocks-avg-toggle stocks-target-toggle is-sell${showTargetSellLine ? ' is-active' : ''}`}
+                      className={`stocks-avg-toggle stocks-target-toggle is-sell${showTargetSellLine ? ' is-active' : ''}${sellLinePulse ? ' is-pulsing' : ''}`}
                       onClick={() => setShowTargetSellLine((prev) => !prev)}
                       aria-pressed={showTargetSellLine}
                     >
@@ -2432,7 +2485,7 @@ export function StocksPage() {
                   {activePriceAlerts.length > 0 ? (
                     <button
                       type="button"
-                      className={`stocks-avg-toggle stocks-target-toggle is-alert${showAlertLines ? ' is-active' : ''}`}
+                      className={`stocks-avg-toggle stocks-target-toggle is-alert${showAlertLines ? ' is-active' : ''}${alertLinePulse ? ' is-pulsing' : ''}`}
                       onClick={() => setShowAlertLines((prev) => !prev)}
                       aria-pressed={showAlertLines}
                     >
@@ -2890,7 +2943,7 @@ export function StocksPage() {
                         y={targetBuyLineValue}
                         stroke="var(--positive)"
                         strokeDasharray="4 4"
-                        strokeWidth={1.5}
+                        strokeWidth={buyLinePulse ? 2.4 : 1.5}
                         label={{
                           value: `Buy ${formatPriceWithCurrency(targetBuyLineValue, quote.currency)}`,
                           position: 'insideBottomRight',
@@ -2906,7 +2959,7 @@ export function StocksPage() {
                         y={targetSellLineValue}
                         stroke="var(--warning)"
                         strokeDasharray="4 4"
-                        strokeWidth={1.5}
+                        strokeWidth={sellLinePulse ? 2.4 : 1.5}
                         label={{
                           value: `Sell ${formatPriceWithCurrency(targetSellLineValue, quote.currency)}`,
                           position: 'insideTopLeft',
@@ -2924,7 +2977,7 @@ export function StocksPage() {
                             y={al.threshold}
                             stroke="var(--benchmark)"
                             strokeDasharray="2 3"
-                            strokeWidth={1.35}
+                            strokeWidth={alertLinePulse ? 2.2 : 1.35}
                             label={{
                               value: `Alert ${al.kind === 'above' ? '>' : '<'} ${formatPriceWithCurrency(al.threshold, quote.currency)}`,
                               position: 'insideBottomLeft',

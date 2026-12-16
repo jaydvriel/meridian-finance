@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Bell, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { Bell, Check, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { api, type StockAlertDto, type StockAlertKind, type StockPlanDto } from '../../api/client';
 import { useOptionalApp } from '../../context/AppContext';
 import { formatCurrency, formatNumber } from '../../utils/format';
@@ -64,7 +64,31 @@ export function StockPlanPanel({
   const [kind, setKind] = useState<StockAlertKind>('above');
   const [threshold, setThreshold] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const [justArmedId, setJustArmedId] = useState<string | null>(null);
+  const [justArmedKind, setJustArmedKind] = useState<'buy' | 'sell' | null>(null);
   const loadSeqRef = useRef(0);
+  const armedTimerRef = useRef<number | null>(null);
+
+  const flashArmedState = useCallback((id: string | null, quickKind: 'buy' | 'sell' | null = null) => {
+    if (armedTimerRef.current !== null) {
+      window.clearTimeout(armedTimerRef.current);
+    }
+    setJustArmedId(id);
+    setJustArmedKind(quickKind);
+    armedTimerRef.current = window.setTimeout(() => {
+      setJustArmedId(null);
+      setJustArmedKind(null);
+      armedTimerRef.current = null;
+    }, 1800);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (armedTimerRef.current !== null) {
+        window.clearTimeout(armedTimerRef.current);
+      }
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const seq = ++loadSeqRef.current;
@@ -126,10 +150,11 @@ export function StockPlanPanel({
       return;
     }
     try {
-      await api.stocks.createAlert({ symbol, kind, threshold: t });
+      const created = await api.stocks.createAlert({ symbol, kind, threshold: t });
       setThreshold('');
       setMsg(null);
       await load();
+      flashArmedState(created.id, null);
       app?.bumpRefresh();
     } catch {
       setMsg('Could not create alert.');
@@ -146,19 +171,21 @@ export function StockPlanPanel({
       );
       return;
     }
-    const alreadyExists = alerts.some(
+    const existing = alerts.find(
       (a) => !a.triggeredAt && a.kind === targetKind && Math.abs(a.threshold - t) < 0.001,
     );
-    if (alreadyExists) {
-      setMsg(`Active alert already set at ${formatAlertPrice(t, currency)}.`);
+    if (existing) {
+      flashArmedState(existing.id, targetKind === 'below' ? 'buy' : 'sell');
+      setMsg(`Active alert armed at ${formatAlertPrice(t, currency)}.`);
       return;
     }
     try {
-      await api.stocks.createAlert({ symbol, kind: targetKind, threshold: t });
+      const created = await api.stocks.createAlert({ symbol, kind: targetKind, threshold: t });
       setMsg(
         `Created ${targetKind === 'below' ? 'buy' : 'sell'} alert at ${formatAlertPrice(t, currency)}.`,
       );
       await load();
+      flashArmedState(created.id, targetKind === 'below' ? 'buy' : 'sell');
       app?.bumpRefresh();
       app?.notify(
         `Alert set: ${symbol} ${targetKind === 'below' ? 'below' : 'above'} ${formatAlertPrice(t, currency)}`,
@@ -173,6 +200,7 @@ export function StockPlanPanel({
     try {
       await api.stocks.rearmAlert(id);
       await load();
+      flashArmedState(id, null);
       app?.bumpRefresh();
     } catch {
       setMsg('Could not re-arm alert.');
@@ -227,19 +255,37 @@ export function StockPlanPanel({
             />
             <button
               type="button"
-              className={`btn btn-sm ${hasBuyAlert ? 'btn-secondary' : 'btn-ghost'} stocks-plan-alert-quick`}
-              disabled={!(buyTargetVal !== null && buyTargetVal > 0) || hasBuyAlert}
+              className={`btn btn-sm stocks-plan-alert-quick ${
+                hasBuyAlert ? 'is-armed' : 'btn-ghost'
+              }${justArmedKind === 'buy' ? ' is-fresh' : ''}`}
+              disabled={!(buyTargetVal !== null && buyTargetVal > 0)}
+              aria-pressed={hasBuyAlert}
               onClick={() => void createTargetAlert('below', buy)}
               title={
                 hasBuyAlert
-                  ? 'Buy price alert is already active'
+                  ? 'Buy price alert is armed'
                   : 'Create price-below alert at Target Buy'
               }
             >
-              <Bell size={12} aria-hidden="true" />
+              {hasBuyAlert ? (
+                <Check size={12} aria-hidden="true" />
+              ) : (
+                <Bell size={12} aria-hidden="true" />
+              )}
               <span>{hasBuyAlert ? 'Alert On' : 'Create Alert'}</span>
             </button>
           </div>
+          {hasBuyAlert && buyTargetVal !== null ? (
+            <div
+              className={`stocks-plan-armed-pill${
+                justArmedKind === 'buy' ? ' is-fresh' : ''
+              }`}
+              role="status"
+            >
+              <Check size={11} aria-hidden="true" />
+              <span>Armed below {formatAlertPrice(buyTargetVal, currency)}</span>
+            </div>
+          ) : null}
         </div>
         <div className="stocks-plan-field">
           <label htmlFor={`plan-sell-${symbol}`} className="stocks-plan-label">
@@ -255,19 +301,37 @@ export function StockPlanPanel({
             />
             <button
               type="button"
-              className={`btn btn-sm ${hasSellAlert ? 'btn-secondary' : 'btn-ghost'} stocks-plan-alert-quick`}
-              disabled={!(sellTargetVal !== null && sellTargetVal > 0) || hasSellAlert}
+              className={`btn btn-sm stocks-plan-alert-quick ${
+                hasSellAlert ? 'is-armed' : 'btn-ghost'
+              }${justArmedKind === 'sell' ? ' is-fresh' : ''}`}
+              disabled={!(sellTargetVal !== null && sellTargetVal > 0)}
+              aria-pressed={hasSellAlert}
               onClick={() => void createTargetAlert('above', sell)}
               title={
                 hasSellAlert
-                  ? 'Sell price alert is already active'
+                  ? 'Sell price alert is armed'
                   : 'Create price-above alert at Target Sell'
               }
             >
-              <Bell size={12} aria-hidden="true" />
+              {hasSellAlert ? (
+                <Check size={12} aria-hidden="true" />
+              ) : (
+                <Bell size={12} aria-hidden="true" />
+              )}
               <span>{hasSellAlert ? 'Alert On' : 'Create Alert'}</span>
             </button>
           </div>
+          {hasSellAlert && sellTargetVal !== null ? (
+            <div
+              className={`stocks-plan-armed-pill${
+                justArmedKind === 'sell' ? ' is-fresh' : ''
+              }`}
+              role="status"
+            >
+              <Check size={11} aria-hidden="true" />
+              <span>Armed above {formatAlertPrice(sellTargetVal, currency)}</span>
+            </div>
+          ) : null}
         </div>
       </div>
       <label>
@@ -330,7 +394,12 @@ export function StockPlanPanel({
       <ul className="stocks-alert-list">
         {alerts.length === 0 ? <li className="stocks-plan-hint">No alerts for {symbol}.</li> : null}
         {alerts.map((a) => (
-          <li key={a.id} className={`stocks-alert-row${a.triggeredAt ? ' is-fired' : ''}`}>
+          <li
+            key={a.id}
+            className={`stocks-alert-row${a.triggeredAt ? ' is-fired' : ''}${
+              justArmedId === a.id ? ' is-just-armed' : ''
+            }`}
+          >
             <div className="stocks-alert-main">
               <strong>{alertText(a, currency)}</strong>
               {a.triggeredAt ? (
