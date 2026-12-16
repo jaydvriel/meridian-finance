@@ -3,6 +3,7 @@ import {
   computeDividendStats,
   computeRollingAverage,
   normalizeNewsItems,
+  normalizeYahooSearchQuotes,
   resolvePreviousCloseFromBars,
 } from '../server/src/routes/stocks.js';
 
@@ -90,6 +91,78 @@ describe('Stocks Route Helpers', () => {
       expect(items).toHaveLength(5);
       expect(items.map((i) => i.title)).toEqual(['One', 'Two', 'Three', 'Four', 'Five']);
       expect(items[0].publishedAt).toBe(new Date(1700000000 * 1000).toISOString());
+    });
+  });
+
+  describe('normalizeYahooSearchQuotes', () => {
+    it('includes EQUITY, ETF, and INDEX results, excludes unsupported types, infers regions, and deduplicates symbols', () => {
+      const quotes = [
+        {
+          symbol: '^GSPTSE',
+          longname: 'S&P/TSX Composite Index',
+          quoteType: 'INDEX',
+          exchange: 'TOR',
+          exchDisp: 'Toronto',
+        },
+        {
+          symbol: '^GSPC',
+          shortname: 'S&P 500',
+          quoteType: 'INDEX',
+          exchange: 'SNP',
+          exchDisp: 'SNP',
+        },
+        {
+          symbol: '^GSPC',
+          shortname: 'S&P 500 Duplicate',
+          quoteType: 'INDEX',
+          exchange: 'SNP',
+        },
+        {
+          symbol: '^FTSE',
+          shortname: 'FTSE 100',
+          quoteType: 'INDEX',
+          exchange: 'FTI',
+          exchDisp: 'FTSE Index',
+        },
+        {
+          symbol: 'XEQT.TO',
+          longname: 'iShares Core Equity ETF Portfolio',
+          quoteType: 'ETF',
+          exchange: 'TOR',
+          exchDisp: 'Toronto',
+        },
+        {
+          symbol: 'AAPL',
+          longname: 'Apple Inc.',
+          quoteType: 'EQUITY',
+          exchange: 'NMS',
+          exchDisp: 'NASDAQ',
+        },
+        {
+          symbol: 'BTC-USD',
+          shortname: 'Bitcoin USD',
+          quoteType: 'CRYPTOCURRENCY',
+          exchange: 'CCC',
+        },
+        {
+          symbol: 'AAPL260116C00200000',
+          shortname: 'AAPL Option',
+          quoteType: 'OPTION',
+          exchange: 'OPR',
+        },
+      ];
+
+      const all = normalizeYahooSearchQuotes(quotes, 'all');
+      expect(all.map((q) => q.symbol)).toEqual(['^GSPTSE', '^GSPC', '^FTSE', 'XEQT.TO', 'AAPL']);
+      expect(all.find((q) => q.symbol === '^GSPTSE')?.region).toBe('ca');
+      expect(all.find((q) => q.symbol === '^GSPC')?.region).toBe('us');
+      expect(all.find((q) => q.symbol === '^FTSE')?.region).toBe('intl');
+
+      const caOnly = normalizeYahooSearchQuotes(quotes, 'ca');
+      expect(caOnly.map((q) => q.symbol)).toEqual(['^GSPTSE', 'XEQT.TO']);
+
+      const usOnly = normalizeYahooSearchQuotes(quotes, 'us');
+      expect(usOnly.map((q) => q.symbol)).toEqual(['^GSPC', 'AAPL']);
     });
   });
 });

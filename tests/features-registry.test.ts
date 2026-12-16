@@ -241,6 +241,12 @@ describe('Features Registry, Route Coverage, Demo Parity & Smart Search', () => 
 
       const pairedTransfer = searchFeatures('fix paired transfer');
       expect(pairedTransfer[0]?.feature.id).toBe('paired-transfer');
+
+      const stockBenchmark = searchFeatures('compare stock chart with TSX and S&P 500');
+      expect(stockBenchmark[0]?.feature.id).toBe('stock-benchmark-compare');
+
+      const tickerSearch = searchFeatures('search for a stock ticker or company name');
+      expect(tickerSearch[0]?.feature.id).toBe('command-palette');
     });
 
     it('supports all SMART_SEARCH_EXAMPLES, shortcuts, and returns [] for nonsense', () => {

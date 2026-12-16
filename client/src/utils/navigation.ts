@@ -306,6 +306,7 @@ export interface StocksHrefOptions {
   from?: string;
   to?: string;
   compare?: string[];
+  benchmarks?: string[];
   q?: string;
   region?: 'all' | 'ca' | 'us' | 'intl';
   hash?: string;
@@ -320,6 +321,7 @@ export function buildStocksHref(opts?: StocksHrefOptions): string {
     setStr(params, 'from', opts.from);
     setStr(params, 'to', opts.to);
     setList(params, 'compare', opts.compare);
+    setList(params, 'benchmarks', opts.benchmarks);
     setStr(params, 'q', opts.q);
     setStr(params, 'region', opts.region);
   }

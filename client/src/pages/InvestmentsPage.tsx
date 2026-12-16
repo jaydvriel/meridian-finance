@@ -1,4 +1,13 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FormEvent,
+} from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Area,
@@ -7,11 +16,8 @@ import {
   BarChart,
   Brush,
   CartesianGrid,
-  Cell,
   Line,
   LineChart,
-  Pie,
-  PieChart,
   ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
@@ -27,7 +33,6 @@ import {
   Bell,
   Calculator,
   Check,
-  ChevronDown,
   ChevronRight,
   Edit3,
   Plus,
@@ -83,6 +88,7 @@ import {
   type StatusTone,
 } from '../components/ui';
 import { CanadianTaxCard } from '../components/CanadianTaxCard';
+import { AllocationDonut } from '../components/investments/AllocationDonut';
 import { useApp } from '../context/AppContext';
 import { resolveInstitutionLinks } from '../utils/institutions';
 import {
@@ -448,48 +454,6 @@ function PerformanceTooltip({ active, payload, label, mode }: CustomTooltipProps
   );
 }
 
-function AllocationTooltip({
-  active,
-  payload,
-}: {
-  active?: boolean;
-  payload?: TooltipPayloadItem[];
-}) {
-  if (!active || !payload || payload.length === 0) return null;
-  const item = payload[0]?.payload as
-    | { label?: string; detail?: string; valueCad?: number; pct?: number }
-    | undefined;
-  if (!item || typeof item.valueCad !== 'number') return null;
-
-  return (
-    <div className="chart-tooltip">
-      <div className="chart-tooltip-title">{item.label}</div>
-      {item.detail ? (
-        <div
-          className="text-muted"
-          style={{ fontSize: '0.75rem', marginTop: -4, marginBottom: 6 }}
-        >
-          {item.detail}
-        </div>
-      ) : null}
-      <div className="chart-tooltip-rows">
-        <div className="chart-tooltip-row">
-          <span className="chart-tooltip-name">Value</span>
-          <span className="chart-tooltip-val">
-            <MoneyText amount={item.valueCad} currency="CAD" />
-          </span>
-        </div>
-        <div className="chart-tooltip-row">
-          <span className="chart-tooltip-name">Share</span>
-          <span className="chart-tooltip-val tabular-nums">
-            {formatPct(item.pct ?? 0, false, 1)}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 function DividendTooltip({
   active,
   payload,
@@ -543,6 +507,11 @@ export function InvestmentsPage() {
   const perfMode = parsePerfMode(searchParams.get('perfMode'));
   const allocationAngle = parseAllocationAngle(searchParams.get('angle'));
   const expandedSliceKey = searchParams.get('slice') || null;
+  const [hoveredSliceKey, setHoveredSliceKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    setHoveredSliceKey(null);
+  }, [allocationAngle]);
   const accountFilter = searchParams.get('accountId') || 'ALL';
   const accountTypeFilter = searchParams.get('accountType') || '';
   const assetClassFilter = searchParams.get('assetClass') || '';
@@ -1071,6 +1040,23 @@ export function InvestmentsPage() {
     }
   }, [data, allocationAngle]);
 
+  const coloredAllocationSlices = useMemo(
+    () =>
+      allocationSlices.map((slice, idx) => ({
+        ...slice,
+        color: getChartColor(idx),
+      })),
+    [allocationSlices],
+  );
+
+  const selectedAllocationSlice = useMemo(
+    () =>
+      expandedSliceKey
+        ? coloredAllocationSlices.find((s) => s.key === expandedSliceKey) ?? null
+        : null,
+    [coloredAllocationSlices, expandedSliceKey],
+  );
+
   const allocationItemsByKey = useMemo(() => {
     const map = new Map<
       string,
@@ -1164,6 +1150,10 @@ export function InvestmentsPage() {
     return map;
   }, [data, allocationAngle]);
 
+  const selectedSliceItemsCount = selectedAllocationSlice
+    ? (allocationItemsByKey.get(selectedAllocationSlice.key)?.length ?? 0)
+    : 0;
+
   const toggleHoldingsSort = (key: HoldingsSortKey) => {
     setHoldingsSort((prev) =>
       prev.key === key
@@ -1195,12 +1185,23 @@ export function InvestmentsPage() {
           else next.set('accountId', clean);
         } else {
           const cur = next.get(kind) ?? '';
-          if (!clean || cur.toLowerCase() === clean.toLowerCase()) next.delete(kind);
-          else next.set(kind, clean);
+          if (!clean || cur.toLowerCase() === clean.toLowerCase()) {
+            next.delete(kind);
+            if (
+              (kind === 'accountType' && allocationAngle === 'account') ||
+              (kind === 'currency' && allocationAngle === 'currency') ||
+              (kind === 'assetClass' && allocationAngle === 'asset') ||
+              (kind === 'sector' && allocationAngle === 'sector')
+            ) {
+              next.delete('slice');
+            }
+          } else {
+            next.set(kind, clean);
+          }
         }
       });
     },
-    [updateUrlParams],
+    [allocationAngle, updateUrlParams],
   );
 
   const clearAllHoldingFilters = useCallback(() => {
@@ -1210,13 +1211,65 @@ export function InvestmentsPage() {
       next.delete('assetClass');
       next.delete('sector');
       next.delete('currency');
+      next.delete('slice');
     });
   }, [updateUrlParams]);
+
+  const handleToggleAllocationSlice = useCallback(
+    (sliceKey: string) => {
+      const isClosing = expandedSliceKey === sliceKey;
+      updateUrlParams((next) => {
+        if (isClosing) {
+          next.delete('slice');
+          if (allocationAngle === 'account') next.delete('accountType');
+          else if (allocationAngle === 'currency') next.delete('currency');
+          else if (allocationAngle === 'asset') next.delete('assetClass');
+          else if (allocationAngle === 'sector') next.delete('sector');
+          return;
+        }
+        next.set('slice', sliceKey);
+        if (
+          allocationAngle === 'account' ||
+          allocationAngle === 'currency' ||
+          allocationAngle === 'asset' ||
+          allocationAngle === 'sector'
+        ) {
+          next.delete('accountType');
+          next.delete('currency');
+          next.delete('assetClass');
+          next.delete('sector');
+          if (sliceKey !== '__cash__' && !(allocationAngle === 'sector' && sliceKey === 'Cash')) {
+            if (allocationAngle === 'account') next.set('accountType', sliceKey);
+            else if (allocationAngle === 'currency') next.set('currency', sliceKey);
+            else if (allocationAngle === 'asset') next.set('assetClass', sliceKey);
+            else if (allocationAngle === 'sector') next.set('sector', sliceKey);
+          }
+        }
+      });
+    },
+    [expandedSliceKey, allocationAngle, updateUrlParams],
+  );
+
+  const clearSelectedAllocationSlice = useCallback(() => {
+    updateUrlParams((next) => {
+      next.delete('slice');
+      if (allocationAngle === 'account') next.delete('accountType');
+      else if (allocationAngle === 'currency') next.delete('currency');
+      else if (allocationAngle === 'asset') next.delete('assetClass');
+      else if (allocationAngle === 'sector') next.delete('sector');
+    });
+  }, [allocationAngle, updateUrlParams]);
 
   const applyAllocationFilter = useCallback(
     (angle: AllocationAngle, sliceKey: string) => {
       if (sliceKey === '__cash__' || (angle === 'sector' && sliceKey === 'Cash')) {
-        clearAllHoldingFilters();
+        updateUrlParams((next) => {
+          next.delete('accountId');
+          next.delete('accountType');
+          next.delete('assetClass');
+          next.delete('sector');
+          next.delete('currency');
+        });
         scrollAndFlash('cash-balances-section');
         return;
       }
@@ -1224,7 +1277,13 @@ export function InvestmentsPage() {
         const match = data?.holdings.find(
           (h) => (h.symbol.trim().toUpperCase() || h.name.trim().toUpperCase() || h.id) === sliceKey,
         );
-        clearAllHoldingFilters();
+        updateUrlParams((next) => {
+          next.delete('accountId');
+          next.delete('accountType');
+          next.delete('assetClass');
+          next.delete('sector');
+          next.delete('currency');
+        });
         if (match) {
           setExpandedHoldingId(match.id);
           const desktopRow = document.getElementById(`holding-row-${match.id}`);
@@ -1250,7 +1309,7 @@ export function InvestmentsPage() {
       });
       scrollAndFlash('holdings-section');
     },
-    [clearAllHoldingFilters, data, scrollAndFlash, updateUrlParams],
+    [data, scrollAndFlash, updateUrlParams],
   );
 
   const filteredHoldings = useMemo(() => {
@@ -3050,7 +3109,7 @@ export function InvestmentsPage() {
 
             {/* Multi-Angle Allocation Panel */}
             <div id="allocation-section" className="card">
-              <div className="card-header">
+              <div className="card-header allocation-header-row">
                 <div>
                   <h2 className="card-title title-with-info">
                     <span>Multi-Angle Allocation</span>
@@ -3063,6 +3122,22 @@ export function InvestmentsPage() {
                   </h2>
                   <p className="card-subtitle">Holdings &amp; investment cash in CAD</p>
                 </div>
+
+                {selectedAllocationSlice ? (
+                  <button
+                    type="button"
+                    className="allocation-active-pill"
+                    style={{ '--slice-color': selectedAllocationSlice.color } as CSSProperties}
+                    onClick={clearSelectedAllocationSlice}
+                    title={`Clear ${selectedAllocationSlice.label} selection`}
+                  >
+                    <span className="allocation-active-pill-dot" aria-hidden="true" />
+                    <span>
+                      {selectedAllocationSlice.label} ({selectedSliceItemsCount})
+                    </span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
               </div>
 
               <div className="card-body allocation-card-body">
@@ -3073,6 +3148,7 @@ export function InvestmentsPage() {
                     options={ALLOCATION_OPTIONS}
                     value={allocationAngle}
                     onChange={(nextAngle) => {
+                      setHoveredSliceKey(null);
                       updateUrlParams((next) => {
                         if (nextAngle === 'account') next.delete('angle');
                         else next.set('angle', nextAngle);
@@ -3082,7 +3158,7 @@ export function InvestmentsPage() {
                   />
                 </div>
 
-                {allocationSlices.length === 0 ? (
+                {coloredAllocationSlices.length === 0 ? (
                   <EmptyState
                     compact
                     title="No allocation data"
@@ -3091,67 +3167,50 @@ export function InvestmentsPage() {
                 ) : (
                   <>
                     <div className="allocation-donut-stage">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <PieChart>
-                          <Pie
-                            data={allocationSlices}
-                            dataKey="valueCad"
-                            nameKey="label"
-                            cx="50%"
-                            cy="50%"
-                            innerRadius={56}
-                            outerRadius={82}
-                            paddingAngle={2}
-                            stroke="var(--bg-surface)"
-                            strokeWidth={2}
-                            isAnimationActive={false}
-                          >
-                            {allocationSlices.map((slice, idx) => (
-                              <Cell
-                                key={slice.key}
-                                fill={getChartColor(idx)}
-                                style={{ cursor: 'pointer' }}
-                                onClick={() => {
-                                  updateUrlParams((next) => {
-                                    if (expandedSliceKey === slice.key) next.delete('slice');
-                                    else next.set('slice', slice.key);
-                                  });
-                                }}
-                              />
-                            ))}
-                          </Pie>
-                          <Tooltip content={<AllocationTooltip />} />
-                        </PieChart>
-                      </ResponsiveContainer>
-                      <div className="allocation-donut-center">
-                        <span className="allocation-center-label">Total</span>
-                        <span className="allocation-center-value">
-                          <MoneyText amount={data.totalPortfolioCad} currency="CAD" compact />
-                        </span>
-                      </div>
+                      <AllocationDonut
+                        slices={coloredAllocationSlices}
+                        totalCad={data.totalPortfolioCad}
+                        angleKey={allocationAngle}
+                        selectedKey={expandedSliceKey}
+                        hoveredKey={hoveredSliceKey}
+                        onHoverKeyChange={setHoveredSliceKey}
+                        onSelectKey={handleToggleAllocationSlice}
+                      />
                     </div>
 
-                    <div className="allocation-list">
-                      {allocationSlices.map((slice, idx) => {
+                    <div
+                      className="allocation-list"
+                      onMouseLeave={() => setHoveredSliceKey(null)}
+                    >
+                      {coloredAllocationSlices.map((slice) => {
                         const isExpanded = expandedSliceKey === slice.key;
+                        const isHovered = hoveredSliceKey === slice.key;
+                        const isDimmed = expandedSliceKey !== null && !isExpanded;
                         const items = allocationItemsByKey.get(slice.key) ?? [];
                         return (
-                          <div key={slice.key} className="allocation-item">
+                          <div
+                            key={slice.key}
+                            className={`allocation-item${isHovered ? ' is-hovered' : ''}${
+                              isDimmed ? ' is-dimmed' : ''
+                            }`}
+                            style={{ '--slice-color': slice.color } as CSSProperties}
+                            onMouseEnter={() => setHoveredSliceKey(slice.key)}
+                            onMouseLeave={() =>
+                              setHoveredSliceKey((cur) => (cur === slice.key ? null : cur))
+                            }
+                          >
                             <button
                               type="button"
-                              className={`allocation-row${isExpanded ? ' is-expanded' : ''}`}
+                              className={`allocation-row${isExpanded ? ' is-expanded' : ''}${
+                                isHovered ? ' is-hovered' : ''
+                              }`}
                               aria-expanded={isExpanded}
-                              onClick={() => {
-                                updateUrlParams((next) => {
-                                  if (expandedSliceKey === slice.key) next.delete('slice');
-                                  else next.set('slice', slice.key);
-                                });
-                              }}
+                              onClick={() => handleToggleAllocationSlice(slice.key)}
                             >
                               <div className="allocation-label-cell">
                                 <span
                                   className="series-swatch"
-                                  style={{ backgroundColor: getChartColor(idx) }}
+                                  style={{ backgroundColor: slice.color }}
                                 />
                                 <span
                                   className="allocation-label-text"
@@ -3161,19 +3220,11 @@ export function InvestmentsPage() {
                                 >
                                   {slice.label}
                                 </span>
-                                {isExpanded ? (
-                                  <ChevronDown
-                                    size={14}
-                                    className="allocation-chevron"
-                                    aria-hidden="true"
-                                  />
-                                ) : (
-                                  <ChevronRight
-                                    size={14}
-                                    className="allocation-chevron"
-                                    aria-hidden="true"
-                                  />
-                                )}
+                                <ChevronRight
+                                  size={14}
+                                  className="allocation-chevron"
+                                  aria-hidden="true"
+                                />
                               </div>
                               <span className="allocation-pct tabular-nums">
                                 {formatPct(slice.pct, false, 1)}
@@ -3183,54 +3234,93 @@ export function InvestmentsPage() {
                               </span>
                             </button>
 
-                            {isExpanded ? (
-                              <div className="allocation-dropdown">
-                                <div className="allocation-dropdown-toolbar">
-                                  <span className="text-muted" style={{ fontSize: '0.75rem' }}>
-                                    {items.length} {items.length === 1 ? 'item' : 'items'}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="inline-jump-link"
-                                    onClick={() => applyAllocationFilter(allocationAngle, slice.key)}
-                                  >
-                                    {slice.key === '__cash__' ||
-                                    (allocationAngle === 'sector' && slice.key === 'Cash')
-                                      ? 'Jump to cash balances →'
-                                      : 'Filter holdings table →'}
-                                  </button>
-                                </div>
-                                {items.length === 0 ? (
-                                  <div className="allocation-dropdown-empty">
-                                    No holdings in this category
+                            <div
+                              className={`allocation-dropdown-collapse${isExpanded ? ' is-open' : ''}`}
+                              aria-hidden={!isExpanded}
+                            >
+                              <div className="allocation-dropdown-inner">
+                                <div className="allocation-dropdown">
+                                  <div className="allocation-dropdown-toolbar">
+                                    <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                      {items.length} {items.length === 1 ? 'item' : 'items'}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      className="inline-jump-link"
+                                      onClick={() => applyAllocationFilter(allocationAngle, slice.key)}
+                                    >
+                                      {slice.key === '__cash__' ||
+                                      (allocationAngle === 'sector' && slice.key === 'Cash')
+                                        ? 'Jump to cash balances →'
+                                        : allocationAngle === 'holdings'
+                                          ? 'Jump to holding →'
+                                          : 'Jump to filtered holdings →'}
+                                    </button>
                                   </div>
-                                ) : (
-                                  items.map((item) => {
-                                    if (item.id.startsWith('cash-')) {
-                                      const acctId = item.id.slice('cash-'.length);
+                                  {items.length === 0 ? (
+                                    <div className="allocation-dropdown-empty">
+                                      No holdings in this category
+                                    </div>
+                                  ) : (
+                                    items.map((item, itemIdx) => {
+                                      const rowStyle = { '--row-idx': itemIdx } as CSSProperties;
+                                      if (item.id.startsWith('cash-')) {
+                                        const acctId = item.id.slice('cash-'.length);
+                                        return (
+                                          <div
+                                            key={item.id}
+                                            className="allocation-dropdown-row"
+                                            style={rowStyle}
+                                          >
+                                            <div className="allocation-dropdown-meta">
+                                              <span className="allocation-dropdown-symbol">
+                                                {item.symbol}
+                                              </span>
+                                              <Link
+                                                to={buildAccountsHref({ accountId: acctId })}
+                                                className="allocation-dropdown-name allocation-dropdown-link"
+                                                title={`Open ${item.name} in Accounts`}
+                                              >
+                                                {item.name}
+                                              </Link>
+                                              <button
+                                                type="button"
+                                                className="inline-jump-link"
+                                                onClick={() =>
+                                                  jumpToRebalance(acctId, undefined, item.valueCad)
+                                                }
+                                                title={`Deploy ${item.name} cash in Rebalancer`}
+                                              >
+                                                Deploy
+                                              </button>
+                                            </div>
+                                            <span className="allocation-dropdown-pct tabular-nums">
+                                              {formatPct(item.pct, false, 1)}
+                                            </span>
+                                            <span className="allocation-dropdown-val">
+                                              <MoneyText amount={item.valueCad} currency="CAD" />
+                                            </span>
+                                          </div>
+                                        );
+                                      }
                                       return (
-                                        <div key={item.id} className="allocation-dropdown-row">
+                                        <Link
+                                          key={item.id}
+                                          to={buildStocksHref({ symbol: item.symbol })}
+                                          className="allocation-dropdown-row allocation-dropdown-row--link"
+                                          style={rowStyle}
+                                          title={`Open ${item.symbol} in Stocks`}
+                                        >
                                           <div className="allocation-dropdown-meta">
                                             <span className="allocation-dropdown-symbol">
                                               {item.symbol}
                                             </span>
-                                            <Link
-                                              to={buildAccountsHref({ accountId: acctId })}
-                                              className="allocation-dropdown-name allocation-dropdown-link"
-                                              title={`Open ${item.name} in Accounts`}
+                                            <span
+                                              className="allocation-dropdown-name"
+                                              title={item.name}
                                             >
                                               {item.name}
-                                            </Link>
-                                            <button
-                                              type="button"
-                                              className="inline-jump-link"
-                                              onClick={() =>
-                                                jumpToRebalance(acctId, undefined, item.valueCad)
-                                              }
-                                              title={`Deploy ${item.name} cash in Rebalancer`}
-                                            >
-                                              Deploy
-                                            </button>
+                                            </span>
                                           </div>
                                           <span className="allocation-dropdown-pct tabular-nums">
                                             {formatPct(item.pct, false, 1)}
@@ -3238,39 +3328,13 @@ export function InvestmentsPage() {
                                           <span className="allocation-dropdown-val">
                                             <MoneyText amount={item.valueCad} currency="CAD" />
                                           </span>
-                                        </div>
+                                        </Link>
                                       );
-                                    }
-                                    return (
-                                      <Link
-                                        key={item.id}
-                                        to={buildStocksHref({ symbol: item.symbol })}
-                                        className="allocation-dropdown-row allocation-dropdown-row--link"
-                                        title={`Open ${item.symbol} in Stocks`}
-                                      >
-                                        <div className="allocation-dropdown-meta">
-                                          <span className="allocation-dropdown-symbol">
-                                            {item.symbol}
-                                          </span>
-                                          <span
-                                            className="allocation-dropdown-name"
-                                            title={item.name}
-                                          >
-                                            {item.name}
-                                          </span>
-                                        </div>
-                                        <span className="allocation-dropdown-pct tabular-nums">
-                                          {formatPct(item.pct, false, 1)}
-                                        </span>
-                                        <span className="allocation-dropdown-val">
-                                          <MoneyText amount={item.valueCad} currency="CAD" />
-                                        </span>
-                                      </Link>
-                                    );
-                                  })
-                                )}
+                                    })
+                                  )}
+                                </div>
                               </div>
-                            ) : null}
+                            </div>
                           </div>
                         );
                       })}

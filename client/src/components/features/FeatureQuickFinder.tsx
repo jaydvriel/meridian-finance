@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, Play, Search, Sparkles, X } from 'lucide-react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { ArrowRight, Play, Search, Sparkles, TrendingUp, X } from 'lucide-react';
 import {
   FEATURE_CATEGORIES,
   FEATURES_REGISTRY,
@@ -12,7 +12,13 @@ import {
   searchFeatures,
   type FeatureSearchResult,
 } from '../../utils/featureSearch';
-import { buildFeaturesHref } from '../../utils/navigation';
+import {
+  QUICK_MARKET_CHIPS,
+  shouldPrioritizeMarketSection,
+  type MarketSearchItem,
+} from '../../utils/marketSearch';
+import { buildFeaturesHref, buildStocksHref } from '../../utils/navigation';
+import { useMarketSmartSearch } from './useMarketSmartSearch';
 import './FeatureQuickFinder.css';
 
 export type FeatureQuickFinderProps = {
@@ -33,8 +39,25 @@ const TOP_FLAGSHIP_ITEMS: readonly FeatureSearchResult[] = FEATURES_REGISTRY.fil
     matchedTerms: [],
   }));
 
+type NavigableEntry =
+  | { key: string; kind: 'market'; item: MarketSearchItem; href: string }
+  | { key: string; kind: 'feature'; result: FeatureSearchResult; href: string };
+
+function getQuoteTypeLabel(quoteType: MarketSearchItem['quoteType']): string {
+  if (quoteType === 'INDEX') return 'Benchmark';
+  if (quoteType === 'ETF') return 'ETF';
+  return 'Stock';
+}
+
+function getQuoteTypeBadgeClass(quoteType: MarketSearchItem['quoteType']): string {
+  if (quoteType === 'INDEX') return 'qf-type-badge qf-type-badge--index';
+  if (quoteType === 'ETF') return 'qf-type-badge qf-type-badge--etf';
+  return 'qf-type-badge qf-type-badge--stock';
+}
+
 export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const navigate = useNavigate();
+  const location = useLocation();
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
 
@@ -48,10 +71,86 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const trimmedQuery = query.trim();
   const isTyping = trimmedQuery.length > 0;
 
-  const displayedItems = useMemo<readonly FeatureSearchResult[]>(() => {
+  const featureResults = useMemo<readonly FeatureSearchResult[]>(() => {
     if (!isTyping) return TOP_FLAGSHIP_ITEMS;
     return searchFeatures(trimmedQuery).slice(0, 8);
   }, [isTyping, trimmedQuery]);
+
+  const { items: marketItems, loading: marketLoading } = useMarketSmartSearch(trimmedQuery, {
+    enabled: open && isTyping,
+    limit: 6,
+  });
+
+  const marketFirst = useMemo(
+    () => (isTyping ? shouldPrioritizeMarketSection(trimmedQuery, marketItems, featureResults) : false),
+    [isTyping, trimmedQuery, marketItems, featureResults],
+  );
+
+  const stocksRouteContext = useMemo(() => {
+    if (location.pathname !== '/stocks') {
+      return null;
+    }
+    const params = new URLSearchParams(location.search);
+    const activeSym = (params.get('symbol') || 'AAPL').trim().toUpperCase();
+    const rawBench = (params.get('benchmarks') ?? '').trim();
+    const activeBenchmarks = rawBench
+      ? rawBench
+          .split(',')
+          .map((s) => s.trim().toUpperCase())
+          .filter(Boolean)
+      : [];
+    return { activeSym, activeBenchmarks };
+  }, [location.pathname, location.search]);
+
+  const buildCompareBenchmarkHref = useCallback(
+    (benchSymbol: string): string | null => {
+      const upperBench = benchSymbol.toUpperCase();
+      if (stocksRouteContext) {
+        if (upperBench === stocksRouteContext.activeSym) {
+          return null;
+        }
+        const merged = stocksRouteContext.activeBenchmarks.includes(upperBench)
+          ? stocksRouteContext.activeBenchmarks
+          : [...stocksRouteContext.activeBenchmarks, upperBench];
+        return buildStocksHref({
+          symbol: stocksRouteContext.activeSym,
+          tab: 'chart',
+          benchmarks: merged,
+        });
+      }
+      return buildStocksHref({ tab: 'chart', benchmarks: [upperBench] });
+    },
+    [stocksRouteContext],
+  );
+
+  const marketEntries = useMemo<NavigableEntry[]>(
+    () =>
+      marketItems.map((item) => ({
+        key: `market-${item.symbol}`,
+        kind: 'market',
+        item,
+        href: buildStocksHref({ symbol: item.symbol }),
+      })),
+    [marketItems],
+  );
+
+  const featureEntries = useMemo<NavigableEntry[]>(
+    () =>
+      featureResults.map((result) => ({
+        key: `feature-${result.feature.id}`,
+        kind: 'feature',
+        result,
+        href: result.feature.href,
+      })),
+    [featureResults],
+  );
+
+  const navigableItems = useMemo<readonly NavigableEntry[]>(() => {
+    if (!isTyping) return featureEntries;
+    return marketFirst
+      ? [...marketEntries, ...featureEntries]
+      : [...featureEntries, ...marketEntries];
+  }, [isTyping, marketFirst, marketEntries, featureEntries]);
 
   // Reset state, lock body scroll, and focus input whenever Quick Finder opens
   useEffect(() => {
@@ -100,24 +199,31 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   useEffect(() => {
     if (!open) return;
     setActiveIndex((prev) => {
-      if (displayedItems.length === 0) return 0;
-      return prev >= displayedItems.length ? 0 : prev;
+      if (navigableItems.length === 0) return 0;
+      return prev >= navigableItems.length ? 0 : prev;
     });
-  }, [open, displayedItems.length]);
+  }, [open, navigableItems.length]);
 
   // Scroll keyboard-highlighted row into view
   useEffect(() => {
-    if (!open || displayedItems.length === 0) return;
+    if (!open || navigableItems.length === 0) return;
     rowRefs.current[activeIndex]?.scrollIntoView({ block: 'nearest' });
-  }, [open, activeIndex, displayedItems.length]);
+  }, [open, activeIndex, navigableItems.length]);
 
-  const handleOpenFeature = useCallback(
-    (feature: FeatureEntry) => {
+  const handleNavigateHref = useCallback(
+    (href: string) => {
       didNavigateRef.current = true;
-      navigate(feature.href);
+      navigate(href);
       onCloseRef.current();
     },
     [navigate],
+  );
+
+  const handleOpenFeature = useCallback(
+    (feature: FeatureEntry) => {
+      handleNavigateHref(feature.href);
+    },
+    [handleNavigateHref],
   );
 
   const handleSelectExample = (example: string) => {
@@ -128,28 +234,229 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'ArrowDown') {
-      if (displayedItems.length === 0) return;
+      if (navigableItems.length === 0) return;
       e.preventDefault();
-      setActiveIndex((prev) => (prev + 1) % displayedItems.length);
+      setActiveIndex((prev) => (prev + 1) % navigableItems.length);
       return;
     }
     if (e.key === 'ArrowUp') {
-      if (displayedItems.length === 0) return;
+      if (navigableItems.length === 0) return;
       e.preventDefault();
-      setActiveIndex((prev) => (prev - 1 + displayedItems.length) % displayedItems.length);
+      setActiveIndex((prev) => (prev - 1 + navigableItems.length) % navigableItems.length);
       return;
     }
     if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-      const selected = displayedItems[activeIndex];
+      const selected = navigableItems[activeIndex];
       if (!selected) return;
       e.preventDefault();
-      handleOpenFeature(selected.feature);
+      handleNavigateHref(selected.href);
     }
   };
 
   if (!open || typeof document === 'undefined') {
     return null;
   }
+
+  const renderMarketSection = (startIdx: number) => {
+    if (!isTyping || (marketEntries.length === 0 && !marketLoading)) return null;
+
+    return (
+      <div className="qf-section">
+        <div className="qf-section-label">
+          <span>
+            Stocks, ETFs &amp; Benchmarks
+            {marketEntries.length > 0 ? ` (${marketEntries.length})` : ''}
+          </span>
+          {marketLoading ? <span className="qf-section-meta">Searching Yahoo Finance…</span> : null}
+        </div>
+
+        {marketEntries.length > 0 ? (
+          <div className="qf-results-list" role="list" aria-label="Ticker, benchmark, and company results">
+            {marketEntries.map((entry, localIdx) => {
+              if (entry.kind !== 'market') return null;
+              const { item, href } = entry;
+              const flatIdx = startIdx + localIdx;
+              const isActive = flatIdx === activeIndex;
+              const compareHref = item.isChartBenchmark ? buildCompareBenchmarkHref(item.symbol) : null;
+
+              return (
+                <div
+                  key={entry.key}
+                  ref={(el) => {
+                    rowRefs.current[flatIdx] = el;
+                  }}
+                  role="listitem"
+                  className={`qf-result-row${isActive ? ' is-active' : ''}`}
+                  data-active={isActive ? 'true' : 'false'}
+                >
+                  <button
+                    type="button"
+                    className="qf-result-main"
+                    onClick={() => handleNavigateHref(href)}
+                    onMouseEnter={() => setActiveIndex(flatIdx)}
+                  >
+                    <div className="qf-result-top">
+                      <div className="qf-market-row-head">
+                        {item.benchmarkColor ? (
+                          <span
+                            className="qf-market-dot"
+                            style={{ '--bench-color': item.benchmarkColor } as CSSProperties}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <TrendingUp size={13} className="qf-search-icon" aria-hidden="true" />
+                        )}
+                        <span className="qf-market-symbol">{item.symbol}</span>
+                        <span className="qf-market-name">{item.name}</span>
+                      </div>
+                      <div className="qf-result-badges">
+                        <span className={getQuoteTypeBadgeClass(item.quoteType)}>
+                          {getQuoteTypeLabel(item.quoteType)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="qf-result-bottom">
+                      <span className="qf-exchange-label">{item.exchangeDisplay}</span>
+                      {item.sector ? (
+                        <span className="qf-tagline-snippet">{item.sector}</span>
+                      ) : null}
+                      {item.matchReason ? (
+                        <span className="qf-match-pill" title={item.matchReason}>
+                          {item.matchReason}
+                        </span>
+                      ) : null}
+                    </div>
+                  </button>
+
+                  {compareHref ? (
+                    <Link
+                      to={compareHref}
+                      className="qf-compare-link"
+                      style={
+                        item.benchmarkColor
+                          ? ({ '--bench-color': item.benchmarkColor } as CSSProperties)
+                          : undefined
+                      }
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        didNavigateRef.current = true;
+                        onClose();
+                      }}
+                      title={`Overlay ${item.name} benchmark line on chart`}
+                      aria-label={`Compare on chart with ${item.name}`}
+                    >
+                      {item.benchmarkColor ? (
+                        <span
+                          className="qf-market-dot"
+                          style={{ '--bench-color': item.benchmarkColor } as CSSProperties}
+                          aria-hidden="true"
+                        />
+                      ) : null}
+                      <span>Compare</span>
+                    </Link>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        ) : (
+          <div className="qf-market-searching">Searching Yahoo Finance…</div>
+        )}
+      </div>
+    );
+  };
+
+  const renderFeaturesSection = (startIdx: number) => {
+    if (featureEntries.length === 0) return null;
+
+    return (
+      <div className="qf-section">
+        <div className="qf-section-label">
+          <span>
+            {isTyping ? `Matching features (${featureEntries.length})` : 'Flagship visual demos'}
+          </span>
+        </div>
+
+        <div className="qf-results-list" role="list" aria-label="Feature results">
+          {featureEntries.map((entry, localIdx) => {
+            if (entry.kind !== 'feature') return null;
+            const { result } = entry;
+            const { feature } = result;
+            const flatIdx = startIdx + localIdx;
+            const isActive = flatIdx === activeIndex;
+            const categoryLabel =
+              CATEGORY_LABEL_BY_ID.get(feature.category) ?? feature.category;
+
+            return (
+              <div
+                key={entry.key}
+                ref={(el) => {
+                  rowRefs.current[flatIdx] = el;
+                }}
+                role="listitem"
+                className={`qf-result-row${isActive ? ' is-active' : ''}`}
+                data-active={isActive ? 'true' : 'false'}
+              >
+                <button
+                  type="button"
+                  className="qf-result-main"
+                  onClick={() => handleOpenFeature(feature)}
+                  onMouseEnter={() => setActiveIndex(flatIdx)}
+                >
+                  <div className="qf-result-top">
+                    <span className="qf-result-title">{feature.title}</span>
+                    <div className="qf-result-badges">
+                      {feature.isVisual ? (
+                        <span className="qf-visual-badge">
+                          <Sparkles size={11} aria-hidden="true" />
+                          <span>Visual</span>
+                        </span>
+                      ) : null}
+                      {feature.shortcut ? (
+                        <kbd className="qf-kbd">{feature.shortcut}</kbd>
+                      ) : null}
+                    </div>
+                  </div>
+
+                  <div className="qf-result-bottom">
+                    <span className="qf-category-label">{categoryLabel}</span>
+                    {isTyping && result.matchReason ? (
+                      <span className="qf-match-pill" title={result.matchReason}>
+                        {result.matchReason}
+                      </span>
+                    ) : (
+                      <span className="qf-tagline-snippet">{feature.tagline}</span>
+                    )}
+                  </div>
+                </button>
+
+                {feature.isVisual ? (
+                  <Link
+                    to={buildFeaturesHref({ feature: feature.id })}
+                    className="qf-demo-link"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      didNavigateRef.current = true;
+                      onClose();
+                    }}
+                    title={`Watch ${feature.title} animated preview`}
+                    aria-label={`Watch Demo for ${feature.title}`}
+                  >
+                    <Play size={11} aria-hidden="true" />
+                    <span>Demo</span>
+                  </Link>
+                ) : null}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const marketStartIdx = marketFirst ? 0 : featureEntries.length;
+  const featureStartIdx = marketFirst ? marketEntries.length : 0;
 
   return createPortal(
     <div
@@ -165,7 +472,7 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
         className="qf-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="Quick feature finder"
+        aria-label="Quick feature and market finder"
       >
         <div className="qf-header">
           <Search size={17} className="qf-search-icon" aria-hidden="true" />
@@ -180,8 +487,8 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
               setActiveIndex(0);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder="Ask what you want to do (e.g. hide balances, CELI room, import CSV)…"
-            aria-label="Search Meridian features"
+            placeholder="Search features, tickers, benchmarks, or companies (e.g. AAPL, TSX, S&P 500, CELI room)…"
+            aria-label="Search Meridian features, tickers, benchmarks, and companies"
           />
           <div className="qf-header-actions">
             {query ? (
@@ -213,111 +520,78 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
 
         <div className="qf-body">
           {!isTyping ? (
-            <div className="qf-section">
-              <div className="qf-section-label">
-                <span>Try asking</span>
+            <>
+              <div className="qf-section">
+                <div className="qf-section-label">
+                  <span>Try asking</span>
+                </div>
+                <div className="qf-examples-wrap">
+                  {SMART_SEARCH_EXAMPLES.map((example) => (
+                    <button
+                      key={example}
+                      type="button"
+                      className="qf-example-chip"
+                      onClick={() => handleSelectExample(example)}
+                    >
+                      <Sparkles size={11} aria-hidden="true" />
+                      <span>{example}</span>
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className="qf-examples-wrap">
-                {SMART_SEARCH_EXAMPLES.map((example) => (
-                  <button
-                    key={example}
-                    type="button"
-                    className="qf-example-chip"
-                    onClick={() => handleSelectExample(example)}
-                  >
-                    <Sparkles size={11} aria-hidden="true" />
-                    <span>{example}</span>
-                  </button>
-                ))}
+
+              <div className="qf-section">
+                <div className="qf-section-label">
+                  <span>Quick tickers &amp; benchmarks</span>
+                </div>
+                <div className="qf-examples-wrap">
+                  {QUICK_MARKET_CHIPS.map((chip) => (
+                    <button
+                      key={chip.symbol}
+                      type="button"
+                      className="qf-example-chip qf-example-chip--market"
+                      onClick={() => handleNavigateHref(buildStocksHref({ symbol: chip.symbol }))}
+                    >
+                      {chip.benchmarkColor ? (
+                        <span
+                          className="qf-market-dot"
+                          style={{ '--bench-color': chip.benchmarkColor } as CSSProperties}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <TrendingUp size={11} aria-hidden="true" />
+                      )}
+                      <span>{chip.label}</span>
+                      {chip.quoteType !== 'EQUITY' ? (
+                        <span className="qf-market-chip-kind">
+                          {chip.quoteType === 'INDEX' ? 'Index' : 'ETF'}
+                        </span>
+                      ) : null}
+                    </button>
+                  ))}
+                </div>
               </div>
-            </div>
+            </>
           ) : null}
 
-          {displayedItems.length > 0 ? (
-            <div className="qf-section">
-              <div className="qf-section-label">
-                <span>
-                  {isTyping ? `Top matches (${displayedItems.length})` : 'Flagship visual demos'}
-                </span>
-              </div>
-
-              <div className="qf-results-list" role="list" aria-label="Feature results">
-                {displayedItems.map((item, idx) => {
-                  const { feature } = item;
-                  const isActive = idx === activeIndex;
-                  const categoryLabel =
-                    CATEGORY_LABEL_BY_ID.get(feature.category) ?? feature.category;
-
-                  return (
-                    <div
-                      key={feature.id}
-                      ref={(el) => {
-                        rowRefs.current[idx] = el;
-                      }}
-                      role="listitem"
-                      className={`qf-result-row${isActive ? ' is-active' : ''}`}
-                      data-active={isActive ? 'true' : 'false'}
-                    >
-                      <button
-                        type="button"
-                        className="qf-result-main"
-                        onClick={() => handleOpenFeature(feature)}
-                        onMouseEnter={() => setActiveIndex(idx)}
-                      >
-                        <div className="qf-result-top">
-                          <span className="qf-result-title">{feature.title}</span>
-                          <div className="qf-result-badges">
-                            {feature.isVisual ? (
-                              <span className="qf-visual-badge">
-                                <Sparkles size={11} aria-hidden="true" />
-                                <span>Visual</span>
-                              </span>
-                            ) : null}
-                            {feature.shortcut ? (
-                              <kbd className="qf-kbd">{feature.shortcut}</kbd>
-                            ) : null}
-                          </div>
-                        </div>
-
-                        <div className="qf-result-bottom">
-                          <span className="qf-category-label">{categoryLabel}</span>
-                          {isTyping && item.matchReason ? (
-                            <span className="qf-match-pill" title={item.matchReason}>
-                              {item.matchReason}
-                            </span>
-                          ) : (
-                            <span className="qf-tagline-snippet">{feature.tagline}</span>
-                          )}
-                        </div>
-                      </button>
-
-                      {feature.isVisual ? (
-                        <Link
-                          to={buildFeaturesHref({ feature: feature.id })}
-                          className="qf-demo-link"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            didNavigateRef.current = true;
-                            onClose();
-                          }}
-                          title={`Watch ${feature.title} animated preview`}
-                          aria-label={`Watch Demo for ${feature.title}`}
-                        >
-                          <Play size={11} aria-hidden="true" />
-                          <span>Demo</span>
-                        </Link>
-                      ) : null}
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+          {navigableItems.length > 0 || (isTyping && marketLoading) ? (
+            marketFirst ? (
+              <>
+                {renderMarketSection(marketStartIdx)}
+                {renderFeaturesSection(featureStartIdx)}
+              </>
+            ) : (
+              <>
+                {renderFeaturesSection(featureStartIdx)}
+                {renderMarketSection(marketStartIdx)}
+              </>
+            )
           ) : (
             <div className="qf-empty">
-              <div className="qf-empty-title">No matching features for &ldquo;{trimmedQuery}&rdquo;</div>
+              <div className="qf-empty-title">No matching results for &ldquo;{trimmedQuery}&rdquo;</div>
               <p className="qf-empty-desc">
-                Try searching in plain English or French (e.g. CELI, tax, transfer, retire) or pick a
-                suggestion below.
+                Try a feature question (e.g. CELI, tax, transfer), a ticker (AAPL, XEQT.TO), a
+                benchmark (TSX, S&amp;P 500), or a company name (Apple, Royal Bank).
               </p>
               <button
                 type="button"

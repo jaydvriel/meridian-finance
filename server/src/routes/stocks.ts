@@ -10,7 +10,7 @@ export type StockRange = '15M' | '1H' | '1D' | '1W' | '1M' | '3M' | '6M' | 'YTD'
 export interface StockSearchResult {
   symbol: string;
   name: string;
-  quoteType: 'EQUITY' | 'ETF';
+  quoteType: 'EQUITY' | 'ETF' | 'INDEX';
   exchange: string;
   exchangeDisplay: string;
   region: Exclude<StockRegion, 'all'>;
@@ -112,6 +112,7 @@ const rangeSchema = z.enum(['15M', '1H', '1D', '1W', '1M', '3M', '6M', 'YTD', '1
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
 
 const CA_EXCHANGES = new Set(['TOR', 'VAN', 'NEO', 'CNQ', 'TSX', 'TSXV', 'CSE']);
+const US_INDEX_SYMBOLS = new Set(['^GSPC', '^IXIC', '^DJI', '^NDX', '^RUT', '^VIX']);
 const US_EXCHANGES = new Set([
   'NMS',
   'NGM',
@@ -130,12 +131,20 @@ const US_EXCHANGES = new Set([
   'ARCX',
   'PNK',
   'OTC',
+  'SNP',
+  'DJI',
+  'NIM',
+  'WCB',
+  'CBT',
+  'CME',
+  'NYB',
 ]);
 
 function inferRegion(symbol: string, exchange: string): Exclude<StockRegion, 'all'> {
   const upperSym = symbol.toUpperCase();
   const upperExch = exchange.toUpperCase();
   if (
+    upperSym === '^GSPTSE' ||
     upperSym.endsWith('.TO') ||
     upperSym.endsWith('.V') ||
     upperSym.endsWith('.NE') ||
@@ -144,7 +153,11 @@ function inferRegion(symbol: string, exchange: string): Exclude<StockRegion, 'al
   ) {
     return 'ca';
   }
-  if (US_EXCHANGES.has(upperExch) || (!upperSym.includes('.') && /^[A-Z0-9-]+$/.test(upperSym))) {
+  if (
+    US_EXCHANGES.has(upperExch) ||
+    US_INDEX_SYMBOLS.has(upperSym) ||
+    (!upperSym.includes('.') && /^[A-Z0-9-]+$/.test(upperSym))
+  ) {
     return 'us';
   }
   return 'intl';
@@ -266,6 +279,38 @@ interface YahooSearchResponse {
     link?: string;
     providerPublishTime?: number;
   }>;
+}
+
+export function normalizeYahooSearchQuotes(
+  quotes: YahooSearchResponse['quotes'],
+  region: StockRegion = 'all',
+): StockSearchResult[] {
+  const results: StockSearchResult[] = [];
+  const seen = new Set<string>();
+  for (const item of quotes ?? []) {
+    const rawSymbol = typeof item.symbol === 'string' ? item.symbol.trim() : '';
+    if (!rawSymbol) continue;
+    if (item.quoteType !== 'EQUITY' && item.quoteType !== 'ETF' && item.quoteType !== 'INDEX') {
+      continue;
+    }
+    const upperSym = rawSymbol.toUpperCase();
+    if (seen.has(upperSym)) continue;
+    const exchange = item.exchange ?? '';
+    const itemRegion = inferRegion(rawSymbol, exchange);
+    if (region !== 'all' && itemRegion !== region) continue;
+    seen.add(upperSym);
+    results.push({
+      symbol: rawSymbol,
+      name: item.longname || item.shortname || rawSymbol,
+      quoteType: item.quoteType,
+      exchange,
+      exchangeDisplay: item.exchDisp || exchange || '—',
+      region: itemRegion,
+      sector: item.sector || undefined,
+      industry: item.industry || undefined,
+    });
+  }
+  return results;
 }
 
 interface YahooChartDividendEvent {
@@ -637,25 +682,7 @@ export function createStocksRouter(db: DatabaseSync): Router {
 
       const url = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=20&newsCount=0`;
       const data = await fetchYahooJson<YahooSearchResponse>(url);
-
-      const results: StockSearchResult[] = [];
-      for (const item of data.quotes ?? []) {
-        if (!item.symbol) continue;
-        if (item.quoteType !== 'EQUITY' && item.quoteType !== 'ETF') continue;
-        const exchange = item.exchange ?? '';
-        const itemRegion = inferRegion(item.symbol, exchange);
-        if (region !== 'all' && itemRegion !== region) continue;
-        results.push({
-          symbol: item.symbol,
-          name: item.longname || item.shortname || item.symbol,
-          quoteType: item.quoteType,
-          exchange,
-          exchangeDisplay: item.exchDisp || exchange || '—',
-          region: itemRegion,
-          sector: item.sector || undefined,
-          industry: item.industry || undefined,
-        });
-      }
+      const results = normalizeYahooSearchQuotes(data.quotes, region);
 
       searchCache.set(cacheKey, { expiresAt: Date.now() + SEARCH_CACHE_TTL_MS, results });
       res.json({ results: results.slice(0, 12) });

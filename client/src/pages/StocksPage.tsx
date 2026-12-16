@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
   Area,
@@ -7,6 +7,7 @@ import {
   CartesianGrid,
   Cell,
   ComposedChart,
+  Line,
   ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
@@ -59,6 +60,13 @@ import { useApp } from '../context/AppContext';
 import { formatCurrency, formatDate, formatNumber, formatPct } from '../utils/format';
 import { resolveInstitutionLinks } from '../utils/institutions';
 import { buildInvestmentsHref } from '../utils/navigation';
+import {
+  CHART_BENCHMARKS,
+  alignBenchmarkToStockPoints,
+  computeDragBenchmarkReturn,
+  type AlignedBenchmarkSeries,
+  type ChartBenchmarkDef,
+} from '../utils/stockBenchmarks';
 import './StocksPage.css';
 
 const REGION_OPTIONS: ReadonlyArray<SegmentedOption<StockRegion>> = [
@@ -128,6 +136,27 @@ function parseCompareParam(params: URLSearchParams): string[] | undefined {
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean);
 }
+
+const BENCHMARK_SYMBOL_SET = new Set(CHART_BENCHMARKS.map((b) => b.symbol));
+
+function parseBenchmarksParam(rawValue: string, activeSym: string): string[] {
+  const raw = rawValue.trim();
+  if (!raw) return [];
+  const upperActive = activeSym.trim().toUpperCase();
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const clean = part.trim().toUpperCase();
+    if (!clean || clean === upperActive || !BENCHMARK_SYMBOL_SET.has(clean)) continue;
+    if (!out.includes(clean)) out.push(clean);
+  }
+  return out;
+}
+
+type EnrichedStockChartPoint = StockChartPoint & {
+  isUp: boolean;
+  stockPct: number | null;
+  [key: string]: number | string | boolean | null | undefined;
+};
 
 function formatStaleTime(iso: string | undefined): string {
   if (!iso) return '';
@@ -291,25 +320,80 @@ function StockTooltip({
   payload,
   currency,
   isIntraday,
+  symbol,
+  stockColor,
+  activeBenchmarks,
 }: {
   active?: boolean;
-  payload?: Array<{ payload?: StockChartPoint }>;
+  payload?: Array<{ payload?: EnrichedStockChartPoint }>;
   currency: string;
   isIntraday: boolean;
+  symbol?: string;
+  stockColor?: string;
+  activeBenchmarks?: readonly ChartBenchmarkDef[];
 }) {
   if (!active || !payload || payload.length === 0) return null;
   const pt = payload[0]?.payload;
   if (!pt) return null;
+  const hasBenchmarks = Boolean(activeBenchmarks && activeBenchmarks.length > 0);
   return (
     <div className="chart-tooltip">
       <div className="chart-tooltip-title">{formatFriendlyPointLabel(pt.date, isIntraday)}</div>
       <div className="chart-tooltip-rows">
         <div className="chart-tooltip-row">
-          <span className="chart-tooltip-name">Price</span>
+          <span className="chart-tooltip-name">
+            {hasBenchmarks ? (
+              <span className="chart-tooltip-name-wrap">
+                <span
+                  className="chart-tooltip-dot"
+                  style={{ backgroundColor: stockColor ?? 'var(--positive)' }}
+                  aria-hidden="true"
+                />
+                <span>{symbol ?? 'Price'}</span>
+              </span>
+            ) : (
+              'Price'
+            )}
+          </span>
           <span className="chart-tooltip-val tabular-nums">
             {formatPriceWithCurrency(pt.close, currency)}
+            {hasBenchmarks && pt.stockPct !== null && Number.isFinite(pt.stockPct) ? (
+              <span
+                className={pt.stockPct >= 0 ? 'text-positive' : 'text-negative'}
+                style={{ marginLeft: 6 }}
+              >
+                ({formatPct(pt.stockPct, true, 2)})
+              </span>
+            ) : null}
           </span>
         </div>
+        {hasBenchmarks
+          ? activeBenchmarks!.map((b) => {
+              const rawPct = pt[b.pctKey];
+              if (typeof rawPct !== 'number' || !Number.isFinite(rawPct)) return null;
+              return (
+                <div key={b.symbol} className="chart-tooltip-row">
+                  <span className="chart-tooltip-name">
+                    <span className="chart-tooltip-name-wrap">
+                      <span
+                        className="chart-tooltip-dot"
+                        style={{ backgroundColor: b.color }}
+                        aria-hidden="true"
+                      />
+                      <span>{b.label}</span>
+                    </span>
+                  </span>
+                  <span
+                    className={`chart-tooltip-val tabular-nums ${
+                      rawPct >= 0 ? 'text-positive' : 'text-negative'
+                    }`}
+                  >
+                    {formatPct(rawPct, true, 2)}
+                  </span>
+                </div>
+              );
+            })
+          : null}
         {pt.volume != null && Number.isFinite(pt.volume) ? (
           <div className="chart-tooltip-row">
             <span className="chart-tooltip-name">Volume</span>
@@ -431,6 +515,7 @@ export function StocksPage() {
   const region = parseStockRegion(searchParams.get('region'));
   const urlQuery = searchParams.get('q') ?? '';
   const urlCompare = useMemo(() => parseCompareParam(searchParams), [searchParams]);
+  const benchmarksParam = searchParams.get('benchmarks') ?? '';
 
   const [activeSymbol, setActiveSymbol] = useState<string>(urlSymbol);
 
@@ -439,6 +524,19 @@ export function StocksPage() {
       setActiveSymbol(urlSymbol);
     }
   }, [urlSymbol, activeSymbol]);
+
+  const selectedBenchmarks = useMemo(
+    () => parseBenchmarksParam(benchmarksParam, activeSymbol),
+    [benchmarksParam, activeSymbol],
+  );
+  const availableBenchmarks = useMemo(() => {
+    const upperActive = activeSymbol.trim().toUpperCase();
+    return CHART_BENCHMARKS.filter((b) => b.symbol !== upperActive);
+  }, [activeSymbol]);
+  const activeBenchmarkDefs = useMemo(
+    () => availableBenchmarks.filter((b) => selectedBenchmarks.includes(b.symbol)),
+    [availableBenchmarks, selectedBenchmarks],
+  );
 
   const updateUrlParams = useCallback(
     (mutate: (next: URLSearchParams) => void, replace = true) => {
@@ -519,6 +617,27 @@ export function StocksPage() {
     [updateUrlParams],
   );
 
+  const toggleChartBenchmark = useCallback(
+    (sym: string) => {
+      updateUrlParams((next) => {
+        const cur = parseBenchmarksParam(next.get('benchmarks') ?? '', activeSymbol);
+        const nextList = cur.includes(sym) ? cur.filter((s) => s !== sym) : [...cur, sym];
+        if (nextList.length === 0) {
+          next.delete('benchmarks');
+        } else {
+          next.set('benchmarks', nextList.join(','));
+        }
+      }, true);
+    },
+    [updateUrlParams, activeSymbol],
+  );
+
+  const clearChartBenchmarks = useCallback(() => {
+    updateUrlParams((next) => {
+      next.delete('benchmarks');
+    }, true);
+  }, [updateUrlParams]);
+
   // Search state
   const [searchQuery, setSearchQuery] = useState<string>(urlQuery);
   const lastSyncedQueryRef = useRef<string>(urlQuery);
@@ -546,6 +665,13 @@ export function StocksPage() {
   const [showTargetSellLine, setShowTargetSellLine] = useState<boolean>(true);
   const [showAlertLines, setShowAlertLines] = useState<boolean>(true);
   const [creating52wAlert, setCreating52wAlert] = useState<'near_52w_high' | 'near_52w_low' | null>(null);
+
+  // Inline chart benchmark overlay cache & state
+  const benchmarkCacheRef = useRef<Map<string, StockQuoteResponse>>(new Map());
+  const [benchmarkQuotes, setBenchmarkQuotes] = useState<Record<string, StockQuoteResponse>>({});
+  const [benchmarkLoading, setBenchmarkLoading] = useState<Record<string, boolean>>({});
+  const [benchmarkFailed, setBenchmarkFailed] = useState<Record<string, boolean>>({});
+  const [benchmarkRefreshNonce, setBenchmarkRefreshNonce] = useState<number>(0);
 
   // Fundamentals & News state
   const [details, setDetails] = useState<StockDetailsResponse | null>(null);
@@ -1021,6 +1147,64 @@ export function StocksPage() {
 
   useEffect(() => {
     let cancelled = false;
+    if (activeBenchmarkDefs.length === 0) {
+      setBenchmarkQuotes({});
+      setBenchmarkLoading({});
+      setBenchmarkFailed({});
+      return;
+    }
+
+    const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
+    const cachedQuotes: Record<string, StockQuoteResponse> = {};
+    const initialLoading: Record<string, boolean> = {};
+    const toFetch: Array<{ symbol: string; key: string }> = [];
+
+    for (const def of activeBenchmarkDefs) {
+      const key = `${def.symbol}|${range}|${customFrom}|${customTo}`;
+      const hit = benchmarkCacheRef.current.get(key);
+      if (hit) {
+        cachedQuotes[def.symbol] = hit;
+      } else {
+        initialLoading[def.symbol] = true;
+        toFetch.push({ symbol: def.symbol, key });
+      }
+    }
+
+    setBenchmarkQuotes(cachedQuotes);
+    setBenchmarkLoading(initialLoading);
+    setBenchmarkFailed({});
+
+    if (toFetch.length === 0) {
+      return;
+    }
+
+    Promise.allSettled(
+      toFetch.map((item) => api.stocks.quote(item.symbol, range, customRange)),
+    ).then((results) => {
+      if (cancelled) return;
+      const nextQuotes: Record<string, StockQuoteResponse> = { ...cachedQuotes };
+      const nextFailed: Record<string, boolean> = {};
+      results.forEach((res, idx) => {
+        const target = toFetch[idx];
+        if (res.status === 'fulfilled' && res.value.points.length > 0) {
+          benchmarkCacheRef.current.set(target.key, res.value);
+          nextQuotes[target.symbol] = res.value;
+        } else {
+          nextFailed[target.symbol] = true;
+        }
+      });
+      setBenchmarkQuotes(nextQuotes);
+      setBenchmarkFailed(nextFailed);
+      setBenchmarkLoading({});
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeBenchmarkDefs, range, customFrom, customTo, benchmarkRefreshNonce]);
+
+  useEffect(() => {
+    let cancelled = false;
     setDetails(null);
     setNews([]);
     setNewsLoading(true);
@@ -1256,6 +1440,23 @@ export function StocksPage() {
     }
   };
 
+  const alignedBenchmarks = useMemo(() => {
+    if (!quote || quote.points.length === 0 || activeBenchmarkDefs.length === 0) {
+      return {} as Record<string, AlignedBenchmarkSeries>;
+    }
+    const out: Record<string, AlignedBenchmarkSeries> = {};
+    for (const def of activeBenchmarkDefs) {
+      const bq = benchmarkQuotes[def.symbol];
+      if (bq && bq.points.length > 0) {
+        out[def.symbol] = alignBenchmarkToStockPoints(quote.points, bq.points, {
+          isIntraday: quote.isIntraday,
+          range,
+        });
+      }
+    }
+    return out;
+  }, [quote, activeBenchmarkDefs, benchmarkQuotes, range]);
+
   // Drag summary
   const dragSummary = useMemo(() => {
     if (!dragState?.active || !quote || quote.points.length === 0) return null;
@@ -1267,6 +1468,17 @@ export function StocksPage() {
     const toPt = quote.points[bIdx];
     const diffVal = toPt.close - fromPt.close;
     const diffPct = fromPt.close > 0 ? (diffVal / fromPt.close) * 100 : 0;
+    const benchmarks = activeBenchmarkDefs
+      .map((def) => {
+        const pct = computeDragBenchmarkReturn(alignedBenchmarks[def.symbol], aIdx, bIdx);
+        return pct === null
+          ? null
+          : { symbol: def.symbol, label: def.label, color: def.color, pct };
+      })
+      .filter(
+        (item): item is { symbol: string; label: string; color: string; pct: number } =>
+          item !== null,
+      );
     return {
       fromDate: fromPt.date,
       toDate: toPt.date,
@@ -1276,8 +1488,9 @@ export function StocksPage() {
       diffVal,
       diffPct,
       isGain: diffVal >= 0,
+      benchmarks,
     };
-  }, [dragState, quote]);
+  }, [dragState, quote, activeBenchmarkDefs, alignedBenchmarks]);
 
   // Period change summary (over currently visible range, or daily change for 1D)
   const periodChange = useMemo(() => {
@@ -1340,8 +1553,26 @@ export function StocksPage() {
         pushIfReasonable(a.threshold);
       }
     }
+    for (const def of activeBenchmarkDefs) {
+      const aligned = alignedBenchmarks[def.symbol];
+      if (!aligned) continue;
+      for (const pt of aligned.points) {
+        if (pt && Number.isFinite(pt.rebasedPrice)) {
+          values.push(pt.rebasedPrice);
+        }
+      }
+    }
     return computeNiceYAxis(values);
-  }, [quote, avgCostLineValue, targetBuyLineValue, targetSellLineValue, showAlertLines, activePriceAlerts]);
+  }, [
+    quote,
+    avgCostLineValue,
+    targetBuyLineValue,
+    targetSellLineValue,
+    showAlertLines,
+    activePriceAlerts,
+    activeBenchmarkDefs,
+    alignedBenchmarks,
+  ]);
 
   const fundamentalItems = useMemo(() => {
     if (!quote) return [] as Array<{ label: string; value: string; href?: string; title?: string }>;
@@ -1440,20 +1671,33 @@ export function StocksPage() {
   }, [quote, details, ownedPosition]);
 
   const { chartPoints, maxVolume, hasVolumeBars } = useMemo(() => {
-    if (!quote) return { chartPoints: [] as Array<StockChartPoint & { isUp: boolean }>, maxVolume: 0, hasVolumeBars: false };
+    if (!quote || quote.points.length === 0) {
+      return { chartPoints: [] as EnrichedStockChartPoint[], maxVolume: 0, hasVolumeBars: false };
+    }
     let maxV = 0;
+    const firstClose = quote.points[0].close;
     const pts = quote.points.map((pt, idx) => {
       const prevClose = idx > 0 ? quote.points[idx - 1].close : quote.previousClose || pt.close;
       const vol = pt.volume ?? 0;
       if (vol > maxV) maxV = vol;
-      return {
+      const stockPct = firstClose > 0 ? ((pt.close - firstClose) / firstClose) * 100 : null;
+      const row: EnrichedStockChartPoint = {
         ...pt,
         volume: pt.volume ?? null,
         isUp: pt.close >= prevClose,
+        stockPct,
       };
+      for (const def of activeBenchmarkDefs) {
+        const alignedPt = alignedBenchmarks[def.symbol]?.points[idx] ?? null;
+        if (alignedPt) {
+          row[def.dataKey] = alignedPt.rebasedPrice;
+          row[def.pctKey] = alignedPt.pct;
+        }
+      }
+      return row;
     });
     return { chartPoints: pts, maxVolume: maxV, hasVolumeBars: maxV > 0 };
-  }, [quote]);
+  }, [quote, activeBenchmarkDefs, alignedBenchmarks]);
 
   // Color switches green/red dynamically based on gain or loss!
   const chartColor = periodChange && !periodChange.isGain ? 'var(--negative)' : 'var(--positive)';
@@ -1477,6 +1721,14 @@ export function StocksPage() {
               const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
               void loadQuote(activeSymbol, range, customRange, true);
               void loadWatchlistQuotes(watchlist);
+              if (activeBenchmarkDefs.length > 0) {
+                for (const def of activeBenchmarkDefs) {
+                  benchmarkCacheRef.current.delete(
+                    `${def.symbol}|${range}|${customFrom}|${customTo}`,
+                  );
+                }
+                setBenchmarkRefreshNonce((n) => n + 1);
+              }
             }}
           >
             <RefreshCw size={14} className={refreshing ? 'spin' : undefined} />
@@ -1570,8 +1822,20 @@ export function StocksPage() {
                             </div>
                             <div className="stocks-search-option-right">
                               <StatusBadge
-                                tone={item.quoteType === 'ETF' ? 'benchmark' : 'neutral'}
-                                label={item.quoteType === 'ETF' ? 'ETF' : 'Stock'}
+                                tone={
+                                  item.quoteType === 'INDEX'
+                                    ? 'warning'
+                                    : item.quoteType === 'ETF'
+                                      ? 'benchmark'
+                                      : 'neutral'
+                                }
+                                label={
+                                  item.quoteType === 'INDEX'
+                                    ? 'Index'
+                                    : item.quoteType === 'ETF'
+                                      ? 'ETF'
+                                      : 'Stock'
+                                }
                               />
                               <span className="stocks-search-exch">{item.exchangeDisplay}</span>
                             </div>
@@ -2128,6 +2392,69 @@ export function StocksPage() {
                 </div>
               </div>
 
+              {availableBenchmarks.length > 0 ? (
+                <div
+                  className="stocks-benchmark-bar"
+                  role="group"
+                  aria-label="Compare chart with market benchmarks"
+                >
+                  <span className="stocks-benchmark-label">Compare</span>
+                  <div className="stocks-benchmark-pills">
+                    {availableBenchmarks.map((b) => {
+                      const active = selectedBenchmarks.includes(b.symbol);
+                      const isLoading = Boolean(benchmarkLoading[b.symbol]);
+                      const hasFailed = Boolean(benchmarkFailed[b.symbol]);
+                      const series = alignedBenchmarks[b.symbol];
+                      const periodRet = series?.periodReturnPct ?? null;
+                      return (
+                        <button
+                          key={b.symbol}
+                          type="button"
+                          className={`stocks-benchmark-toggle${active ? ' is-active' : ''}`}
+                          style={{ '--bench-color': b.color } as CSSProperties}
+                          aria-pressed={active}
+                          onClick={() => toggleChartBenchmark(b.symbol)}
+                        >
+                          <span className="stocks-benchmark-dot" aria-hidden="true" />
+                          <span>{b.label}</span>
+                          {active ? (
+                            <span
+                              className={`stocks-benchmark-pct tabular-nums ${
+                                !isLoading && !hasFailed && periodRet !== null
+                                  ? periodRet > 0
+                                    ? 'text-positive'
+                                    : periodRet < 0
+                                      ? 'text-negative'
+                                      : 'text-muted'
+                                  : 'text-muted'
+                              }`}
+                            >
+                              {isLoading
+                                ? '…'
+                                : hasFailed || periodRet === null
+                                  ? 'N/A'
+                                  : formatPct(periodRet, true, 1)}
+                            </span>
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {activeBenchmarkDefs.length > 0 ? (
+                    <div className="stocks-benchmark-actions">
+                      <span className="stocks-benchmark-note">Rebased to start</span>
+                      <button
+                        type="button"
+                        className="stocks-benchmark-clear"
+                        onClick={clearChartBenchmarks}
+                      >
+                        Clear
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
               <div
                 ref={chartWrapRef}
                 className="perf-chart-wrap stocks-chart-wrap"
@@ -2198,6 +2525,29 @@ export function StocksPage() {
                       <span>→</span>
                       <span>{formatPriceWithCurrency(dragSummary.endVal, quote.currency)}</span>
                     </div>
+                    {dragSummary.benchmarks.length > 0 ? (
+                      <div className="perf-drag-popup-benchmarks">
+                        {dragSummary.benchmarks.map((b) => (
+                          <div key={b.symbol} className="perf-drag-popup-bench-row">
+                            <span className="perf-drag-popup-bench-label">
+                              <span
+                                className="chart-tooltip-dot"
+                                style={{ backgroundColor: b.color }}
+                                aria-hidden="true"
+                              />
+                              <span>{b.label}</span>
+                            </span>
+                            <span
+                              className={`tabular-nums ${
+                                b.pct > 0 ? 'text-positive' : b.pct < 0 ? 'text-negative' : 'text-muted'
+                              }`}
+                            >
+                              {formatPct(b.pct, true, 2)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -2272,7 +2622,13 @@ export function StocksPage() {
                       <Tooltip
                         active={touchTooltipHidden ? false : undefined}
                         content={
-                          <StockTooltip currency={quote.currency} isIntraday={quote.isIntraday} />
+                          <StockTooltip
+                            currency={quote.currency}
+                            isIntraday={quote.isIntraday}
+                            symbol={quote.symbol}
+                            stockColor={chartColor}
+                            activeBenchmarks={activeBenchmarkDefs}
+                          />
                         }
                       />
                     ) : null}
@@ -2321,6 +2677,28 @@ export function StocksPage() {
                       }}
                       isAnimationActive={false}
                     />
+                    {activeBenchmarkDefs.map((b) =>
+                      alignedBenchmarks[b.symbol] ? (
+                        <Line
+                          key={b.symbol}
+                          yAxisId="price"
+                          type="monotone"
+                          dataKey={b.dataKey}
+                          name={b.label}
+                          stroke={b.color}
+                          strokeWidth={1.85}
+                          dot={false}
+                          activeDot={{
+                            r: 3.5,
+                            fill: b.color,
+                            stroke: 'var(--bg-surface)',
+                            strokeWidth: 1.5,
+                          }}
+                          connectNulls
+                          isAnimationActive={false}
+                        />
+                      ) : null,
+                    )}
                     {avgCostLineValue !== null ? (
                       <ReferenceLine
                         yAxisId="price"

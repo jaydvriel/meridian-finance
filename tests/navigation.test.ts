@@ -344,9 +344,9 @@ describe('Navigation Helpers & Typed Route Builders', () => {
   });
 
   describe('buildStocksHref', () => {
-    it('encodes symbol, compare array, search query, and hash normalization', () => {
+    it('encodes symbol, compare, benchmarks arrays, search query, and hash normalization', () => {
       expect(buildStocksHref()).toBe('/stocks');
-      expect(buildStocksHref({ compare: [], q: '  ' })).toBe('/stocks');
+      expect(buildStocksHref({ compare: [], benchmarks: ['  '], q: '  ' })).toBe('/stocks');
 
       const opts: StocksHrefOptions = {
         symbol: 'XEQT.TO',
@@ -355,6 +355,7 @@ describe('Navigation Helpers & Typed Route Builders', () => {
         from: '2026-06-01',
         to: '2026-12-01',
         compare: ['^GSPC', ' ^GSPTSE ', ''],
+        benchmarks: ['^GSPC', ' ^GSPTSE ', ''],
         q: 'National Bank',
         region: 'ca',
         hash: '###plan',
@@ -365,6 +366,7 @@ describe('Navigation Helpers & Typed Route Builders', () => {
       expect(parsed.searchParams.get('symbol')).toBe('XEQT.TO');
       expect(parsed.searchParams.get('tab')).toBe('plan');
       expect(parsed.searchParams.get('compare')).toBe('^GSPC,^GSPTSE');
+      expect(parsed.searchParams.get('benchmarks')).toBe('^GSPC,^GSPTSE');
       expect(parsed.searchParams.get('q')).toBe('National Bank');
       expect(parsed.searchParams.get('region')).toBe('ca');
       expect(parsed.hash).toBe('#plan');

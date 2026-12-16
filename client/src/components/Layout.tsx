@@ -677,11 +677,11 @@ export function Layout({ children }: { children: ReactNode }) {
               type="button"
               className="topbar-search-trigger"
               onClick={() => setFinderOpen(true)}
-              title="Find any feature or action (⌘K)"
-              aria-label="Smart feature search (⌘K)"
+              title="Search features, tickers, benchmarks & companies (⌘K)"
+              aria-label="Global smart search (⌘K)"
             >
               <Search size={14} aria-hidden="true" />
-              <span className="topbar-search-label">Features…</span>
+              <span className="topbar-search-label">Search…</span>
               <kbd className="topbar-search-kbd">⌘K</kbd>
             </button>
 

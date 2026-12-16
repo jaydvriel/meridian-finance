@@ -23,6 +23,7 @@ export const FEATURE_DEMO_IDS = [
   'allocation-crossfilter',
   'rebalance-inline',
   'stock-plan-alert',
+  'stock-benchmark-overlay',
   'planner-sync',
   'import-sync-flow',
   'command-palette',
@@ -47,6 +48,7 @@ const DEFAULT_DEMO_LABELS: Record<FeatureDemoId, string> = {
   'allocation-crossfilter': 'Multi-Angle Allocation Donut Cross-Filter',
   'rebalance-inline': 'Inline Target Weights and Use Cash Rebalancer',
   'stock-plan-alert': 'Target Buy Reference Line and Price Alert',
+  'stock-benchmark-overlay': 'Inline S&P 500 and TSX Benchmark Chart Lines',
   'planner-sync': 'Retirement to Post-Retirement Live Sync',
   'import-sync-flow': 'CSV Import Receipt to Filtered Ledger',
   'command-palette': 'Global Command Palette Smart Search',
@@ -535,39 +537,41 @@ function AllocationCrossfilterScene() {
         <div className="demo-alloc-grid">
           <div className="demo-alloc-donut-wrap">
             <svg className="demo-alloc-svg" viewBox="0 0 110 110">
-              <circle
-                cx="55"
-                cy="55"
-                r="34"
-                fill="none"
-                stroke="var(--chart-2)"
-                strokeWidth="15"
-                strokeDasharray="57.82 155.81"
-                strokeDashoffset="-94"
-                transform="rotate(-90 55 55)"
-              />
-              <circle
-                cx="55"
-                cy="55"
-                r="34"
-                fill="none"
-                stroke="var(--chart-3)"
-                strokeWidth="15"
-                strokeDasharray="36.45 177.18"
-                strokeDashoffset="-153.82"
-                transform="rotate(-90 55 55)"
-              />
-              <circle
-                cx="55"
-                cy="55"
-                r="34"
-                fill="none"
-                stroke="var(--chart-4)"
-                strokeWidth="15"
-                strokeDasharray="19.36 194.27"
-                strokeDashoffset="-192.27"
-                transform="rotate(-90 55 55)"
-              />
+              <g className="demo-alloc-wedge-other">
+                <circle
+                  cx="55"
+                  cy="55"
+                  r="34"
+                  fill="none"
+                  stroke="var(--chart-2)"
+                  strokeWidth="15"
+                  strokeDasharray="57.82 155.81"
+                  strokeDashoffset="-94"
+                  transform="rotate(-90 55 55)"
+                />
+                <circle
+                  cx="55"
+                  cy="55"
+                  r="34"
+                  fill="none"
+                  stroke="var(--chart-3)"
+                  strokeWidth="15"
+                  strokeDasharray="36.45 177.18"
+                  strokeDashoffset="-153.82"
+                  transform="rotate(-90 55 55)"
+                />
+                <circle
+                  cx="55"
+                  cy="55"
+                  r="34"
+                  fill="none"
+                  stroke="var(--chart-4)"
+                  strokeWidth="15"
+                  strokeDasharray="19.36 194.27"
+                  strokeDashoffset="-192.27"
+                  transform="rotate(-90 55 55)"
+                />
+              </g>
               <g className="demo-alloc-wedge-us">
                 <circle
                   cx="55"
@@ -740,6 +744,77 @@ function StockPlanAlertScene() {
         </div>
       </div>
       <DemoCursor className="demo-cursor--stock" />
+    </div>
+  );
+}
+
+/* 8b. Inline Benchmark Lines Overlay (S&P 500 + TSX) */
+function StockBenchmarkOverlayScene() {
+  return (
+    <div className="demo-scene">
+      <div className="demo-window">
+        <div className="demo-topbar">
+          <span className="demo-brand-dot">
+            <span className="demo-dot" />
+            <span>Stocks · AAPL</span>
+          </span>
+          <span className="demo-pill demo-pill--positive demo-num">+14.2% · 1Y</span>
+        </div>
+
+        <div className="demo-bench-bar">
+          <div className="demo-bench-pill demo-bench-pill--sp500">
+            <span className="demo-click-ring demo-click-ring--22" />
+            <span className="demo-bench-dot demo-bench-dot--sp500" />
+            <span>S&amp;P 500</span>
+            <span className="demo-bench-pct demo-bench-pct--sp500 demo-num">+9.4%</span>
+          </div>
+          <div className="demo-bench-pill demo-bench-pill--tsx">
+            <span className="demo-click-ring demo-click-ring--46" />
+            <span className="demo-bench-dot demo-bench-dot--tsx" />
+            <span>TSX</span>
+            <span className="demo-bench-pct demo-bench-pct--tsx demo-num">+11.8%</span>
+          </div>
+          <div className="demo-bench-pill demo-bench-pill--idle">
+            <span className="demo-bench-dot demo-bench-dot--nasdaq" />
+            <span>Nasdaq</span>
+          </div>
+        </div>
+
+        <div className="demo-stock-chart-box">
+          <svg className="demo-stock-svg" viewBox="0 0 320 80" preserveAspectRatio="none">
+            <line x1="0" y1="20" x2="320" y2="20" stroke="var(--chart-grid)" strokeWidth="1" />
+            <line x1="0" y1="42" x2="320" y2="42" stroke="var(--chart-grid)" strokeWidth="1" />
+            <line x1="0" y1="64" x2="320" y2="64" stroke="var(--chart-grid)" strokeWidth="1" />
+            <path
+              d="M6 58 L58 50 L108 55 L158 38 L208 32 L262 24 L314 16"
+              fill="none"
+              stroke="var(--chart-1)"
+              strokeWidth="2.2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              className="demo-bench-line demo-bench-line--sp500"
+              d="M6 58 L58 54 L108 51 L158 46 L208 42 L262 36 L314 31"
+              fill="none"
+              stroke="var(--chart-2)"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              className="demo-bench-line demo-bench-line--tsx"
+              d="M6 58 L58 52 L108 48 L158 44 L208 36 L262 32 L314 25"
+              fill="none"
+              stroke="var(--chart-3)"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </div>
+      </div>
+      <DemoCursor className="demo-cursor--bench" />
     </div>
   );
 }
@@ -1026,6 +1101,7 @@ const DEMO_RENDERERS: Record<FeatureDemoId, () => ReactNode> = {
   'allocation-crossfilter': () => <AllocationCrossfilterScene />,
   'rebalance-inline': () => <RebalanceInlineScene />,
   'stock-plan-alert': () => <StockPlanAlertScene />,
+  'stock-benchmark-overlay': () => <StockBenchmarkOverlayScene />,
   'planner-sync': () => <PlannerSyncScene />,
   'import-sync-flow': () => <ImportSyncFlowScene />,
   'command-palette': () => <CommandPaletteScene />,

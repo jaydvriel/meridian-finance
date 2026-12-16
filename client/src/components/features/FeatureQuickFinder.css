@@ -425,6 +425,135 @@
   outline-offset: 2px;
 }
 
+.qf-section-meta {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+/* Quick Market Chips & Ticker/Benchmark Results */
+.qf-market-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--bench-color, var(--accent-primary));
+  flex-shrink: 0;
+}
+
+.qf-example-chip--market {
+  font-family: var(--font-sans);
+  font-weight: 600;
+}
+
+.qf-market-chip-kind {
+  font-size: 0.65rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.qf-market-row-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.qf-market-symbol {
+  font-family: var(--font-mono);
+  font-size: 0.85rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
+}
+
+.qf-result-row.is-active .qf-market-symbol {
+  color: var(--accent-primary);
+}
+
+.qf-market-name {
+  font-size: 0.84rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.qf-type-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.6875rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  border: 1px solid var(--border-hairline);
+}
+
+.qf-type-badge--index {
+  background-color: var(--warning-soft);
+  border-color: color-mix(in srgb, var(--warning) 28%, transparent);
+  color: var(--warning);
+}
+
+.qf-type-badge--etf {
+  background-color: var(--benchmark-soft);
+  border-color: color-mix(in srgb, var(--benchmark) 28%, transparent);
+  color: var(--benchmark);
+}
+
+.qf-type-badge--stock {
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+}
+
+.qf-exchange-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.qf-compare-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  margin-right: 4px;
+  flex-shrink: 0;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--bench-color, var(--accent-primary)) 40%, transparent);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.qf-compare-link:hover {
+  border-color: var(--bench-color, var(--accent-primary));
+  background-color: color-mix(in srgb, var(--bench-color, var(--accent-primary)) 12%, var(--bg-surface));
+}
+
+.qf-compare-link:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.qf-market-searching {
+  padding: 10px 12px;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
 @media (max-width: 640px) {
   .modal-backdrop.qf-backdrop {
     padding: var(--space-3);

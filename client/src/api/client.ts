@@ -117,7 +117,7 @@ export type StockRegion = 'all' | 'ca' | 'us' | 'intl';
 export interface StockSearchResult {
   symbol: string;
   name: string;
-  quoteType: 'EQUITY' | 'ETF';
+  quoteType: 'EQUITY' | 'ETF' | 'INDEX';
   exchange: string;
   exchangeDisplay: string;
   region: Exclude<StockRegion, 'all'>;

@@ -586,6 +586,91 @@
   color: var(--text-muted);
 }
 
+/* Stocks, ETFs & Benchmarks Grid inside /features Smart Search */
+.features-market-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--space-3);
+}
+
+.features-market-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: 15px 17px;
+}
+
+.features-market-top {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.features-market-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.features-market-meta-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.features-market-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background-color: var(--bench-color, var(--accent-primary));
+  flex-shrink: 0;
+}
+
+.features-market-exch {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--text-muted);
+}
+
+.features-market-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.features-market-symbol {
+  font-family: var(--font-mono);
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  letter-spacing: -0.015em;
+}
+
+.features-market-name {
+  font-size: 0.85rem;
+  font-weight: 500;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+.features-market-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.features-market-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* Responsive Adjustments */
 @media (max-width: 780px) {
   .feature-demo-steps {
