@@ -1279,3 +1279,81 @@
   color: var(--text-secondary);
 }
 
+/* ==========================================================================
+   Planner Phase Switch & Live Sync Pill Animations
+   ========================================================================== */
+
+.planner-phase-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  animation: plannerPhaseEnter 260ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+@keyframes plannerPhaseEnter {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.pr-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: var(--radius-pill);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  border: 1px solid color-mix(in srgb, var(--positive) 28%, transparent);
+}
+
+.pr-sync-pill-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background-color: var(--positive);
+  flex-shrink: 0;
+}
+
+.pr-sync-pill--pulsing {
+  animation: prSyncPulse 680ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes prSyncPulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--positive) 45%, transparent);
+    transform: scale(1);
+  }
+  45% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--positive) 0%, transparent);
+    transform: scale(1.03);
+  }
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--positive) 0%, transparent);
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .planner-phase-panel {
+    animation: none !important;
+  }
+
+  .planner-phase-thumb {
+    transition: none !important;
+  }
+
+  .pr-sync-pill--pulsing {
+    animation: none !important;
+  }
+}

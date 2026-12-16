@@ -402,11 +402,65 @@
 }
 
 /* Importer Tab */
+.import-receipt-card {
+  border-color: color-mix(in srgb, var(--positive) 32%, transparent);
+  background-color: color-mix(in srgb, var(--positive-soft) 55%, var(--bg-surface));
+  animation: meridianSlideUp 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
 .import-receipt-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
+}
+
+.import-view-tx-btn {
+  transition:
+    transform 100ms cubic-bezier(0.2, 0, 0, 1),
+    background-color var(--transition-fast),
+    border-color var(--transition-fast);
+}
+
+.import-view-tx-btn:active {
+  transform: scale(0.95);
+}
+
+.import-account-field.is-preselected {
+  padding: 8px 10px;
+  margin: -8px -10px;
+  border-radius: var(--radius-md);
+  background-color: color-mix(in srgb, var(--accent-primary-soft) 70%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  animation: importPreselectFlash 1.4s cubic-bezier(0.2, 0, 0, 1);
+}
+
+.import-preselect-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  margin-left: 6px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-size: 0.6875rem;
+  font-weight: 700;
+  vertical-align: middle;
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes importPreselectFlash {
+  0% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 55%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--accent-primary) 24%, transparent);
+  }
+  100% {
+    box-shadow:
+      inset 0 0 0 1px color-mix(in srgb, var(--accent-primary) 35%, transparent),
+      0 0 0 0 transparent;
+  }
 }
 
 .import-dropzone {

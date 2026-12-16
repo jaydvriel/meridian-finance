@@ -219,6 +219,10 @@ export function PlannerPage() {
   } = useApp();
   const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const patchSearchParams = useCallback(
     (mutate: (params: URLSearchParams) => void) => {
@@ -1233,32 +1237,34 @@ export function PlannerPage() {
         </div>
       ) : defaults && inputs && primaryResult ? (
         plannerPhase === 'post-retirement' ? (
-          <PostRetirementView
-            workspace={workspace}
-            defaultProvince={effectiveProvince}
-            defaultBuckets={splitTotalByProportions(
-              postRetirementDefaultTotal,
-              liveBucketProportions,
-            )}
-            defaultRetirementAge={inputs.retirementAge ?? 60}
-            defaultMonthlySpendingCad={
-              retirementSpendingSynced
-                ? inputs.monthlyExpenses
-                : Math.round(annualRetirementSpending / 12)
-            }
-            defaultInflationPct={inputs.inflationPct}
-            valuationMode={valuationMode}
-            onValuationModeChange={setValuationMode}
-            hasExplicitModeParam={rawModeParam === 'real' || rawModeParam === 'nominal'}
-            volatilityPct={volatilityPct}
-            onVolatilityChange={setVolatilityPct}
-            onReturnToRetirement={() => setPlannerPhase('retirement')}
-            initialFocus={urlFocusParam}
-          />
+          <div key="post-retirement" className="planner-phase-panel">
+            <PostRetirementView
+              workspace={workspace}
+              defaultProvince={effectiveProvince}
+              defaultBuckets={splitTotalByProportions(
+                postRetirementDefaultTotal,
+                liveBucketProportions,
+              )}
+              defaultRetirementAge={inputs.retirementAge ?? 60}
+              defaultMonthlySpendingCad={
+                retirementSpendingSynced
+                  ? inputs.monthlyExpenses
+                  : Math.round(annualRetirementSpending / 12)
+              }
+              defaultInflationPct={inputs.inflationPct}
+              valuationMode={valuationMode}
+              onValuationModeChange={setValuationMode}
+              hasExplicitModeParam={rawModeParam === 'real' || rawModeParam === 'nominal'}
+              volatilityPct={volatilityPct}
+              onVolatilityChange={setVolatilityPct}
+              onReturnToRetirement={() => setPlannerPhase('retirement')}
+              initialFocus={urlFocusParam}
+            />
+          </div>
         ) : (
-        <>
-          {/* Scenario Toolbar */}
-          <section className="card scenario-toolbar" aria-label="Planning scenarios">
+          <div key="retirement" className="planner-phase-panel">
+            {/* Scenario Toolbar */}
+            <section className="card scenario-toolbar" aria-label="Planning scenarios">
             <div className="scenario-toolbar-top">
               <div className="row-sm row-wrap">
                 <span className="micro-label">Saved Scenarios &amp; Overlay Comparison</span>
@@ -2331,7 +2337,9 @@ export function PlannerPage() {
                             stroke="none"
                             fill="var(--chart-1)"
                             fillOpacity={0.12}
-                            isAnimationActive={false}
+                            isAnimationActive={!prefersReducedMotion}
+                            animationDuration={320}
+                            animationEasing="ease-out"
                             activeDot={false}
                           />
                         ) : null}
@@ -2345,7 +2353,9 @@ export function PlannerPage() {
                             strokeWidth={1.5}
                             strokeDasharray="3 3"
                             fill="none"
-                            isAnimationActive={false}
+                            isAnimationActive={!prefersReducedMotion}
+                            animationDuration={320}
+                            animationEasing="ease-out"
                           />
                         ) : null}
 
@@ -2359,7 +2369,9 @@ export function PlannerPage() {
                             strokeWidth={1.9}
                             strokeDasharray={idx === 1 ? '6 3' : undefined}
                             fill="none"
-                            isAnimationActive={false}
+                            isAnimationActive={!prefersReducedMotion}
+                            animationDuration={320}
+                            animationEasing="ease-out"
                             activeDot={{ r: 3.5, fill: ov.color }}
                           />
                         ))}
@@ -2371,7 +2383,9 @@ export function PlannerPage() {
                           stroke="var(--chart-1)"
                           strokeWidth={2.5}
                           fill="url(#meridianPlannerPrimary)"
-                          isAnimationActive={false}
+                          isAnimationActive={!prefersReducedMotion}
+                          animationDuration={320}
+                          animationEasing="ease-out"
                           activeDot={{
                             r: 4.5,
                             fill: 'var(--chart-1)',
@@ -3014,7 +3028,7 @@ export function PlannerPage() {
               ) : null}
             </div>
           </div>
-        </>
+        </div>
         )
       ) : null}
 

@@ -49,6 +49,7 @@ import type {
   ThemeMode,
   Workspace,
 } from '@shared/types/finance';
+import { estimateAnnualIncomeTax } from '@shared/analytics/payrollTax';
 import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
@@ -528,6 +529,25 @@ export function SettingsPage() {
 
   // Province Preference State
   const [savingProvince, setSavingProvince] = useState(false);
+  const [provinceSyncing, setProvinceSyncing] = useState(false);
+  const provinceSyncTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (provinceSyncTimerRef.current !== null) {
+        window.clearTimeout(provinceSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const provinceTaxPreview = useMemo(
+    () => estimateAnnualIncomeTax(90_000, province),
+    [province],
+  );
+  const provinceDisplayName = useMemo(() => {
+    const found = CANADIAN_PROVINCES.find((p) => p.code === province);
+    return found ? found.name.replace(/\s*\([^)]*\)$/, '') : province;
+  }, [province]);
 
   // Demo Reset State
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -641,7 +661,16 @@ export function SettingsPage() {
   };
 
   const handleProvinceChange = async (nextProvince: ProvinceCode) => {
+    if (nextProvince === province) return;
     setSavingProvince(true);
+    setProvinceSyncing(true);
+    if (provinceSyncTimerRef.current !== null) {
+      window.clearTimeout(provinceSyncTimerRef.current);
+    }
+    provinceSyncTimerRef.current = window.setTimeout(() => {
+      setProvinceSyncing(false);
+      provinceSyncTimerRef.current = null;
+    }, 720);
     try {
       await updateProvince(nextProvince);
       bumpRefresh();
@@ -1457,28 +1486,82 @@ export function SettingsPage() {
 
             <div className="stack-sm">
               <div className="row-between row-wrap">
-                <label htmlFor="settings-province-select" className="micro-label">
+                <span id="settings-province-label" className="micro-label">
                   Province / Territory (Tax &amp; Pension)
-                </label>
+                </span>
                 <StatusBadge
-                  tone="benchmark"
-                  label={`${province} · ${province === 'QC' ? 'QPP / QPIP' : 'CPP / EI'}`}
+                  tone={provinceSyncing ? 'positive' : 'benchmark'}
+                  dot={provinceSyncing}
+                  label={
+                    provinceSyncing
+                      ? `${province} · Synced`
+                      : `${province} · ${province === 'QC' ? 'QPP / QPIP' : 'CPP / EI'}`
+                  }
                 />
               </div>
 
-              <select
-                id="settings-province-select"
-                className="select select-sm"
-                value={province}
-                disabled={savingProvince}
-                onChange={(e) => void handleProvinceChange(e.target.value as ProvinceCode)}
+              <div
+                className="settings-province-pills"
+                role="radiogroup"
+                aria-labelledby="settings-province-label"
               >
-                {CANADIAN_PROVINCES.map((p) => (
-                  <option key={p.code} value={p.code}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
+                {CANADIAN_PROVINCES.map((p) => {
+                  const isActive = p.code === province;
+                  return (
+                    <button
+                      key={p.code}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      aria-label={p.name}
+                      title={p.name}
+                      disabled={savingProvince}
+                      className={`settings-province-pill${isActive ? ' is-active' : ''}`}
+                      onClick={() => void handleProvinceChange(p.code)}
+                    >
+                      {p.code}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="settings-province-preview-grid" aria-live="polite">
+                <div
+                  className={`settings-province-preview-card${provinceSyncing ? ' is-syncing' : ''}`}
+                >
+                  <span className="micro-label">Statutory Pension</span>
+                  <div key={`pension-${province}`} className="settings-province-preview-body">
+                    <div
+                      className="settings-province-preview-val"
+                      style={{ color: province === 'QC' ? 'var(--text-primary)' : 'var(--accent-primary)' }}
+                    >
+                      {province === 'QC' ? 'QPP (RRQ)' : 'CPP'}
+                    </div>
+                    <div className="settings-province-preview-sub tabular-nums">
+                      {province === 'QC'
+                        ? '6.30% · + QPIP (0.43%) · EI 1.30%'
+                        : '5.95% · EI 1.63% only'}
+                    </div>
+                  </div>
+                </div>
+
+                <div
+                  className={`settings-province-preview-card${provinceSyncing ? ' is-syncing' : ''}`}
+                >
+                  <span className="micro-label">Marginal Bracket (2026 @ $90k)</span>
+                  <div key={`tax-${province}`} className="settings-province-preview-body">
+                    <div className="settings-province-preview-val tabular-nums text-positive">
+                      {province} · {provinceTaxPreview.marginalRatePct.toFixed(1)}%
+                    </div>
+                    <div className="settings-province-preview-sub tabular-nums">
+                      Eff. {provinceTaxPreview.effectiveRatePct.toFixed(1)}% ·{' '}
+                      {province === 'QC'
+                        ? 'Fed + Revenu QC (16.5% abat.)'
+                        : `${provinceDisplayName} + Fed`}
+                    </div>
+                  </div>
+                </div>
+              </div>
 
               <p className="field-hint" style={{ margin: 0 }}>
                 Syncs 2026 federal &amp; provincial tax brackets, QPP/CPP labels, and deduction defaults across{' '}

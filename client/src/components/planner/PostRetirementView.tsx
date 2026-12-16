@@ -403,9 +403,16 @@ export function PostRetirementView({
   const [resyncDismissed, setResyncDismissed] = useState<boolean>(false);
   const [showCrashOverlay, setShowCrashOverlay] = useState<boolean>(false);
   const [expandedAges, setExpandedAges] = useState<Set<number>>(() => new Set());
+  const [syncPulseKey, setSyncPulseKey] = useState<number>(0);
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
   const saveTimerRef = useRef<number | null>(null);
   const hasUserEditedRef = useRef<boolean>(false);
+  const lastSyncSigRef = useRef<string>('');
 
   const schedulePersistConfig = useCallback(
     (
@@ -597,6 +604,18 @@ export function PostRetirementView({
       }
       return changed ? next : prev;
     });
+    const sig = [
+      lockSet.has('startingBalances')
+        ? 'L'
+        : `${computedDefaults.startingBalances.tfsa}:${computedDefaults.startingBalances.rrsp}:${computedDefaults.startingBalances.nonReg}:${computedDefaults.startingBalances.cash}`,
+      lockSet.has('retirementAge') ? 'L' : computedDefaults.retirementAge,
+      lockSet.has('monthlySpendingCad') ? 'L' : computedDefaults.monthlySpendingCad,
+      lockSet.has('inflationPct') ? 'L' : computedDefaults.inflationPct,
+    ].join('|');
+    if (lastSyncSigRef.current && lastSyncSigRef.current !== sig && lockSet.size < 4) {
+      setSyncPulseKey((k) => k + 1);
+    }
+    lastSyncSigRef.current = sig;
   }, [hydrated, computedDefaults, lockedFields]);
 
   // Persist valuationMode changes once hydrated
@@ -700,6 +719,7 @@ export function PostRetirementView({
     setInputs(next);
     setLockedFields([]);
     setResyncDismissed(false);
+    setSyncPulseKey((k) => k + 1);
     void api.planner
       .savePostRetirement({
         inputs: next,
@@ -756,6 +776,7 @@ export function PostRetirementView({
     setInputs(computedDefaults);
     setLockedFields([]);
     setResyncDismissed(false);
+    setSyncPulseKey((k) => k + 1);
     try {
       window.localStorage.removeItem(storageKey);
     } catch {
@@ -1877,6 +1898,20 @@ export function PostRetirementView({
                 </p>
               </div>
               <div className="row-sm row-wrap">
+                {!hasProjectionDrift ? (
+                  <span
+                    key={syncPulseKey}
+                    className={`pr-sync-pill${syncPulseKey > 0 ? ' pr-sync-pill--pulsing' : ''}`}
+                    title={
+                      lockedFields.length === 0
+                        ? 'Starting balances, retirement age, spending, and inflation auto-sync from Retirement'
+                        : 'Unlocked assumptions auto-sync from Retirement'
+                    }
+                  >
+                    <span className="pr-sync-pill-dot" aria-hidden="true" />
+                    <span>Synced from Retirement</span>
+                  </span>
+                ) : null}
                 {showCrashOverlay ? (
                   <button
                     type="button"
@@ -2102,7 +2137,9 @@ export function PostRetirementView({
                       stroke="var(--chart-1)"
                       fill="var(--chart-1)"
                       fillOpacity={0.65}
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                     />
                     <Area
                       type="monotone"
@@ -2112,7 +2149,9 @@ export function PostRetirementView({
                       stroke="var(--chart-2)"
                       fill="var(--chart-2)"
                       fillOpacity={0.65}
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                     />
                     <Area
                       type="monotone"
@@ -2122,7 +2161,9 @@ export function PostRetirementView({
                       stroke="var(--chart-3)"
                       fill="var(--chart-3)"
                       fillOpacity={0.65}
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                     />
                     <Area
                       type="monotone"
@@ -2132,7 +2173,9 @@ export function PostRetirementView({
                       stroke="var(--chart-4)"
                       fill="var(--chart-4)"
                       fillOpacity={0.65}
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                     />
                     {showCrashOverlay ? (
                       <Area
@@ -2143,7 +2186,9 @@ export function PostRetirementView({
                         strokeWidth={2}
                         strokeDasharray="5 4"
                         fill="none"
-                        isAnimationActive={false}
+                        isAnimationActive={!prefersReducedMotion}
+                        animationDuration={320}
+                        animationEasing="ease-out"
                       />
                     ) : null}
                     <Brush
@@ -2231,7 +2276,9 @@ export function PostRetirementView({
                       name={pensionLabel}
                       stackId="inc"
                       fill="var(--chart-1)"
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                       cursor="pointer"
                     />
                     <Bar
@@ -2239,7 +2286,9 @@ export function PostRetirementView({
                       name={oasLabel}
                       stackId="inc"
                       fill="var(--chart-2)"
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                       cursor="pointer"
                     />
                     <Bar
@@ -2247,7 +2296,9 @@ export function PostRetirementView({
                       name="Pension"
                       stackId="inc"
                       fill="var(--chart-3)"
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                       cursor="pointer"
                     />
                     <Bar
@@ -2255,7 +2306,9 @@ export function PostRetirementView({
                       name="Portfolio Draw"
                       stackId="inc"
                       fill="var(--chart-4)"
-                      isAnimationActive={false}
+                      isAnimationActive={!prefersReducedMotion}
+                      animationDuration={320}
+                      animationEasing="ease-out"
                       cursor="pointer"
                     />
                     <Brush

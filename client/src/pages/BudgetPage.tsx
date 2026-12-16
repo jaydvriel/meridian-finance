@@ -944,6 +944,11 @@ export function BudgetPage() {
     Record<string, { loading: boolean; error: string | null; items: Transaction[] }>
   >({});
   const [hoveredAuditKey, setHoveredAuditKey] = useState<string | null>(null);
+  const [baselineSpent, setBaselineSpent] = useState<{
+    key: string;
+    map: Record<string, number>;
+  }>({ key: '', map: {} });
+  const [auditToggleFlash, setAuditToggleFlash] = useState<boolean>(false);
 
   const budgetSeqRef = useRef(0);
   const loadBudgetData = useCallback(
@@ -957,6 +962,13 @@ export function BudgetPage() {
           api.accounts.list(),
         ]);
         if (seq !== budgetSeqRef.current) return;
+        if (!excludeAuditParam) {
+          const nextMap: Record<string, number> = {};
+          for (const cat of budgetRes.categories) {
+            nextMap[cat.id] = cat.spentCad;
+          }
+          setBaselineSpent({ key: `${targetMonth}|${workspace}`, map: nextMap });
+        }
         setOverview(budgetRes);
         setAccounts(accountsRes.accounts);
       } catch (err) {
@@ -969,8 +981,18 @@ export function BudgetPage() {
         }
       }
     },
-    [excludeAuditParam],
+    [excludeAuditParam, workspace],
   );
+
+  useEffect(() => {
+    if (!excludeAuditParam) {
+      setAuditToggleFlash(false);
+      return;
+    }
+    setAuditToggleFlash(true);
+    const timer = window.setTimeout(() => setAuditToggleFlash(false), 1200);
+    return () => window.clearTimeout(timer);
+  }, [excludeAuditParam]);
 
   useEffect(() => {
     void loadBudgetData(month, overview === null);
@@ -3352,7 +3374,7 @@ export function BudgetPage() {
 
           {/* Monthly Category Budgets */}
           {activeTab === 'categories' ? (
-          <section className="card" aria-labelledby="categories-heading">
+          <section key="tab-categories" className="card budget-tab-panel" aria-labelledby="categories-heading">
             <div className="card-header">
               <div>
                 <h2 id="categories-heading" className="card-title">
@@ -3604,12 +3626,21 @@ export function BudgetPage() {
 
                     const isSubcategory = Boolean(cat.parentId);
                     const catTxHref = buildCategoryTransactionsHref(cat, month);
+                    const baselineCatSpent =
+                      baselineSpent.key === `${month}|${workspace}`
+                        ? baselineSpent.map[cat.id]
+                        : undefined;
+                    const auditDelta =
+                      (excludeRemove || excludeReview) && baselineCatSpent !== undefined
+                        ? round2(baselineCatSpent - cat.spentCad)
+                        : 0;
+                    const isAuditReduced = auditDelta > 0.005;
 
                     return (
                       <div
                         key={cat.id}
                         id={`budget-cat-${cat.id}`}
-                        className={`budget-cat-row${isSubcategory ? ' budget-cat-row--sub' : ''}${isExpanded ? ' is-expanded' : ''}${statusDisplay.isNoLimit ? ' is-no-limit' : ''}`}
+                        className={`budget-cat-row${isSubcategory ? ' budget-cat-row--sub' : ''}${isExpanded ? ' is-expanded' : ''}${statusDisplay.isNoLimit ? ' is-no-limit' : ''}${isAuditReduced ? ' is-audit-reduced' : ''}${isAuditReduced && auditToggleFlash ? ' is-audit-flashing' : ''}`}
                       >
                         <div className="budget-cat-top">
                           <button
@@ -3638,6 +3669,14 @@ export function BudgetPage() {
                                 title={`Custom limit saved for ${formatDate(month, 'short')}`}
                               >
                                 Saved
+                              </span>
+                            ) : null}
+                            {isAuditReduced ? (
+                              <span
+                                className="budget-audit-delta-pill"
+                                title="Spending reduction from excluded audit items"
+                              >
+                                −${auditDelta.toFixed(2)}
                               </span>
                             ) : null}
                             {cat.momDeltaPct !== null &&

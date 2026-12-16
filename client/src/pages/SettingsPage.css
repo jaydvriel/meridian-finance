@@ -580,3 +580,163 @@
     gap: var(--space-2);
   }
 }
+
+/* ==========================================================================
+   Province Tax & CPP/QPP Tactile Selector + Live Preview Strip
+   ========================================================================== */
+
+.settings-province-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+}
+
+.settings-province-pill {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 42px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow var(--transition-fast);
+}
+
+.settings-province-pill:hover:not(:disabled) {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: var(--border-hairline);
+}
+
+.settings-province-pill:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.settings-province-pill.is-active {
+  background-color: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--accent-contrast);
+  box-shadow: var(--shadow-sm);
+}
+
+.settings-province-pill:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.settings-province-pill:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.settings-province-preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-3);
+}
+
+@media (max-width: 520px) {
+  .settings-province-preview-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.settings-province-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  transition:
+    border-color 240ms ease,
+    background-color 240ms ease;
+}
+
+.settings-province-preview-card.is-syncing {
+  animation: settingsProvinceBorderSync 720ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-province-preview-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  animation: settingsProvinceTextIn 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.settings-province-preview-val {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  line-height: 1.25;
+}
+
+.settings-province-preview-sub {
+  font-size: 0.76rem;
+  color: var(--text-secondary);
+  line-height: 1.35;
+}
+
+@keyframes settingsProvinceBorderSync {
+  0% {
+    border-color: var(--border-hairline);
+    background-color: var(--bg-subtle);
+  }
+  28% {
+    border-color: var(--accent-primary);
+    background-color: color-mix(in srgb, var(--accent-primary) 7%, var(--bg-surface));
+  }
+  70% {
+    border-color: color-mix(in srgb, var(--positive) 45%, var(--border-hairline));
+    background-color: var(--bg-subtle);
+  }
+  100% {
+    border-color: var(--border-hairline);
+    background-color: var(--bg-subtle);
+  }
+}
+
+@keyframes settingsProvinceTextIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-province-pill {
+    transition: none;
+  }
+
+  .settings-province-pill:active:not(:disabled) {
+    transform: none;
+  }
+
+  .settings-province-preview-card.is-syncing,
+  .settings-province-preview-body {
+    animation: none !important;
+  }
+}
+

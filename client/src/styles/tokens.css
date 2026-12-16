@@ -79,8 +79,11 @@
   --space-10: 40px;
 
   /* Transitions */
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
   --transition-fast: 150ms cubic-bezier(0.2, 0, 0, 1);
   --transition-base: 220ms cubic-bezier(0.2, 0, 0, 1);
+  --transition-panel: 240ms var(--ease-spring);
+  --transition-exit: 160ms cubic-bezier(0.4, 0, 1, 1);
 }
 
 [data-theme="dark"] {

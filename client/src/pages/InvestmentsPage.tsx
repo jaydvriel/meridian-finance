@@ -33,6 +33,7 @@ import {
   Bell,
   Calculator,
   Check,
+  ChevronDown,
   ChevronRight,
   Edit3,
   Plus,
@@ -572,6 +573,30 @@ export function InvestmentsPage() {
   const [calculatingTrades, setCalculatingTrades] = useState<boolean>(false);
   const [serverRebalancePlan, setServerRebalancePlan] =
     useState<RebalanceCalculateResponse | null>(null);
+  const [cashInputFlash, setCashInputFlash] = useState<boolean>(false);
+  const cashFlashTimerRef = useRef<number | null>(null);
+
+  const triggerCashInputFlash = useCallback(() => {
+    if (cashFlashTimerRef.current !== null) {
+      window.clearTimeout(cashFlashTimerRef.current);
+    }
+    setCashInputFlash(false);
+    window.requestAnimationFrame(() => {
+      setCashInputFlash(true);
+      cashFlashTimerRef.current = window.setTimeout(() => {
+        setCashInputFlash(false);
+        cashFlashTimerRef.current = null;
+      }, 650);
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (cashFlashTimerRef.current !== null) {
+        window.clearTimeout(cashFlashTimerRef.current);
+      }
+    };
+  }, []);
 
   // Holdings table sorting & inline target edit state
   const [holdingsSort, setHoldingsSort] = useState<{ key: HoldingsSortKey; dir: SortDirection }>({
@@ -815,6 +840,14 @@ export function InvestmentsPage() {
     }
     return out;
   }, [draftTargetWeights, symbolHoldingSummary]);
+
+  const savedTargetWeightMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const entry of symbolHoldingSummary) {
+      map.set(entry.symbol, Math.round(entry.savedTargetWeight * 100) / 100);
+    }
+    return map;
+  }, [symbolHoldingSummary]);
 
   const targetWeightSum = useMemo(() => {
     return Object.values(parsedTargetWeights).reduce((sum, w) => sum + w, 0);
@@ -1261,7 +1294,8 @@ export function InvestmentsPage() {
   }, [allocationAngle, updateUrlParams]);
 
   const applyAllocationFilter = useCallback(
-    (angle: AllocationAngle, sliceKey: string) => {
+    (angle: AllocationAngle, sliceKey: string, options?: { scroll?: boolean }) => {
+      const shouldScroll = options?.scroll ?? true;
       if (sliceKey === '__cash__' || (angle === 'sector' && sliceKey === 'Cash')) {
         updateUrlParams((next) => {
           next.delete('accountId');
@@ -1270,7 +1304,7 @@ export function InvestmentsPage() {
           next.delete('sector');
           next.delete('currency');
         });
-        scrollAndFlash('cash-balances-section');
+        if (shouldScroll) scrollAndFlash('cash-balances-section');
         return;
       }
       if (angle === 'holdings') {
@@ -1286,13 +1320,15 @@ export function InvestmentsPage() {
         });
         if (match) {
           setExpandedHoldingId(match.id);
-          const desktopRow = document.getElementById(`holding-row-${match.id}`);
-          const targetId =
-            desktopRow && desktopRow.offsetParent !== null
-              ? `holding-row-${match.id}`
-              : `holding-mobile-${match.id}`;
-          scrollAndFlash(targetId);
-        } else {
+          if (shouldScroll) {
+            const desktopRow = document.getElementById(`holding-row-${match.id}`);
+            const targetId =
+              desktopRow && desktopRow.offsetParent !== null
+                ? `holding-row-${match.id}`
+                : `holding-mobile-${match.id}`;
+            scrollAndFlash(targetId);
+          }
+        } else if (shouldScroll) {
           scrollAndFlash('holdings-section');
         }
         return;
@@ -1307,9 +1343,62 @@ export function InvestmentsPage() {
         else if (angle === 'asset') next.set('assetClass', sliceKey);
         else if (angle === 'sector') next.set('sector', sliceKey);
       });
-      scrollAndFlash('holdings-section');
+      if (shouldScroll) {
+        scrollAndFlash('holdings-section');
+      }
     },
     [data, scrollAndFlash, updateUrlParams],
+  );
+
+  const clearAllocationCrossFilter = useCallback(() => {
+    updateUrlParams((next) => {
+      next.delete('slice');
+      next.delete('accountType');
+      next.delete('currency');
+      next.delete('assetClass');
+      next.delete('sector');
+    });
+  }, [updateUrlParams]);
+
+  const toggleDonutSliceCrossFilter = useCallback(
+    (sliceKey: string) => {
+      if (expandedSliceKey === sliceKey) {
+        clearAllocationCrossFilter();
+        return;
+      }
+      updateUrlParams((next) => {
+        next.set('slice', sliceKey);
+        if (sliceKey === '__cash__' || (allocationAngle === 'sector' && sliceKey === 'Cash')) {
+          next.delete('accountType');
+          next.delete('currency');
+          next.delete('assetClass');
+          next.delete('sector');
+          return;
+        }
+        if (allocationAngle === 'holdings') {
+          next.delete('accountType');
+          next.delete('currency');
+          next.delete('assetClass');
+          next.delete('sector');
+          return;
+        }
+        next.delete('accountType');
+        next.delete('currency');
+        next.delete('assetClass');
+        next.delete('sector');
+        if (allocationAngle === 'account') next.set('accountType', sliceKey);
+        else if (allocationAngle === 'currency') next.set('currency', sliceKey);
+        else if (allocationAngle === 'asset') next.set('assetClass', sliceKey);
+        else if (allocationAngle === 'sector') next.set('sector', sliceKey);
+      });
+      if (allocationAngle === 'holdings') {
+        const match = data?.holdings.find(
+          (h) => (h.symbol.trim().toUpperCase() || h.name.trim().toUpperCase() || h.id) === sliceKey,
+        );
+        if (match) setExpandedHoldingId(match.id);
+      }
+    },
+    [allocationAngle, clearAllocationCrossFilter, data, expandedSliceKey, updateUrlParams],
   );
 
   const filteredHoldings = useMemo(() => {
@@ -3152,7 +3241,6 @@ export function InvestmentsPage() {
                       updateUrlParams((next) => {
                         if (nextAngle === 'account') next.delete('angle');
                         else next.set('angle', nextAngle);
-                        next.delete('slice');
                       });
                     }}
                   />
@@ -3665,26 +3753,35 @@ export function InvestmentsPage() {
                       </button>
                     </th>
                     <th className="num">
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('currentPrice')}
+                      >
+                        <span>Live Price</span>
+                        {renderSortIcon('currentPrice')}
+                      </button>
+                    </th>
+                    <th className="num">
                       <div className="sortable-th-split">
                         <button
                           type="button"
                           className="sortable-th-btn sortable-th-btn--num"
-                          onClick={() => toggleHoldingsSort('currentPrice')}
+                          onClick={() => toggleHoldingsSort('dayChangeCad')}
+                          title="Sort by today's dollar change"
                         >
-                          <span>Live Price</span>
-                          {renderSortIcon('currentPrice')}
+                          <span>Day&apos;s Change</span>
+                          {renderSortIcon('dayChangeCad')}
                         </button>
                         <button
                           type="button"
                           className={`sortable-sub-btn${
-                            holdingsSort.key === 'dayChangePct' || holdingsSort.key === 'dayChangeCad'
-                              ? ' is-active'
-                              : ''
+                            holdingsSort.key === 'dayChangePct' ? ' is-active' : ''
                           }`}
                           onClick={() => toggleHoldingsSort('dayChangePct')}
                           title="Sort by daily % change"
                         >
-                          <span>Day %</span>
+                          <span>%</span>
                           {renderSortIcon('dayChangePct')}
                         </button>
                       </div>
@@ -3725,7 +3822,7 @@ export function InvestmentsPage() {
                 <tbody>
                   {filteredHoldings.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="text-center text-secondary" style={{ padding: 24 }}>
+                      <td colSpan={10} className="text-center text-secondary" style={{ padding: 24 }}>
                         <span>No holdings match the active filter view. </span>
                         {hasActiveHoldingFilters ? (
                           <button
@@ -3895,8 +3992,16 @@ export function InvestmentsPage() {
                               <MoneyText amount={h.avgCost} currency={h.currency} />
                             </td>
                             <td className="num">
+                              <MoneyText amount={h.currentPrice} currency={h.currency} />
+                            </td>
+                            <td className="num">
                               <div className="holding-stack-num">
-                                <MoneyText amount={h.currentPrice} currency={h.currency} />
+                                <MoneyText
+                                  amount={dayChangeTotalCad}
+                                  currency="CAD"
+                                  signed
+                                  colorize
+                                />
                                 <span className={`holding-sub-num tabular-nums ${dayTone}`}>
                                   {formatPct(h.dayChangePct, true, 2)}
                                 </span>
@@ -4014,7 +4119,7 @@ export function InvestmentsPage() {
                           </tr>
                           {isExpanded ? (
                             <tr className="holding-detail-row">
-                              <td colSpan={9}>
+                              <td colSpan={10}>
                                 <div className="holding-detail-panel">
                                   <div className="holding-detail-stat">
                                     <span className="holding-detail-label">Previous Close</span>
@@ -4111,7 +4216,7 @@ export function InvestmentsPage() {
                   {filteredCashAccounts.length > 0 ? (
                     <>
                       <tr id="cash-balances-section" className="cash-section-divider-row">
-                        <td colSpan={9}>Uninvested Cash Balances</td>
+                        <td colSpan={10}>Uninvested Cash Balances</td>
                       </tr>
                       {filteredCashAccounts.map((acct) => {
                         const weightPct =
@@ -4161,6 +4266,7 @@ export function InvestmentsPage() {
                                 '1.00'
                               )}
                             </td>
+                            <td className="num text-muted">—</td>
                             <td className="num">
                               <div className="holding-stack-num">
                                 <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
@@ -4218,6 +4324,17 @@ export function InvestmentsPage() {
                       {!hasActiveHoldingFilters
                         ? 'Total Portfolio (Holdings + Cash)'
                         : 'Filtered Holdings Total'}
+                    </td>
+                    <td className="num">
+                      <MoneyText
+                        amount={filteredHoldings.reduce(
+                          (s, h) => s + computeHoldingDayChangeCad(h, data.fxRate),
+                          0,
+                        )}
+                        currency="CAD"
+                        signed
+                        colorize
+                      />
                     </td>
                     <td className="num">
                       <MoneyText
@@ -4385,7 +4502,18 @@ export function InvestmentsPage() {
                           <div style={{ fontWeight: 600 }}>
                             <MoneyText amount={h.marketValueCad} currency="CAD" />
                           </div>
-                          <div className={`tabular-nums ${glTone}`} style={{ fontSize: '0.75rem' }}>
+                          <div className="tabular-nums" style={{ fontSize: '0.73rem' }}>
+                            <span className="text-muted">Today: </span>
+                            <MoneyText
+                              amount={dayChangeTotalCad}
+                              currency="CAD"
+                              signed
+                              colorize
+                            />{' '}
+                            <span className={dayTone}>({formatPct(h.dayChangePct, true, 2)})</span>
+                          </div>
+                          <div className={`tabular-nums ${glTone}`} style={{ fontSize: '0.73rem' }}>
+                            <span className="text-muted">Total: </span>
                             <MoneyText
                               amount={h.unrealizedGainCad}
                               currency="CAD"
@@ -4683,14 +4811,16 @@ export function InvestmentsPage() {
                       <label htmlFor="rebalance-cash-input" className="field-label">
                         New Cash Contribution
                       </label>
-                      <div className="input-group">
+                      <div className={`input-group${cashInputFlash ? ' is-flashing' : ''}`}>
                         <span className="input-group-addon">$</span>
                         <input
                           id="rebalance-cash-input"
                           type="number"
                           min="0"
                           step="50"
-                          className="input input-sm tabular-nums"
+                          className={`input input-sm tabular-nums${
+                            cashInputFlash ? ' is-flashing' : ''
+                          }`}
                           value={contributionInput}
                           onChange={(e) => {
                             const val = e.target.value;
@@ -4708,36 +4838,47 @@ export function InvestmentsPage() {
                     </div>
 
                     <div className="rebalance-presets">
-                      {[500, 1000, 2500].map((preset) => (
-                        <button
-                          key={preset}
-                          type="button"
-                          className={`btn btn-sm ${
-                            Number(contributionInput) === preset ? 'btn-secondary' : 'btn-ghost'
-                          }`}
-                          onClick={() => {
-                            const val = String(preset);
-                            lastSyncedContribRef.current = val;
-                            setContributionInput(val);
-                            setServerRebalancePlan(null);
-                            updateUrlParams((next) => {
-                              if (preset === 1000) next.delete('rebalanceContribution');
-                              else next.set('rebalanceContribution', val);
-                            });
-                          }}
-                        >
-                          <MoneyText amount={preset} currency="CAD" decimals={0} />
-                        </button>
-                      ))}
+                      {[500, 1000, 2500].map((preset) => {
+                        const isActive = Number(contributionInput) === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            className={`btn btn-sm rebalance-preset-btn ${
+                              isActive ? 'btn-secondary is-active' : 'btn-ghost'
+                            }`}
+                            aria-pressed={isActive}
+                            onClick={() => {
+                              const val = String(preset);
+                              lastSyncedContribRef.current = val;
+                              setContributionInput(val);
+                              setServerRebalancePlan(null);
+                              triggerCashInputFlash();
+                              updateUrlParams((next) => {
+                                if (preset === 1000) next.delete('rebalanceContribution');
+                                else next.set('rebalanceContribution', val);
+                              });
+                            }}
+                          >
+                            <MoneyText amount={preset} currency="CAD" decimals={0} />
+                          </button>
+                        );
+                      })}
                       {scopedCashCad > 0 ? (
                         <button
                           type="button"
-                          className="btn btn-ghost btn-sm"
+                          className={`btn btn-sm rebalance-preset-btn ${
+                            Number(contributionInput) === Math.round(scopedCashCad)
+                              ? 'btn-secondary is-active'
+                              : 'btn-ghost'
+                          }`}
+                          aria-pressed={Number(contributionInput) === Math.round(scopedCashCad)}
                           onClick={() => {
                             const val = String(Math.round(scopedCashCad));
                             lastSyncedContribRef.current = val;
                             setContributionInput(val);
                             setServerRebalancePlan(null);
+                            triggerCashInputFlash();
                             updateUrlParams((next) => {
                               next.set('rebalanceContribution', val);
                             });
@@ -4899,56 +5040,98 @@ export function InvestmentsPage() {
                               {formatPct(s.currentWeightPct, false, 1)}
                             </td>
                             <td className="num">
-                              <div className="target-weight-input-wrap">
-                                <div className="input-group">
-                                  <input
-                                    type="number"
-                                    min="0"
-                                    max="100"
-                                    step="0.5"
-                                    aria-label={`Target weight percentage for ${s.symbol}`}
-                                    className="input input-sm target-weight-input"
-                                    value={draftTargetWeights[s.symbol] ?? '0'}
-                                    onChange={(e) => {
-                                      setDraftTargetWeights((prev) => ({
-                                        ...prev,
-                                        [s.symbol]: e.target.value,
-                                      }));
-                                      setWeightsDirty(true);
-                                      setServerRebalancePlan(null);
-                                    }}
-                                  />
-                                  <span className="input-group-addon">%</span>
-                                </div>
-                              </div>
+                              {(() => {
+                                const savedW = savedTargetWeightMap.get(s.symbol);
+                                const draftRaw = Number(draftTargetWeights[s.symbol] ?? savedW ?? 0);
+                                const isWeightDirty =
+                                  savedW !== undefined && Math.abs(draftRaw - savedW) > 0.01;
+                                return (
+                                  <div
+                                    className={`target-weight-input-wrap${
+                                      isWeightDirty ? ' is-dirty' : ''
+                                    }`}
+                                  >
+                                    <div
+                                      className={`input-group${
+                                        isWeightDirty ? ' is-dirty' : ''
+                                      }`}
+                                    >
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.5"
+                                        aria-label={`Target weight percentage for ${s.symbol}`}
+                                        className={`input input-sm target-weight-input${
+                                          isWeightDirty ? ' is-dirty' : ''
+                                        }`}
+                                        value={draftTargetWeights[s.symbol] ?? '0'}
+                                        onChange={(e) => {
+                                          setDraftTargetWeights((prev) => ({
+                                            ...prev,
+                                            [s.symbol]: e.target.value,
+                                          }));
+                                          setWeightsDirty(true);
+                                          setServerRebalancePlan(null);
+                                        }}
+                                      />
+                                      <span className="input-group-addon">%</span>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
                             </td>
-                            <td className={`num tabular-nums ${isTargetSumValid ? driftClass : 'text-muted'}`}>
-                              {isTargetSumValid ? formatPct(s.driftPct, true, 1) : '—'}
+                            <td
+                              className={`num tabular-nums rebalance-live-cell ${
+                                isTargetSumValid ? driftClass : 'text-muted'
+                              }`}
+                            >
+                              <span
+                                key={`drift-${s.symbol}-${s.driftPct.toFixed(1)}`}
+                                className="rebalance-live-value"
+                              >
+                                {isTargetSumValid ? formatPct(s.driftPct, true, 1) : '—'}
+                              </span>
                             </td>
-                            <td>
+                            <td className="rebalance-live-cell">
                               {isTargetSumValid ? (
-                                <StatusBadge
-                                  tone={badgeTone}
-                                  label={s.action.toUpperCase()}
-                                  to={buildStocksHref({ symbol: s.symbol, tab: 'plan' })}
-                                  title={`Open ${s.symbol} plan & targets in Stocks`}
-                                />
+                                <span
+                                  key={`action-${s.symbol}-${s.action}`}
+                                  className="rebalance-live-badge"
+                                >
+                                  <StatusBadge
+                                    tone={badgeTone}
+                                    label={s.action.toUpperCase()}
+                                    to={buildStocksHref({ symbol: s.symbol, tab: 'plan' })}
+                                    title={`Open ${s.symbol} plan & targets in Stocks`}
+                                  />
+                                </span>
                               ) : (
                                 <span className="text-muted">—</span>
                               )}
                             </td>
-                            <td className="num">
+                            <td className="num rebalance-live-cell">
                               {!isTargetSumValid || s.action === 'hold' ? (
                                 <span className="text-muted">—</span>
                               ) : (
-                                <MoneyText amount={s.amountCad} currency="CAD" />
+                                <span
+                                  key={`amt-${s.symbol}-${Math.round(s.amountCad)}`}
+                                  className="rebalance-live-value"
+                                >
+                                  <MoneyText amount={s.amountCad} currency="CAD" />
+                                </span>
                               )}
                             </td>
-                            <td className="num tabular-nums">
+                            <td className="num tabular-nums rebalance-live-cell">
                               {!isTargetSumValid || s.action === 'hold' ? (
                                 <span className="text-muted">—</span>
                               ) : (
-                                `${formatNumber(s.estimatedShares, 2)} sh`
+                                <span
+                                  key={`sh-${s.symbol}-${s.estimatedShares.toFixed(2)}`}
+                                  className="rebalance-live-value"
+                                >
+                                  {`${formatNumber(s.estimatedShares, 2)} sh`}
+                                </span>
                               )}
                             </td>
                           </tr>

@@ -1517,9 +1517,9 @@
 }
 
 .stocks-target-toggle.is-buy {
-  background-color: var(--positive-soft);
-  border-color: var(--positive);
-  color: var(--positive);
+  background-color: var(--benchmark-soft);
+  border-color: color-mix(in srgb, var(--benchmark) 35%, transparent);
+  color: var(--benchmark);
 }
 
 .stocks-target-toggle.is-sell {
@@ -1532,6 +1532,45 @@
   background-color: color-mix(in srgb, var(--benchmark) 14%, transparent);
   border-color: var(--benchmark);
   color: var(--benchmark);
+}
+
+.stocks-chart-create-alert-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 13px;
+  border-radius: var(--radius-pill);
+  border: 1.5px solid var(--accent-primary);
+  background-color: var(--bg-surface);
+  color: var(--accent-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 110ms ease,
+    box-shadow 160ms ease;
+}
+
+.stocks-chart-create-alert-btn:hover:not(:disabled) {
+  background-color: var(--accent-primary-soft);
+}
+
+.stocks-chart-create-alert-btn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.stocks-chart-create-alert-btn.is-armed {
+  background-color: var(--positive-soft);
+  border-color: var(--positive);
+  color: var(--positive);
+}
+
+.stocks-chart-create-alert-btn.is-pulsing {
+  animation: stocksTargetPulsePositive 820ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .stocks-stat-cell--link {
@@ -1601,3 +1640,167 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* Stock Plan, Target Lines & Alert Polish */
+.stocks-avg-toggle {
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast),
+    opacity var(--transition-fast),
+    transform 120ms ease;
+}
+
+.stocks-avg-toggle:active {
+  transform: scale(0.96);
+}
+
+.stocks-target-toggle.is-buy.is-pulsing {
+  animation: stocksTargetPulsePositive 820ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stocks-target-toggle.is-sell.is-pulsing {
+  animation: stocksTargetPulseWarning 820ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stocks-target-toggle.is-alert.is-pulsing {
+  animation: stocksTargetPulseBenchmark 820ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stocks-chart-wrap .recharts-reference-line line {
+  transition: stroke-width 240ms ease, opacity 240ms ease;
+}
+
+.stocks-plan-alert-quick {
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    color 180ms ease,
+    transform 120ms ease,
+    box-shadow 180ms ease;
+}
+
+.stocks-plan-alert-quick:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.stocks-plan-alert-quick.is-armed {
+  background-color: var(--positive-soft);
+  border-color: var(--positive);
+  color: var(--positive);
+  font-weight: 600;
+  opacity: 1;
+}
+
+.stocks-plan-alert-quick.is-armed:hover {
+  background-color: color-mix(in srgb, var(--positive) 18%, transparent);
+}
+
+.stocks-plan-alert-quick.is-armed.is-fresh {
+  animation: stocksTargetPulsePositive 750ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stocks-plan-armed-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  align-self: flex-start;
+  margin-top: 5px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--positive) 45%, transparent);
+  background-color: var(--positive-soft);
+  color: var(--positive);
+  font-size: 0.72rem;
+  font-weight: 600;
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stocks-plan-armed-pill.is-fresh {
+  animation:
+    meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1),
+    stocksTargetPulsePositive 750ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.stocks-alert-row {
+  animation: meridianSlideUp 200ms cubic-bezier(0.2, 0, 0, 1);
+  transition:
+    border-color 220ms ease,
+    background-color 220ms ease,
+    box-shadow 220ms ease;
+}
+
+.stocks-alert-row.is-just-armed {
+  border-color: var(--positive);
+  animation: stocksAlertArmFlash 1.2s cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes stocksTargetPulsePositive {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--positive) 48%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--positive) 18%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes stocksTargetPulseWarning {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 48%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--warning) 18%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes stocksTargetPulseBenchmark {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--benchmark) 48%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--benchmark) 18%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@keyframes stocksAlertArmFlash {
+  0% {
+    border-color: var(--positive);
+    background-color: var(--positive-soft);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--positive) 38%, transparent);
+  }
+  100% {
+    border-color: var(--border, rgba(128, 128, 128, 0.3));
+    background-color: transparent;
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stocks-target-toggle.is-buy.is-pulsing,
+  .stocks-target-toggle.is-sell.is-pulsing,
+  .stocks-target-toggle.is-alert.is-pulsing,
+  .stocks-plan-alert-quick.is-armed.is-fresh,
+  .stocks-plan-armed-pill,
+  .stocks-plan-armed-pill.is-fresh,
+  .stocks-alert-row,
+  .stocks-alert-row.is-just-armed {
+    animation: none !important;
+  }
+
+  .stocks-avg-toggle,
+  .stocks-chart-wrap .recharts-reference-line line,
+  .stocks-plan-alert-quick,
+  .stocks-alert-row {
+    transition: none !important;
+  }
+}
+

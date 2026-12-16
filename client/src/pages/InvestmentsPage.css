@@ -1569,3 +1569,196 @@
   gap: 4px;
 }
 
+/* Allocation Donut Cross-Filter Polish */
+.allocation-header-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--positive);
+  background: var(--positive-soft);
+  color: var(--positive);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
+  transition: background-color var(--transition-fast), transform 120ms ease;
+}
+
+.allocation-header-filter-pill:hover {
+  background: color-mix(in srgb, var(--positive) 18%, transparent);
+}
+
+.allocation-header-filter-pill:active {
+  transform: scale(0.96);
+}
+
+.allocation-header-filter-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background-color: var(--positive);
+  flex-shrink: 0;
+}
+
+.allocation-pie-cell {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  transition:
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    fill-opacity 200ms ease,
+    filter 200ms ease;
+}
+
+.allocation-pie-cell:hover {
+  filter: brightness(1.06);
+}
+
+.allocation-pie-cell.is-active {
+  transform: scale(1.055);
+  filter: drop-shadow(0 3px 6px rgba(0, 0, 0, 0.16));
+}
+
+.allocation-center-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 0 24px;
+  transition:
+    opacity 220ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.allocation-center-layer.is-visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.allocation-center-layer.is-hidden {
+  opacity: 0;
+  transform: scale(0.92);
+}
+
+.allocation-center-label--accent {
+  color: var(--accent-primary);
+  max-width: 108px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.allocation-dropdown {
+  animation: meridianSlideUp 200ms cubic-bezier(0.2, 0, 0, 1);
+  transform-origin: top center;
+}
+
+.holdings-active-filters {
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.holdings-filter-chip {
+  animation: meridianSlideUp 180ms cubic-bezier(0.2, 0, 0, 1);
+  transition: background-color var(--transition-fast), transform 120ms ease;
+}
+
+.holdings-filter-chip:active {
+  transform: scale(0.96);
+}
+
+/* Rebalancer Inline Polish */
+.rebalance-preset-btn {
+  transition:
+    transform 120ms ease,
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.rebalance-preset-btn:active {
+  transform: scale(0.96);
+}
+
+.rebalance-preset-btn.is-active {
+  border-color: var(--accent-primary);
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.input-group.is-flashing {
+  animation: rebalanceCashFlash 620ms cubic-bezier(0.2, 0, 0, 1);
+  border-radius: var(--radius-sm);
+}
+
+#rebalance-cash-input.is-flashing {
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.target-weight-input-wrap.is-dirty .input-group {
+  border-color: var(--accent-primary);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent-primary) 35%, transparent);
+  border-radius: var(--radius-sm);
+}
+
+.target-weight-input.is-dirty {
+  background-color: var(--accent-primary-soft);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.rebalance-live-value,
+.rebalance-live-badge {
+  display: inline-flex;
+  align-items: center;
+  animation: rebalanceValuePop 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+@keyframes rebalanceCashFlash {
+  0% {
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-primary) 55%, transparent);
+    background-color: var(--accent-primary-soft);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    background-color: transparent;
+  }
+}
+
+@keyframes rebalanceValuePop {
+  0% {
+    opacity: 0.55;
+    transform: translateY(2px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .allocation-header-filter-pill,
+  .allocation-dropdown,
+  .holdings-active-filters,
+  .holdings-filter-chip,
+  .input-group.is-flashing,
+  .rebalance-live-value,
+  .rebalance-live-badge {
+    animation: none !important;
+  }
+
+  .allocation-pie-cell,
+  .allocation-center-layer,
+  .rebalance-preset-btn,
+  .allocation-header-filter-pill,
+  .holdings-filter-chip {
+    transition: none !important;
+  }
+}
+
+

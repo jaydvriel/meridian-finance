@@ -224,6 +224,17 @@
   background-color: var(--bg-hover);
 }
 
+.banking-import-btn {
+  transition:
+    transform 100ms cubic-bezier(0.2, 0, 0, 1),
+    background-color var(--transition-fast),
+    color var(--transition-fast);
+}
+
+.banking-import-btn:active {
+  transform: scale(0.95);
+}
+
 .banking-row--stacked {
   flex-direction: column;
   align-items: stretch;

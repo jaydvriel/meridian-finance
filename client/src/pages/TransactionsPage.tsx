@@ -504,7 +504,11 @@ export function TransactionsPage() {
     top: number;
     left: number;
   } | null>(null);
+  const [pairMenuClosing, setPairMenuClosing] = useState<boolean>(false);
+  const pairMenuCloseTimerRef = useRef<number | null>(null);
   const pairMenuRef = useRef<HTMLDivElement | null>(null);
+  const [importBatchFlash, setImportBatchFlash] = useState<boolean>(false);
+  const lastFlashedBatchKeyRef = useRef<string | null>(null);
 
   // Needs review queue
   const [reviewItems, setReviewItems] = useState<ReviewQueueItem[]>([]);
@@ -969,21 +973,79 @@ export function TransactionsPage() {
     };
   }, [rulesOpen]);
 
+  const closePairMenu = useCallback(() => {
+    if (pairMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(pairMenuCloseTimerRef.current);
+      pairMenuCloseTimerRef.current = null;
+    }
+    const reduceMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduceMotion) {
+      setPairMenuClosing(false);
+      setPairMenu(null);
+      return;
+    }
+    setPairMenuClosing(true);
+    pairMenuCloseTimerRef.current = window.setTimeout(() => {
+      pairMenuCloseTimerRef.current = null;
+      setPairMenuClosing(false);
+      setPairMenu(null);
+    }, 115);
+  }, []);
+
+  const openPairMenu = useCallback((next: { tx: Transaction; top: number; left: number }) => {
+    if (pairMenuCloseTimerRef.current !== null) {
+      window.clearTimeout(pairMenuCloseTimerRef.current);
+      pairMenuCloseTimerRef.current = null;
+    }
+    setPairMenuClosing(false);
+    setPairMenu(next);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pairMenuCloseTimerRef.current !== null) {
+        window.clearTimeout(pairMenuCloseTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Flash all rows belonging to a deep-linked import batch when it finishes loading
+  useEffect(() => {
+    if (!importBatchIdFilter) {
+      setImportBatchFlash(false);
+      lastFlashedBatchKeyRef.current = null;
+      return;
+    }
+    if (loading || transactions.length === 0) return;
+    const hasBatchRow = transactions.some((tx) => tx.importBatchId === importBatchIdFilter);
+    if (!hasBatchRow) return;
+    const key = `${importBatchIdFilter}|${transactions.length}`;
+    if (lastFlashedBatchKeyRef.current === key) return;
+    lastFlashedBatchKeyRef.current = key;
+    setImportBatchFlash(true);
+    const timer = window.setTimeout(() => {
+      setImportBatchFlash(false);
+    }, 2400);
+    return () => window.clearTimeout(timer);
+  }, [importBatchIdFilter, loading, transactions]);
+
   // Close Paired transfer popover on Escape, outside click, or scroll
   useEffect(() => {
     if (!pairMenu) return;
     const onPointerDown = (e: PointerEvent) => {
       if (pairMenuRef.current && !pairMenuRef.current.contains(e.target as Node)) {
-        setPairMenu(null);
+        closePairMenu();
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        setPairMenu(null);
+        closePairMenu();
       }
     };
-    const onScroll = () => setPairMenu(null);
+    const onScroll = () => closePairMenu();
     document.addEventListener('pointerdown', onPointerDown);
     window.addEventListener('keydown', onKeyDown);
     window.addEventListener('scroll', onScroll, true);
@@ -992,7 +1054,7 @@ export function TransactionsPage() {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', onScroll, true);
     };
-  }, [pairMenu]);
+  }, [pairMenu, closePairMenu]);
 
   const accountsById = useMemo(() => {
     const map: Record<string, DashboardAccountSummary> = {};
@@ -3103,7 +3165,18 @@ export function TransactionsPage() {
                 className="tx-filter-chip"
                 onClick={() => setImportBatchIdFilter('')}
               >
-                <span>Import batch</span>
+                <span>
+                  {(() => {
+                    const shortBatch =
+                      importBatchIdFilter.length > 10
+                        ? importBatchIdFilter.slice(-6)
+                        : importBatchIdFilter;
+                    const rowCount = totalCount > 0 ? totalCount : transactions.length;
+                    return !loading && rowCount > 0
+                      ? `Import Batch #${shortBatch} · ${rowCount} ${rowCount === 1 ? 'row' : 'rows'}`
+                      : `Import Batch #${shortBatch}`;
+                  })()}
+                </span>
                 <X size={12} />
               </button>
             ) : null}
@@ -3469,6 +3542,9 @@ export function TransactionsPage() {
                   const accountLabel = account ? account.name : (tx.accountName ?? 'Unknown account');
                   const isSelected = selectedIds.has(tx.id);
                   const isHighlighted = highlightedTxId === tx.id;
+                  const isBatchFlashed = Boolean(
+                    importBatchFlash && importBatchIdFilter && tx.importBatchId === importBatchIdFilter,
+                  );
                   const isBusy = updatingRowIds.has(tx.id);
                   const catOptions = knownCategories.includes(tx.category)
                     ? knownCategories
@@ -3476,6 +3552,7 @@ export function TransactionsPage() {
                   const rowClassName = [
                     isSelected ? 'tx-row-selected' : '',
                     isHighlighted ? 'tx-row-highlighted highlight-flash' : '',
+                    !isHighlighted && isBatchFlashed ? 'highlight-flash' : '',
                     focusedTxId === tx.id ? 'tx-row-focused' : '',
                   ]
                     .filter(Boolean)
@@ -3549,6 +3626,9 @@ export function TransactionsPage() {
                             >
                               {display}
                             </button>
+                            {isHighlighted && tx.transferPairId ? (
+                              <span className="tx-matched-pill">Matched</span>
+                            ) : null}
                             {tx.isRecurring ? (
                               <span className="tx-badge-with-jump">
                                 <StatusBadge
@@ -3744,7 +3824,7 @@ export function TransactionsPage() {
                               return;
                             }
                             if (pairMenu?.tx.id === tx.id) {
-                              setPairMenu(null);
+                              closePairMenu();
                               return;
                             }
                             const rect = e.currentTarget.getBoundingClientRect();
@@ -3759,7 +3839,7 @@ export function TransactionsPage() {
                               spaceBelow >= menuHeight
                                 ? rect.bottom + 6
                                 : Math.max(12, rect.top - menuHeight - 6);
-                            setPairMenu({ tx, top, left });
+                            openPairMenu({ tx, top, left });
                           }}
                           disabled={isBusy}
                           aria-pressed={tx.isTransfer}
@@ -3852,6 +3932,9 @@ export function TransactionsPage() {
               const accountLabel = account ? account.name : (tx.accountName ?? 'Unknown account');
               const isSelected = selectedIds.has(tx.id);
               const isHighlighted = highlightedTxId === tx.id;
+              const isBatchFlashed = Boolean(
+                importBatchFlash && importBatchIdFilter && tx.importBatchId === importBatchIdFilter,
+              );
               const isBusy = updatingRowIds.has(tx.id);
               const catOptions = knownCategories.includes(tx.category)
                 ? knownCategories
@@ -3863,7 +3946,7 @@ export function TransactionsPage() {
                 <div
                   key={tx.id}
                   data-tx-id={tx.id}
-                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted highlight-flash' : ''} ${focusedTxId === tx.id ? 'tx-row-focused' : ''}`}
+                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted highlight-flash' : ''} ${!isHighlighted && isBatchFlashed ? 'highlight-flash' : ''} ${focusedTxId === tx.id ? 'tx-row-focused' : ''}`}
                   onClick={(e) => {
                     setFocusedTxId(tx.id);
                     const el = e.target as HTMLElement | null;
@@ -3900,6 +3983,9 @@ export function TransactionsPage() {
                           >
                             {display}
                           </button>
+                          {isHighlighted && tx.transferPairId ? (
+                            <span className="tx-matched-pill">Matched</span>
+                          ) : null}
                           {tx.isRecurring ? (
                             <span className="tx-badge-with-jump">
                               <StatusBadge
@@ -4102,7 +4188,7 @@ export function TransactionsPage() {
                             return;
                           }
                           if (pairMenu?.tx.id === tx.id) {
-                            setPairMenu(null);
+                            closePairMenu();
                             return;
                           }
                           const rect = e.currentTarget.getBoundingClientRect();
@@ -4117,7 +4203,7 @@ export function TransactionsPage() {
                             spaceBelow >= menuHeight
                               ? rect.bottom + 6
                               : Math.max(12, rect.top - menuHeight - 6);
-                          setPairMenu({ tx, top, left });
+                          openPairMenu({ tx, top, left });
                         }}
                         disabled={isBusy}
                         aria-pressed={tx.isTransfer}
@@ -5573,7 +5659,7 @@ export function TransactionsPage() {
         ? createPortal(
             <div
               ref={pairMenuRef}
-              className="tx-transfer-popover"
+              className={`tx-transfer-popover${pairMenuClosing ? ' is-closing' : ''}`}
               role="menu"
               aria-label="Paired transfer actions"
               style={{ top: pairMenu.top, left: pairMenu.left }}
@@ -5586,7 +5672,14 @@ export function TransactionsPage() {
                 })}
                 role="menuitem"
                 className="tx-transfer-popover-item"
-                onClick={() => setPairMenu(null)}
+                onClick={(e) => {
+                  const pairId = pairMenu.tx.transferPairId;
+                  closePairMenu();
+                  if (pairId && transactions.some((t) => t.id === pairId)) {
+                    e.preventDefault();
+                    jumpToTransactionRow(pairId);
+                  }
+                }}
               >
                 <ArrowLeftRight size={13} />
                 <span>View paired leg</span>
@@ -5603,7 +5696,7 @@ export function TransactionsPage() {
                 className="tx-transfer-popover-item is-danger"
                 onClick={() => {
                   const target = pairMenu.tx;
-                  setPairMenu(null);
+                  closePairMenu();
                   void handleToggleTransfer(target);
                 }}
               >

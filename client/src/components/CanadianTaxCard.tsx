@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { FileSpreadsheet, Printer } from 'lucide-react';
 import type { CanadianTaxSummaryResponse, DashboardAccountSummary } from '@shared/types/api';
 import type { ProvinceCode } from '@shared/types/finance';
+import { estimateAnnualIncomeTax } from '@shared/analytics/payrollTax';
 import { api } from '../api/client';
 import { EmptyState, MoneyText, StatusBadge } from './ui';
 import { formatCurrency, formatDate, formatNumber } from '../utils/format';
@@ -45,6 +46,33 @@ export function CanadianTaxCard({
 
   const [summary, setSummary] = useState<CanadianTaxSummaryResponse | null>(null);
   const [loading, setLoading] = useState(false);
+
+  const activeProvince: ProvinceCode = province ?? 'QC';
+  const prevProvinceRef = useRef<ProvinceCode>(activeProvince);
+  const [provinceSyncing, setProvinceSyncing] = useState(false);
+
+  const prefersReducedMotion =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  useEffect(() => {
+    if (prevProvinceRef.current !== activeProvince) {
+      prevProvinceRef.current = activeProvince;
+      if (!prefersReducedMotion) {
+        setProvinceSyncing(true);
+        const t = window.setTimeout(() => setProvinceSyncing(false), 720);
+        return () => window.clearTimeout(t);
+      }
+    }
+    return undefined;
+  }, [activeProvince, prefersReducedMotion]);
+
+  const provinceTaxContext = useMemo(
+    () => estimateAnnualIncomeTax(90_000, activeProvince),
+    [activeProvince],
+  );
+  const isQuebec = activeProvince === 'QC';
 
   useEffect(() => {
     if (controlledTaxYear !== undefined) {
@@ -119,6 +147,67 @@ export function CanadianTaxCard({
       </div>
 
       <div className="card-body stack-md">
+        <div
+          className="no-print"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 8,
+            padding: '8px 12px',
+            borderRadius: 'var(--radius-md)',
+            border: `1px solid ${
+              provinceSyncing ? 'var(--accent-primary)' : 'var(--border-hairline)'
+            }`,
+            backgroundColor: provinceSyncing
+              ? 'color-mix(in srgb, var(--accent-primary) 6%, var(--bg-subtle))'
+              : 'var(--bg-subtle)',
+            transition: prefersReducedMotion
+              ? 'none'
+              : 'border-color 280ms ease, background-color 280ms ease',
+          }}
+        >
+          <div className="row-sm row-wrap" style={{ alignItems: 'center', gap: 8 }}>
+            <StatusBadge
+              tone={provinceSyncing ? 'positive' : 'benchmark'}
+              dot={provinceSyncing}
+              to={buildSettingsHref({ section: 'preferences' })}
+              label={`Province: ${activeProvince}`}
+              title="Change default tax & pension province in Settings"
+            />
+            <StatusBadge
+              tone="neutral"
+              label={isQuebec ? 'QPP (RRQ) · + QPIP' : 'CPP · EI'}
+              title={
+                isQuebec
+                  ? 'Quebec Pension Plan (RRQ) & QPIP statutory mode'
+                  : 'Canada Pension Plan (CPP) & EI statutory mode'
+              }
+            />
+            <span
+              className="field-hint tabular-nums"
+              style={{
+                margin: 0,
+                transition: prefersReducedMotion ? 'none' : 'opacity 220ms ease',
+              }}
+            >
+              2026 Marginal @ $90k:{' '}
+              <strong style={{ color: 'var(--text-primary)' }}>
+                {provinceTaxContext.marginalRatePct.toFixed(1)}%
+              </strong>{' '}
+              (Eff. {provinceTaxContext.effectiveRatePct.toFixed(1)}%)
+            </span>
+          </div>
+          <Link
+            to={buildSettingsHref({ section: 'preferences' })}
+            className="inline-jump-link"
+            style={{ fontSize: '0.78rem' }}
+          >
+            Switch Province ↗
+          </Link>
+        </div>
+
         {loading && !summary ? (
           <p className="field-hint">Calculating tax summary…</p>
         ) : summary ? (
@@ -170,8 +259,9 @@ export function CanadianTaxCard({
                 <div className="tabular-nums tax-kpi-val">
                   <MoneyText amount={summary.taxableCapitalGainCad} />
                 </div>
-                <div className="field-hint">
-                  CRA inclusion {Math.round(summary.inclusionRate * 100)}% · {province ?? 'QC'} tax modeling in Planner ↗
+                <div className="field-hint tabular-nums">
+                  CRA {Math.round(summary.inclusionRate * 100)}% incl. · {activeProvince}{' '}
+                  {provinceTaxContext.marginalRatePct.toFixed(1)}% marginal in Planner ↗
                 </div>
               </Link>
 

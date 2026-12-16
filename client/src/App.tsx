@@ -139,19 +139,21 @@ function AppShell() {
     <Layout>
       <ErrorBoundary key={location.pathname} scope={location.pathname}>
         <Suspense fallback={<RouteFallback />}>
-          <Routes>
-            <Route path="/" element={<OverviewPage />} />
-            <Route path="/banking" element={<BankingPage />} />
-            <Route path="/accounts" element={<AccountsPage />} />
-            <Route path="/budget" element={<BudgetPage />} />
-            <Route path="/transactions" element={<TransactionsPage />} />
-            <Route path="/investments" element={<InvestmentsPage />} />
-            <Route path="/stocks" element={<StocksPage />} />
-            <Route path="/planner" element={<PlannerPage />} />
-            <Route path="/settings" element={<SettingsPage />} />
-            <Route path="/features" element={<FeaturesPage />} />
-            <Route path="*" element={<Navigate to="/" replace />} />
-          </Routes>
+          <div key={location.pathname} className="page-enter">
+            <Routes>
+              <Route path="/" element={<OverviewPage />} />
+              <Route path="/banking" element={<BankingPage />} />
+              <Route path="/accounts" element={<AccountsPage />} />
+              <Route path="/budget" element={<BudgetPage />} />
+              <Route path="/transactions" element={<TransactionsPage />} />
+              <Route path="/investments" element={<InvestmentsPage />} />
+              <Route path="/stocks" element={<StocksPage />} />
+              <Route path="/planner" element={<PlannerPage />} />
+              <Route path="/settings" element={<SettingsPage />} />
+              <Route path="/features" element={<FeaturesPage />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </div>
         </Suspense>
       </ErrorBoundary>
     </Layout>
