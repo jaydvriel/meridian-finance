@@ -1156,7 +1156,26 @@
   }
 
   .views-popover {
-    max-width: calc(100vw - 32px);
+    position: fixed;
+    top: 50%;
+    left: 12px;
+    right: 12px;
+    margin-inline: auto;
+    transform: translateY(-50%);
+    width: min(320px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    max-height: calc(100dvh - 96px);
+    overflow-y: auto;
+    z-index: 80;
+  }
+
+  .tx-transfer-popover {
+    left: 12px !important;
+    right: 12px !important;
+    margin-inline: auto;
+    width: min(300px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    transform-origin: top center;
   }
 
   /* Keep clear of the floating mobile bottom nav */

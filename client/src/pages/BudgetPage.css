@@ -1242,6 +1242,22 @@
   right: 0;
 }
 
+@media (max-width: 760px) {
+  .audit-hover-popover,
+  .audit-hover-popover.is-align-left,
+  .audit-hover-popover.is-align-right {
+    position: fixed;
+    top: calc(var(--topbar-height, 60px) + env(safe-area-inset-top, 0px) + 12px);
+    left: 12px;
+    right: 12px;
+    margin-inline: auto;
+    width: min(340px, calc(100vw - 24px));
+    max-height: calc(100dvh - var(--topbar-height, 60px) - 36px);
+    overflow-y: auto;
+    z-index: 80;
+  }
+}
+
 .audit-hover-header {
   display: flex;
   align-items: center;

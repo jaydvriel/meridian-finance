@@ -780,6 +780,17 @@
   .btn.topbar-import-btn {
     display: none;
   }
+
+  .topbar-alerts-popover {
+    position: fixed;
+    top: calc(var(--topbar-height, 60px) + env(safe-area-inset-top, 0px) + 8px);
+    left: 12px;
+    right: 12px;
+    margin-inline: auto;
+    width: min(360px, calc(100vw - 24px));
+    max-height: min(420px, calc(100dvh - var(--topbar-height, 60px) - 32px));
+    transform-origin: top center;
+  }
 }
 
 /* Floating PWA Update Prompt (positioned just above the mobile bottom menu) */
