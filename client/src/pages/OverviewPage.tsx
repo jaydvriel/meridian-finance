@@ -43,9 +43,18 @@ import {
   formatPct,
   getBucketLabel,
 } from '../utils/format';
-import { buildTransactionHref } from '../utils/navigation';
+import {
+  buildAccountsHref,
+  buildBankingHref,
+  buildBudgetHref,
+  buildInvestmentsHref,
+  buildPlannerHref,
+  buildTransactionHref,
+  buildTransactionsHref,
+  getMonthRangeForDate,
+} from '../utils/navigation';
 import { buildOverviewRecommendations } from '../utils/recommendations';
-import { formatSplitLabel, getBucketTargetPct, useBudgetSplit } from '../utils/budgetSplit';
+import { formatSplitLabel, getBucketTargetPct } from '../utils/budgetSplit';
 import './OverviewPage.css';
 
 interface ChartTooltipEntry {
@@ -186,8 +195,7 @@ function OverviewSkeleton() {
 }
 
 export function OverviewPage() {
-  const { workspace, refreshKey, fxRate, fhsaEligible, refreshAll, notify } = useApp();
-  const [budgetSplit] = useBudgetSplit(workspace);
+  const { workspace, refreshKey, fhsaEligible, budgetSplit, bumpRefresh, notify } = useApp();
   const navigate = useNavigate();
   const gradientPrefix = useId().replace(/:/g, '');
 
@@ -195,6 +203,15 @@ export function OverviewPage() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [visibleNwSeries, setVisibleNwSeries] = useState<{
+    netWorthCad: boolean;
+    assetsCad: boolean;
+    investmentsCad: boolean;
+  }>({
+    netWorthCad: true,
+    assetsCad: true,
+    investmentsCad: true,
+  });
 
   // Quick Add Manual Account Modal (for clean empty-state CTA & quick action)
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -206,6 +223,39 @@ export function OverviewPage() {
   const [formSubtype, setFormSubtype] = useState<AccountSubtype>('chequing');
   const [formCurrency, setFormCurrency] = useState<Currency>('CAD');
   const [formBalance, setFormBalance] = useState('');
+
+  const trendFlashTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (trendFlashTimerRef.current !== null) {
+        window.clearTimeout(trendFlashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleScrollToTrend = useCallback(() => {
+    const el = document.getElementById('net-worth-trend');
+    if (!el) return;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('highlight-flash');
+    void el.offsetWidth;
+    el.classList.add('highlight-flash');
+    if (trendFlashTimerRef.current !== null) {
+      window.clearTimeout(trendFlashTimerRef.current);
+    }
+    trendFlashTimerRef.current = window.setTimeout(() => {
+      el.classList.remove('highlight-flash');
+      trendFlashTimerRef.current = null;
+    }, 2100);
+  }, []);
+
+  const toggleNwSeries = useCallback(
+    (key: 'netWorthCad' | 'assetsCad' | 'investmentsCad') => {
+      setVisibleNwSeries((prev) => ({ ...prev, [key]: !prev[key] }));
+    },
+    [],
+  );
 
   const loadDashboard = useCallback(async (isInitial: boolean) => {
     if (isInitial) {
@@ -288,10 +338,19 @@ export function OverviewPage() {
         currency: formCurrency,
         balance: numericBalance,
       };
-      await api.accounts.create(payload);
-      notify(`Added ${payload.name}`, 'success');
+      const res = await api.accounts.create(payload);
+      const createdId = res.account.id;
+      notify({
+        message: `Added ${payload.name}`,
+        tone: 'success',
+        actionLabel: payload.accountClass === 'investment' ? 'View in Investments' : 'View Account',
+        actionTo:
+          payload.accountClass === 'investment'
+            ? buildInvestmentsHref({ accountId: createdId })
+            : buildAccountsHref({ accountId: createdId }),
+      });
       setAddModalOpen(false);
-      await refreshAll();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Failed to create account', 'error');
     } finally {
@@ -416,6 +475,14 @@ export function OverviewPage() {
     return { assetsPct, liabilitiesPct };
   }, [data]);
 
+  const cashFlowRange = useMemo(
+    () =>
+      data?.cashFlowThisMonth.month
+        ? getMonthRangeForDate(data.cashFlowThisMonth.month)
+        : null,
+    [data?.cashFlowThisMonth.month],
+  );
+
   const isLiveEmpty =
     data !== null &&
     data.workspace === 'live' &&
@@ -436,7 +503,7 @@ export function OverviewPage() {
             <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
           </button>
 
-          <Link to="/accounts?tab=import" className="btn btn-secondary btn-sm">
+          <Link to={buildAccountsHref({ tab: 'import' })} className="btn btn-secondary btn-sm">
             <Upload size={14} />
             <span>Import Statement</span>
           </Link>
@@ -482,7 +549,7 @@ export function OverviewPage() {
             title="Your live wealth ledger is ready"
             description="No accounts are connected in My Real Data yet. Import an NBC or NBDB statement, connect Plaid / SnapTrade at $0/mo, or add a manual account to begin tracking."
             action={
-              <Link to="/accounts?tab=import" className="btn btn-primary">
+              <Link to={buildAccountsHref({ tab: 'import' })} className="btn btn-primary">
                 <Upload size={15} />
                 <span>Import NBC / NBDB Statement</span>
               </Link>
@@ -501,18 +568,25 @@ export function OverviewPage() {
                   <span className="micro-label">Consolidated Net Worth (CAD)</span>
 
                   <div className="overview-hero-value-row">
-                    <div className="overview-hero-amount">
+                    <Link
+                      to={buildAccountsHref({ tab: 'accounts' })}
+                      className="overview-hero-amount overview-hero-amount-link"
+                      aria-label="View accounts balance sheet"
+                    >
                       <MoneyText amount={data.netWorthCad} currency="CAD" />
-                    </div>
+                    </Link>
 
-                    <span
-                      className={`overview-hero-delta ${
+                    <button
+                      type="button"
+                      onClick={handleScrollToTrend}
+                      className={`overview-hero-delta overview-hero-delta-btn ${
                         data.netWorthDelta30dCad > 0
                           ? 'text-positive'
                           : data.netWorthDelta30dCad < 0
                             ? 'text-negative'
                             : 'text-secondary'
                       }`}
+                      title="Jump to Net Worth Trend chart"
                     >
                       {data.netWorthDelta30dCad >= 0 ? (
                         <TrendingUp size={14} />
@@ -521,18 +595,24 @@ export function OverviewPage() {
                       )}
                       <MoneyText amount={data.netWorthDelta30dCad} currency="CAD" signed />
                       <span>({formatPct(data.netWorthDelta30dPct, true, 1)}) 30d</span>
-                    </span>
+                    </button>
                   </div>
 
                   <div className="overview-hero-note">
-                    <span>
+                    <Link
+                      to={buildInvestmentsHref({ currency: 'USD' })}
+                      className="overview-hero-meta-link"
+                    >
                       Includes <MoneyText amount={data.usdExposureCad} currency="CAD" /> in USD
                       exposure
-                    </span>
-                    <span className="text-muted">
+                    </Link>
+                    <Link
+                      to={buildAccountsHref({ tab: 'accounts' })}
+                      className="overview-hero-meta-link text-muted"
+                    >
                       {data.accountsSummary.length} active{' '}
                       {data.accountsSummary.length === 1 ? 'account' : 'accounts'}
-                    </span>
+                    </Link>
                   </div>
                 </div>
 
@@ -540,49 +620,75 @@ export function OverviewPage() {
                 <div className="overview-balance-split">
                   <div className="row-between">
                     <span className="micro-label">Assets vs Liabilities</span>
-                    <span className="text-muted tabular-nums" style={{ fontSize: '0.75rem' }}>
+                    <Link
+                      to={buildAccountsHref({ tab: 'accounts', group: 'liabilities' })}
+                      className="overview-hero-meta-link text-muted tabular-nums"
+                      style={{ fontSize: '0.75rem' }}
+                    >
                       {data.totalAssetsCad > 0
                         ? `${formatPct((data.totalLiabilitiesCad / data.totalAssetsCad) * 100, false, 1)} debt-to-asset`
                         : '0.0% debt-to-asset'}
-                    </span>
+                    </Link>
                   </div>
 
                   <div
                     className="overview-split-bar"
-                    role="img"
+                    role="group"
                     aria-label={`Assets ${formatCurrency(data.totalAssetsCad)} vs Liabilities ${formatCurrency(data.totalLiabilitiesCad)}`}
                   >
-                    <div
+                    <Link
+                      to={buildAccountsHref({ tab: 'accounts', group: 'assets' })}
                       className="overview-split-assets"
                       style={{ width: `${splitPercentages.assetsPct}%` }}
+                      aria-label="View asset accounts"
+                      title="View asset accounts"
                     />
                     {splitPercentages.liabilitiesPct > 0 ? (
-                      <div
+                      <Link
+                        to={buildAccountsHref({ tab: 'accounts', group: 'liabilities' })}
                         className="overview-split-liabilities"
                         style={{ width: `${splitPercentages.liabilitiesPct}%` }}
+                        aria-label="View liability accounts"
+                        title="View liability accounts"
                       />
                     ) : null}
                   </div>
 
                   <div className="overview-split-metrics">
                     <div className="overview-split-metric">
-                      <span className="overview-split-label">
-                        <span className="dot-indicator dot-indicator--positive" />
-                        <span>Total Assets</span>
-                      </span>
-                      <span className="overview-split-figure">
-                        <MoneyText amount={data.totalAssetsCad} currency="CAD" />
-                      </span>
+                      <Link
+                        to={buildAccountsHref({ tab: 'accounts', group: 'assets' })}
+                        className="overview-split-metric-link"
+                      >
+                        <span className="overview-split-label">
+                          <span className="dot-indicator dot-indicator--positive" />
+                          <span>Total Assets</span>
+                        </span>
+                        <span className="overview-split-figure">
+                          <MoneyText amount={data.totalAssetsCad} currency="CAD" />
+                        </span>
+                      </Link>
                     </div>
 
                     <div className="overview-split-metric">
-                      <span className="overview-split-label">
-                        <span className="dot-indicator dot-indicator--negative" />
-                        <span>Total Liabilities</span>
-                      </span>
-                      <span className="overview-split-figure">
-                        <MoneyText amount={data.totalLiabilitiesCad} currency="CAD" />
-                      </span>
+                      <Link
+                        to={buildAccountsHref({ tab: 'accounts', group: 'liabilities' })}
+                        className="overview-split-metric-link"
+                      >
+                        <span className="overview-split-label">
+                          <span className="dot-indicator dot-indicator--negative" />
+                          <span>Total Liabilities</span>
+                        </span>
+                        <span className="overview-split-figure">
+                          <MoneyText amount={data.totalLiabilitiesCad} currency="CAD" />
+                        </span>
+                      </Link>
+                      <Link
+                        to={buildPlannerHref({ focus: 'debt' })}
+                        className="inline-jump-link overview-split-subaction"
+                      >
+                        <span>Model Paydown</span>
+                      </Link>
                     </div>
                   </div>
                 </div>
@@ -597,7 +703,7 @@ export function OverviewPage() {
               amount={data.liquidCashCad}
               currency="CAD"
               subtitle="Chequing & HISA"
-              onClick={() => navigate('/accounts?tab=accounts')}
+              to={buildBankingHref()}
             />
 
             <KpiCard
@@ -605,7 +711,7 @@ export function OverviewPage() {
               amount={data.totalInvestmentsCad}
               currency="CAD"
               subtitle="Holdings & brokerage cash"
-              onClick={() => navigate('/investments')}
+              to={buildInvestmentsHref()}
             />
 
             <KpiCard
@@ -616,8 +722,8 @@ export function OverviewPage() {
                 </span>
               }
               delta={
-                data.cashFlowThisMonth.savingsRatePct >= 20
-                  ? 'On 20% target'
+                data.cashFlowThisMonth.savingsRatePct >= budgetSplit.savings
+                  ? `On ${budgetSplit.savings}% target`
                   : data.cashFlowThisMonth.netSavingsCad >= 0
                     ? 'Net positive'
                     : 'Net deficit'
@@ -636,7 +742,7 @@ export function OverviewPage() {
                   · {formatDate(data.cashFlowThisMonth.month, 'short')}
                 </span>
               }
-              onClick={() => navigate('/budget')}
+              to={buildBudgetHref({ month: data.cashFlowThisMonth.month, section: 'split' })}
             />
 
             <KpiCard
@@ -679,20 +785,25 @@ export function OverviewPage() {
                   </span>
                 )
               }
-              onClick={() => navigate('/budget')}
+              to={buildBudgetHref({ tab: 'categories', month: data.cashFlowThisMonth.month })}
             />
           </section>
 
           <RecommendationsBox
+            storageKey="overview"
             title="Recommended Actions"
             subtitle="Concrete steps tailored to your current balances, cash flow, and CRA room"
-            items={buildOverviewRecommendations(data, { onNavigate: navigate }, { fhsaEligible })}
+            items={buildOverviewRecommendations(
+              data,
+              { onNavigate: navigate },
+              { fhsaEligible, budgetSplit },
+            )}
           />
 
           {/* Chart + Cash-Flow & 50/30/20 Buckets */}
           <section className="grid-asymmetric">
             {/* Net Worth Trend Chart */}
-            <div className="card">
+            <div id="net-worth-trend" className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title title-with-info">
@@ -708,28 +819,80 @@ export function OverviewPage() {
                   </p>
                 </div>
 
-                <div className="overview-chart-legend" aria-label="Chart legend">
-                  <span className="overview-legend-item">
+                <div className="overview-nw-header-controls">
+                  <Link to={buildPlannerHref()} className="btn btn-ghost btn-sm">
+                    <span>Planning Lab</span>
+                    <ArrowRight size={14} />
+                  </Link>
+
+                  <div className="overview-chart-legend" aria-label="Chart legend">
                     <span
-                      className="overview-legend-swatch"
-                      style={{ backgroundColor: 'var(--chart-1)' }}
-                    />
-                    <span>Net Worth</span>
-                  </span>
-                  <span className="overview-legend-item">
+                      className={`overview-legend-group${visibleNwSeries.netWorthCad ? '' : ' is-hidden'}`}
+                    >
+                      <button
+                        type="button"
+                        className="overview-legend-item"
+                        aria-pressed={visibleNwSeries.netWorthCad}
+                        onClick={() => toggleNwSeries('netWorthCad')}
+                      >
+                        <span
+                          className="overview-legend-swatch"
+                          style={{ backgroundColor: 'var(--chart-1)' }}
+                        />
+                        <span>Net Worth</span>
+                      </button>
+                    </span>
+
                     <span
-                      className="overview-legend-swatch"
-                      style={{ backgroundColor: 'var(--chart-2)' }}
-                    />
-                    <span>Assets</span>
-                  </span>
-                  <span className="overview-legend-item">
+                      className={`overview-legend-group${visibleNwSeries.assetsCad ? '' : ' is-hidden'}`}
+                    >
+                      <button
+                        type="button"
+                        className="overview-legend-item"
+                        aria-pressed={visibleNwSeries.assetsCad}
+                        onClick={() => toggleNwSeries('assetsCad')}
+                      >
+                        <span
+                          className="overview-legend-swatch"
+                          style={{ backgroundColor: 'var(--chart-2)' }}
+                        />
+                        <span>Assets</span>
+                      </button>
+                      <Link
+                        to={buildAccountsHref({ tab: 'accounts' })}
+                        className="overview-legend-jump"
+                        title="Open Accounts"
+                        aria-label="Open Assets in Accounts"
+                      >
+                        ↗
+                      </Link>
+                    </span>
+
                     <span
-                      className="overview-legend-swatch"
-                      style={{ backgroundColor: 'var(--chart-3)' }}
-                    />
-                    <span>Investments</span>
-                  </span>
+                      className={`overview-legend-group${visibleNwSeries.investmentsCad ? '' : ' is-hidden'}`}
+                    >
+                      <button
+                        type="button"
+                        className="overview-legend-item"
+                        aria-pressed={visibleNwSeries.investmentsCad}
+                        onClick={() => toggleNwSeries('investmentsCad')}
+                      >
+                        <span
+                          className="overview-legend-swatch"
+                          style={{ backgroundColor: 'var(--chart-3)' }}
+                        />
+                        <span>Investments</span>
+                      </button>
+                      <Link
+                        to={buildInvestmentsHref()}
+                        className="overview-legend-jump"
+                        title="Open Investments"
+                        aria-label="Open Investments"
+                      >
+                        ↗
+                      </Link>
+                    </span>
+                  </div>
                 </div>
               </div>
 
@@ -739,6 +902,15 @@ export function OverviewPage() {
                     compact
                     title="Baseline snapshot recorded"
                     description="As snapshots accumulate or statements import across months, your 12-month net worth trajectory will appear here."
+                    action={
+                      <Link
+                        to={buildAccountsHref({ tab: 'import' })}
+                        className="btn btn-secondary btn-sm"
+                      >
+                        <Upload size={14} />
+                        <span>Import Statement</span>
+                      </Link>
+                    }
                   />
                 ) : (
                   <div
@@ -922,42 +1094,48 @@ export function OverviewPage() {
                           />
                         ) : null}
 
-                        <Area
-                          type="monotone"
-                          dataKey="assetsCad"
-                          name="Total Assets"
-                          stroke="var(--chart-2)"
-                          strokeWidth={1.75}
-                          fill={`url(#${gradientPrefix}-assets)`}
-                          dot={false}
-                          activeDot={{ r: 4 }}
-                          isAnimationActive={false}
-                        />
+                        {visibleNwSeries.assetsCad ? (
+                          <Area
+                            type="monotone"
+                            dataKey="assetsCad"
+                            name="Total Assets"
+                            stroke="var(--chart-2)"
+                            strokeWidth={1.75}
+                            fill={`url(#${gradientPrefix}-assets)`}
+                            dot={false}
+                            activeDot={{ r: 4 }}
+                            isAnimationActive={false}
+                          />
+                        ) : null}
 
-                        <Area
-                          type="monotone"
-                          dataKey="investmentsCad"
-                          name="Investments"
-                          stroke="var(--chart-3)"
-                          strokeWidth={1.75}
-                          fill="none"
-                          strokeDasharray="4 3"
-                          dot={false}
-                          activeDot={{ r: 4 }}
-                          isAnimationActive={false}
-                        />
+                        {visibleNwSeries.investmentsCad ? (
+                          <Area
+                            type="monotone"
+                            dataKey="investmentsCad"
+                            name="Investments"
+                            stroke="var(--chart-3)"
+                            strokeWidth={1.75}
+                            fill="none"
+                            strokeDasharray="4 3"
+                            dot={false}
+                            activeDot={{ r: 4 }}
+                            isAnimationActive={false}
+                          />
+                        ) : null}
 
-                        <Area
-                          type="monotone"
-                          dataKey="netWorthCad"
-                          name="Net Worth"
-                          stroke="var(--chart-1)"
-                          strokeWidth={2.4}
-                          fill={`url(#${gradientPrefix}-nw)`}
-                          dot={false}
-                          activeDot={{ r: 5 }}
-                          isAnimationActive={false}
-                        />
+                        {visibleNwSeries.netWorthCad ? (
+                          <Area
+                            type="monotone"
+                            dataKey="netWorthCad"
+                            name="Net Worth"
+                            stroke="var(--chart-1)"
+                            strokeWidth={2.4}
+                            fill={`url(#${gradientPrefix}-nw)`}
+                            dot={false}
+                            activeDot={{ r: 5 }}
+                            isAnimationActive={false}
+                          />
+                        ) : null}
                         <Brush
                           dataKey="date"
                           height={22}
@@ -990,7 +1168,10 @@ export function OverviewPage() {
                     {formatDate(data.cashFlowThisMonth.month, 'month')} · Transfers excluded
                   </p>
                 </div>
-                <Link to="/budget" className="btn btn-ghost btn-sm">
+                <Link
+                  to={buildBudgetHref({ month: data.cashFlowThisMonth.month })}
+                  className="btn btn-ghost btn-sm"
+                >
                   <span>Budget</span>
                   <ArrowRight size={14} />
                 </Link>
@@ -998,7 +1179,14 @@ export function OverviewPage() {
 
               <div className="card-body stack-md">
                 <div className="overview-cashflow-strip">
-                  <div className="overview-cashflow-cell">
+                  <Link
+                    to={buildTransactionsHref({
+                      bucket: 'income',
+                      from: cashFlowRange?.from,
+                      to: cashFlowRange?.to,
+                    })}
+                    className="overview-cashflow-cell overview-cashflow-cell--link"
+                  >
                     <span className="micro-label">Income</span>
                     <span style={{ fontWeight: 600 }}>
                       <MoneyText
@@ -1007,14 +1195,25 @@ export function OverviewPage() {
                         colorize
                       />
                     </span>
-                  </div>
-                  <div className="overview-cashflow-cell">
+                  </Link>
+                  <Link
+                    to={buildTransactionsHref({
+                      direction: 'outflow',
+                      from: cashFlowRange?.from,
+                      to: cashFlowRange?.to,
+                      includeTransfers: false,
+                    })}
+                    className="overview-cashflow-cell overview-cashflow-cell--link"
+                  >
                     <span className="micro-label">Expenses</span>
                     <span style={{ fontWeight: 600 }}>
                       <MoneyText amount={data.cashFlowThisMonth.expensesCad} currency="CAD" />
                     </span>
-                  </div>
-                  <div className="overview-cashflow-cell">
+                  </Link>
+                  <Link
+                    to={buildBudgetHref({ month: data.cashFlowThisMonth.month, section: 'split' })}
+                    className="overview-cashflow-cell overview-cashflow-cell--link"
+                  >
                     <span className="micro-label">Net Savings</span>
                     <span style={{ fontWeight: 600 }}>
                       <MoneyText
@@ -1024,7 +1223,7 @@ export function OverviewPage() {
                         colorize
                       />
                     </span>
-                  </div>
+                  </Link>
                 </div>
 
                 <div className="stack-sm">
@@ -1042,7 +1241,16 @@ export function OverviewPage() {
                         : '';
 
                     return (
-                      <div key={bucket.bucket} className="overview-bucket-row">
+                      <Link
+                        key={bucket.bucket}
+                        to={buildTransactionsHref({
+                          bucket: bucket.bucket,
+                          from: cashFlowRange?.from,
+                          to: cashFlowRange?.to,
+                          includeTransfers: false,
+                        })}
+                        className="overview-bucket-row overview-bucket-row--link"
+                      >
                         <div className="overview-bucket-head">
                           <span style={{ fontSize: '0.84rem', fontWeight: 600 }}>
                             {getBucketLabel(bucket.bucket)}{' '}
@@ -1068,7 +1276,7 @@ export function OverviewPage() {
                             style={{ width: `${barWidth}%` }}
                           />
                         </div>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>
@@ -1080,19 +1288,36 @@ export function OverviewPage() {
                       <span>Categories above monthly limit</span>
                     </div>
                     {data.budgetSummary.topOverspent.map((item) => (
-                      <div key={item.category} className="overview-overspent-row">
+                      <Link
+                        key={item.category}
+                        to={buildTransactionsHref({
+                          category: item.category,
+                          from: cashFlowRange?.from,
+                          to: cashFlowRange?.to,
+                          includeTransfers: false,
+                        })}
+                        className="overview-overspent-row overview-overspent-row--link"
+                      >
                         <span>{item.category}</span>
                         <span className="text-negative">
                           <MoneyText amount={item.spentCad} currency="CAD" /> /{' '}
                           <MoneyText amount={item.limitCad} currency="CAD" />
                         </span>
-                      </div>
+                      </Link>
                     ))}
                   </div>
                 ) : (
-                  <div className="subtle-panel text-secondary" style={{ fontSize: '0.8125rem' }}>
-                    All budgeted categories are within monthly limits.
-                  </div>
+                  <Link
+                    to={buildBudgetHref({
+                      tab: 'categories',
+                      month: data.cashFlowThisMonth.month,
+                    })}
+                    className="subtle-panel text-secondary overview-within-limits-link"
+                    style={{ fontSize: '0.8125rem' }}
+                  >
+                    <span>All budgeted categories are within monthly limits.</span>
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Link>
                 )}
               </div>
             </div>
@@ -1107,7 +1332,14 @@ export function OverviewPage() {
                   YTD contributions vs available TFSA, RRSP, and FHSA room
                 </p>
               </div>
-              <Link to="/accounts?tab=accounts" className="btn btn-ghost btn-sm">
+              <Link
+                to={buildAccountsHref({
+                  tab: 'accounts',
+                  section: 'rooms',
+                  hash: 'registered-rooms',
+                })}
+                className="btn btn-ghost btn-sm"
+              >
                 <span>Adjust Room</span>
                 <ArrowRight size={14} />
               </Link>
@@ -1120,7 +1352,14 @@ export function OverviewPage() {
                   title="No registered limits configured"
                   description="Configure your 2026 TFSA, RRSP, and FHSA contribution room in Accounts."
                   action={
-                    <Link to="/accounts?tab=accounts" className="btn btn-secondary btn-sm">
+                    <Link
+                      to={buildAccountsHref({
+                        tab: 'accounts',
+                        section: 'rooms',
+                        hash: 'registered-rooms',
+                      })}
+                      className="btn btn-secondary btn-sm"
+                    >
                       Configure Room
                     </Link>
                   }
@@ -1135,7 +1374,14 @@ export function OverviewPage() {
                           ? 'is-benchmark'
                           : '';
                     return (
-                      <div key={room.id} className="overview-room-card">
+                      <Link
+                        key={room.id}
+                        to={buildInvestmentsHref({
+                          tab: 'contribution',
+                          accountType: room.accountType,
+                        })}
+                        className="overview-room-card overview-room-card--link"
+                      >
                         <div className="row-between">
                           <span className="micro-label" style={{ color: 'var(--text-primary)' }}>
                             {room.accountType.toUpperCase()} · {room.taxYear}
@@ -1173,7 +1419,7 @@ export function OverviewPage() {
                             of <MoneyText amount={room.totalRoom} currency="CAD" />
                           </span>
                         </div>
-                      </div>
+                      </Link>
                     );
                   })}
                 </div>
@@ -1190,7 +1436,7 @@ export function OverviewPage() {
                   <h2 className="card-title">Recent Activity</h2>
                   <p className="card-subtitle">Latest 10 posted transactions across accounts</p>
                 </div>
-                <Link to="/transactions" className="btn btn-ghost btn-sm">
+                <Link to={buildTransactionsHref()} className="btn btn-ghost btn-sm">
                   <span>All Transactions</span>
                   <ArrowRight size={14} />
                 </Link>
@@ -1203,7 +1449,10 @@ export function OverviewPage() {
                     title="No recent transactions"
                     description="Import an NBC / NBDB CSV or OFX statement to populate your transaction ledger."
                     action={
-                      <Link to="/accounts?tab=import" className="btn btn-secondary btn-sm">
+                      <Link
+                        to={buildAccountsHref({ tab: 'import' })}
+                        className="btn btn-secondary btn-sm"
+                      >
                         Import Statement
                       </Link>
                     }
@@ -1221,8 +1470,9 @@ export function OverviewPage() {
                       </thead>
                       <tbody>
                         {data.recentTransactions.slice(0, 10).map((tx) => {
-                          const accName = accountNameById.get(tx.accountId);
+                          const accName = tx.accountName || accountNameById.get(tx.accountId);
                           const txHref = buildTransactionHref(tx);
+                          const txRange = getMonthRangeForDate(tx.date);
                           return (
                             <tr
                               key={tx.id}
@@ -1232,7 +1482,10 @@ export function OverviewPage() {
                               aria-label={`View transaction ${tx.merchant || tx.description}`}
                               onClick={() => navigate(txHref)}
                               onKeyDown={(e) => {
-                                if (e.key === 'Enter' || e.key === ' ') {
+                                if (
+                                  e.target === e.currentTarget &&
+                                  (e.key === 'Enter' || e.key === ' ')
+                                ) {
                                   e.preventDefault();
                                   navigate(txHref);
                                 }
@@ -1249,13 +1502,26 @@ export function OverviewPage() {
                                   {tx.merchant || tx.description}
                                 </div>
                                 <div className="overview-tx-sub">
-                                  {accName ?? tx.description}
+                                  <Link
+                                    to={buildTransactionsHref({ accountId: tx.accountId })}
+                                    className="overview-tx-account-link"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    {accName ?? tx.description}
+                                  </Link>
                                 </div>
                               </td>
                               <td>
                                 <StatusBadge
                                   tone={tx.isTransfer ? 'neutral' : tx.amount > 0 ? 'positive' : 'neutral'}
                                   label={tx.isTransfer ? 'Transfer' : tx.category}
+                                  to={buildTransactionsHref({
+                                    category: tx.category,
+                                    from: txRange?.from,
+                                    to: txRange?.to,
+                                    ...(tx.isTransfer ? { includeTransfers: true } : {}),
+                                  })}
+                                  onClick={(e) => e.stopPropagation()}
                                 />
                               </td>
                               <td className="num">
@@ -1285,7 +1551,7 @@ export function OverviewPage() {
                     NBC Plaid &amp; NBDB SnapTrade live connector status ($0/mo)
                   </p>
                 </div>
-                <Link to="/accounts?tab=sync" className="btn btn-ghost btn-sm">
+                <Link to={buildAccountsHref({ tab: 'sync' })} className="btn btn-ghost btn-sm">
                   <span>Live Sync</span>
                   <ArrowRight size={14} />
                 </Link>
@@ -1297,12 +1563,14 @@ export function OverviewPage() {
                     tone="positive"
                     dot
                     label={`${data.connectionsHealth.connected} Connected`}
+                    to={buildAccountsHref({ tab: 'sync', status: 'connected' })}
                   />
                   {data.connectionsHealth.needsReauth > 0 ? (
                     <StatusBadge
                       tone="warning"
                       dot
                       label={`${data.connectionsHealth.needsReauth} Needs 2FA`}
+                      to={buildAccountsHref({ tab: 'sync', status: 'needs_reauth' })}
                     />
                   ) : null}
                   {data.connectionsHealth.error > 0 ? (
@@ -1310,6 +1578,7 @@ export function OverviewPage() {
                       tone="negative"
                       dot
                       label={`${data.connectionsHealth.error} Error`}
+                      to={buildAccountsHref({ tab: 'sync', status: 'error' })}
                     />
                   ) : null}
                 </div>
@@ -1320,7 +1589,10 @@ export function OverviewPage() {
                     title="No live connections linked"
                     description="Configure Plaid Trial (NBC) or SnapTrade Build (NBDB) in Live Sync, or import statements anytime."
                     action={
-                      <Link to="/accounts?tab=sync" className="btn btn-secondary btn-sm">
+                      <Link
+                        to={buildAccountsHref({ tab: 'sync' })}
+                        className="btn btn-secondary btn-sm"
+                      >
                         Configure Sync
                       </Link>
                     }
@@ -1330,7 +1602,11 @@ export function OverviewPage() {
                     {data.connectionsHealth.items.map((conn) => {
                       const meta = connectionStatusMeta(conn.status);
                       return (
-                        <div key={conn.id} className="overview-conn-row">
+                        <Link
+                          key={conn.id}
+                          to={buildAccountsHref({ tab: 'sync', connectionId: conn.id })}
+                          className="overview-conn-row overview-conn-row--link"
+                        >
                           <div className="stack-xs" style={{ minWidth: 0 }}>
                             <div className="row-sm row-wrap">
                               <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
@@ -1358,7 +1634,7 @@ export function OverviewPage() {
                           </div>
 
                           <StatusBadge tone={meta.tone} dot label={meta.label} />
-                        </div>
+                        </Link>
                       );
                     })}
                   </div>
@@ -1368,7 +1644,7 @@ export function OverviewPage() {
                   <span className="text-secondary" style={{ fontSize: '0.8rem' }}>
                     Plaid Update Mode keeps 2FA fresh without consuming your 10-Item lifetime cap.
                   </span>
-                  <Link to="/accounts?tab=sync" className="btn btn-secondary btn-sm">
+                  <Link to={buildAccountsHref({ tab: 'sync' })} className="btn btn-secondary btn-sm">
                     Manage Sync
                   </Link>
                 </div>

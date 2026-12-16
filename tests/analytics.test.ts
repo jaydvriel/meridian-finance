@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_BUDGET_SPLIT,
   calculatePayrollDeductions,
   computeAllocations,
   computeDividendSummary,
@@ -9,8 +10,11 @@ import {
   computeSalarySummary,
   detectRecurringTransactions,
   enrichHoldings,
+  getSplitTargetPct,
+  resolveBudgetSplit,
   toCad,
 } from '@shared/index';
+import { computeCanadianTaxSummary } from '@shared/analytics/canadianTax';
 import {
   computePortfolioInsights,
   computeTrailingAnnualDividendPerShare,
@@ -19,6 +23,7 @@ import type {
   Account,
   BenchmarkPoint,
   BudgetCategory,
+  BudgetSplitConfig,
   Holding,
   InvestmentActivity,
   MarketQuote,
@@ -979,6 +984,243 @@ describe('computePortfolioInsights', () => {
     expect(insights.usdExposurePct).toBeCloseTo((2100 / 4800) * 100, 1);
     expect(insights.bestPerformer?.symbol).toBe('AAPL');
     expect(insights.worstPerformer?.symbol).toBe('XEQT.TO');
+  });
+});
+
+describe('Wave 3 360° Integration Analytics', () => {
+  it('computeMonthlyBudgetSummary honors custom BudgetSplitConfig vs default 50/30/20 and rolls up parentId', () => {
+    expect(DEFAULT_BUDGET_SPLIT).toEqual({ needs: 50, wants: 30, savings: 20 });
+    expect(resolveBudgetSplit(null)).toEqual({ needs: 50, wants: 30, savings: 20 });
+    expect(resolveBudgetSplit({ needs: 70, wants: 40, savings: 10 })).toEqual({
+      needs: 50,
+      wants: 30,
+      savings: 20,
+    });
+    expect(getSplitTargetPct('needs', { needs: 60, wants: 25, savings: 15 })).toBe(60);
+    expect(getSplitTargetPct('wants', { needs: 60, wants: 25, savings: 15 })).toBe(25);
+    expect(getSplitTargetPct('savings', { needs: 60, wants: 25, savings: 15 })).toBe(15);
+
+    const categories: BudgetCategory[] = [
+      { id: 'c-food', workspace: 'demo', name: 'Food', bucket: 'needs', parentId: null, monthlyLimit: 700, color: '#10b981', sortOrder: 1, createdAt: NOW, updatedAt: NOW },
+      { id: 'c-coffee', workspace: 'demo', name: 'Coffee Beans', bucket: 'needs', parentId: 'c-food', monthlyLimit: 150, color: '#059669', sortOrder: 2, createdAt: NOW, updatedAt: NOW },
+      { id: 'c-dining', workspace: 'demo', name: 'Dining Out', bucket: 'wants', parentId: null, monthlyLimit: 300, color: '#f59e0b', sortOrder: 3, createdAt: NOW, updatedAt: NOW },
+      { id: 'c-save', workspace: 'demo', name: 'Savings', bucket: 'savings', parentId: null, monthlyLimit: 1000, color: '#22c55e', sortOrder: 4, createdAt: NOW, updatedAt: NOW },
+    ];
+
+    const txs: Transaction[] = [
+      makeTx({ id: 'i1', date: '2026-11-01', amount: 5000, amountCad: 5000, category: 'Payroll', bucket: 'income' }),
+      makeTx({ id: 'e1', date: '2026-11-05', amount: -500, amountCad: -500, category: 'Food', bucket: 'needs' }),
+      makeTx({ id: 'e2', date: '2026-11-08', amount: -100, amountCad: -100, category: 'Coffee Beans', bucket: 'needs' }),
+      makeTx({ id: 'e3', date: '2026-11-12', amount: -250, amountCad: -250, category: 'Dining Out', bucket: 'wants' }),
+    ];
+
+    const defaultSummary = computeMonthlyBudgetSummary(txs, categories, '2026-11', '2026-11-15');
+    expect(defaultSummary.bucketBreakdown.map((b) => [b.bucket, b.targetPct])).toEqual([
+      ['needs', 50],
+      ['wants', 30],
+      ['savings', 20],
+    ]);
+
+    const customSplit: BudgetSplitConfig = { needs: 60, wants: 25, savings: 15 };
+    const customSummary = computeMonthlyBudgetSummary(
+      txs,
+      categories,
+      '2026-11',
+      '2026-11-15',
+      customSplit,
+    );
+    expect(customSummary.bucketBreakdown.map((b) => [b.bucket, b.targetPct])).toEqual([
+      ['needs', 60],
+      ['wants', 25],
+      ['savings', 15],
+    ]);
+    // Parent Food category includes Coffee Beans child spend without double-counting child limit in totalBudgetedCad
+    const foodCat = customSummary.categories.find((c) => c.id === 'c-food')!;
+    expect(foodCat.spentCad).toBe(600);
+    expect(customSummary.totalBudgetedCad).toBe(2000); // 700 + 300 + 1000 (excludes c-coffee 150)
+  });
+
+  it('computeCanadianTaxSummary populates accountId on realizedGains and accountIds on acbPositions & incomeEntries', () => {
+    const accounts: Account[] = [
+      makeAccount({ id: 'acc-nr-1', name: 'NBDB Non-Reg CAD', subtype: 'non_reg', currency: 'CAD' }),
+      makeAccount({ id: 'acc-nr-2', name: 'Questrade Margin', subtype: 'non_reg', currency: 'USD' }),
+      makeAccount({ id: 'acc-tfsa', name: 'NBDB TFSA', subtype: 'tfsa', currency: 'CAD' }),
+    ];
+
+    const activities: InvestmentActivity[] = [
+      {
+        id: 'act-1',
+        workspace: 'live',
+        accountId: 'acc-nr-2',
+        date: '2026-01-15',
+        type: 'buy',
+        symbol: 'XEQT.TO',
+        description: 'Buy XEQT in Margin',
+        quantity: 10,
+        price: 30,
+        amount: -300,
+        currency: 'CAD',
+        fees: 0,
+        externalActivityId: null,
+        source: 'manual',
+        createdAt: NOW,
+      },
+      {
+        id: 'act-2',
+        workspace: 'live',
+        accountId: 'acc-nr-1',
+        date: '2026-02-10',
+        type: 'buy',
+        symbol: 'XEQT.TO',
+        description: 'Buy XEQT in NBDB',
+        quantity: 10,
+        price: 40,
+        amount: -400,
+        currency: 'CAD',
+        fees: 0,
+        externalActivityId: null,
+        source: 'manual',
+        createdAt: NOW,
+      },
+      {
+        id: 'act-3',
+        workspace: 'live',
+        accountId: 'acc-nr-1',
+        date: '2026-06-20',
+        type: 'sell',
+        symbol: 'XEQT.TO',
+        description: 'Sell XEQT in NBDB',
+        quantity: 5,
+        price: 50,
+        amount: 250,
+        currency: 'CAD',
+        fees: 0,
+        externalActivityId: null,
+        source: 'manual',
+        createdAt: NOW,
+      },
+      {
+        id: 'act-4',
+        workspace: 'live',
+        accountId: 'acc-nr-2',
+        date: '2026-04-01',
+        type: 'dividend',
+        symbol: 'MSFT',
+        description: 'MSFT Div Margin',
+        quantity: null,
+        price: null,
+        amount: 50,
+        currency: 'USD',
+        fees: 0,
+        externalActivityId: null,
+        source: 'manual',
+        createdAt: NOW,
+      },
+      {
+        id: 'act-5',
+        workspace: 'live',
+        accountId: 'acc-nr-1',
+        date: '2026-07-01',
+        type: 'dividend',
+        symbol: 'MSFT',
+        description: 'MSFT Div NBDB',
+        quantity: null,
+        price: null,
+        amount: 25,
+        currency: 'USD',
+        fees: 0,
+        externalActivityId: null,
+        source: 'manual',
+        createdAt: NOW,
+      },
+      {
+        id: 'act-6',
+        workspace: 'live',
+        accountId: 'acc-tfsa',
+        date: '2026-07-01',
+        type: 'dividend',
+        symbol: 'MSFT',
+        description: 'TFSA Div (excluded)',
+        quantity: null,
+        price: null,
+        amount: 100,
+        currency: 'USD',
+        fees: 0,
+        externalActivityId: null,
+        source: 'manual',
+        createdAt: NOW,
+      },
+    ];
+
+    const taxSummary = computeCanadianTaxSummary(accounts, activities, 1.4, 2026);
+    expect(taxSummary.realizedGains).toHaveLength(1);
+    expect(taxSummary.realizedGains[0].accountId).toBe('acc-nr-1');
+    expect(taxSummary.realizedGains[0].accountName).toBe('NBDB Non-Reg CAD');
+
+    expect(taxSummary.acbPositions).toHaveLength(1);
+    expect(taxSummary.acbPositions[0].symbol).toBe('XEQT.TO');
+    expect(taxSummary.acbPositions[0].accountIds).toEqual(['acc-nr-1', 'acc-nr-2']);
+
+    expect(taxSummary.incomeEntries).toHaveLength(1);
+    expect(taxSummary.incomeEntries[0].symbol).toBe('MSFT');
+    expect(taxSummary.incomeEntries[0].accountIds).toEqual(['acc-nr-1', 'acc-nr-2']);
+  });
+
+  it('computeRebalancePlan populates accountIds, accountNames, and holdingIds on trade suggestions', () => {
+    const accountsById: Record<string, Account> = {
+      'acc-tfsa': makeAccount({ id: 'acc-tfsa', name: 'NBDB TFSA', subtype: 'tfsa' }),
+      'acc-rrsp': makeAccount({ id: 'acc-rrsp', name: 'NBDB RRSP', subtype: 'rrsp' }),
+    };
+
+    const holdings = enrichHoldings(
+      [
+        makeHolding({
+          id: 'h-xeqt-tfsa',
+          accountId: 'acc-tfsa',
+          symbol: 'XEQT.TO',
+          quantity: 100,
+          avgCost: 30,
+          currency: 'CAD',
+          targetWeight: 35,
+        }),
+        makeHolding({
+          id: 'h-xeqt-rrsp',
+          accountId: 'acc-rrsp',
+          symbol: 'XEQT.TO',
+          quantity: 50,
+          avgCost: 30,
+          currency: 'CAD',
+          targetWeight: 25,
+        }),
+        makeHolding({
+          id: 'h-vfv-rrsp',
+          accountId: 'acc-rrsp',
+          symbol: 'VFV.TO',
+          quantity: 20,
+          avgCost: 100,
+          currency: 'CAD',
+          targetWeight: 40,
+        }),
+      ],
+      {
+        'XEQT.TO': makeQuote({ symbol: 'XEQT.TO', price: 30, previousClose: 30 }),
+        'VFV.TO': makeQuote({ symbol: 'VFV.TO', price: 100, previousClose: 100 }),
+      },
+      accountsById,
+      1.385,
+    );
+
+    const plan = computeRebalancePlan(holdings, {}, 1500, false, 1.385);
+    const xeqtSuggestion = plan.suggestions.find((s) => s.symbol === 'XEQT.TO')!;
+    const vfvSuggestion = plan.suggestions.find((s) => s.symbol === 'VFV.TO')!;
+
+    expect(xeqtSuggestion.accountIds).toEqual(['acc-tfsa', 'acc-rrsp']);
+    expect(xeqtSuggestion.accountNames).toEqual(['NBDB TFSA', 'NBDB RRSP']);
+    expect(xeqtSuggestion.holdingIds).toEqual(['h-xeqt-tfsa', 'h-xeqt-rrsp']);
+
+    expect(vfvSuggestion.accountIds).toEqual(['acc-rrsp']);
+    expect(vfvSuggestion.accountNames).toEqual(['NBDB RRSP']);
+    expect(vfvSuggestion.holdingIds).toEqual(['h-vfv-rrsp']);
   });
 });
 

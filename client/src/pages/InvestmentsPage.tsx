@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   Area,
   AreaChart,
@@ -23,6 +23,8 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  ArrowUpRight,
+  Bell,
   Calculator,
   Check,
   ChevronDown,
@@ -35,6 +37,7 @@ import {
   Trash2,
   TrendingUp,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   computeDividendSummary,
@@ -55,9 +58,16 @@ import type {
   HoldingAssetClass,
   HoldingGeography,
   MarketQuote,
+  RegisteredAccountType,
+  RegisteredYtdMode,
   TimeRange,
 } from '@shared/types/finance';
-import { ApiError, api } from '../api/client';
+import {
+  ApiError,
+  api,
+  type StockAlertDto,
+  type StockPlanDto,
+} from '../api/client';
 import {
   DateRangePopover,
   EmptyState,
@@ -66,9 +76,9 @@ import {
   KpiCard,
   Modal,
   MoneyText,
+  PageBackButton,
   SegmentedControl,
   StatusBadge,
-  PageBackButton,
   type SegmentedOption,
   type StatusTone,
 } from '../components/ui';
@@ -84,6 +94,14 @@ import {
   getAssetClassLabel,
   getSubtypeLabel,
 } from '../utils/format';
+import {
+  buildAccountsHref,
+  buildPlannerHref,
+  buildSettingsHref,
+  buildStocksHref,
+  buildTransactionsHref,
+  getMonthRangeForDate,
+} from '../utils/navigation';
 import './InvestmentsPage.css';
 
 type PerformanceMode = 'value' | 'benchmark';
@@ -94,12 +112,163 @@ type HoldingsSortKey =
   | 'quantity'
   | 'avgCost'
   | 'currentPrice'
+  | 'dayChangePct'
+  | 'dayChangeCad'
   | 'marketValueCad'
   | 'unrealizedGainCad'
   | 'actualWeight';
 type SortDirection = 'asc' | 'desc';
 type LowerTab = 'dividends' | 'contribution' | 'activity';
-type ActivityTypeFilter = 'all' | 'buy' | 'sell' | 'dividend' | 'deposit' | 'withdrawal' | 'fee';
+type ActivityTypeFilter =
+  | 'all'
+  | 'buy'
+  | 'sell'
+  | 'dividend'
+  | 'interest'
+  | 'split'
+  | 'deposit'
+  | 'withdrawal'
+  | 'fee';
+
+const VALID_RANGES = new Set<TimeRange>(['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']);
+const VALID_ANGLES = new Set<AllocationAngle>(['account', 'currency', 'asset', 'sector', 'holdings']);
+const VALID_ACTIVITY_TYPES = new Set<ActivityTypeFilter>([
+  'all',
+  'buy',
+  'sell',
+  'dividend',
+  'interest',
+  'split',
+  'deposit',
+  'withdrawal',
+  'fee',
+]);
+
+function parseTimeRange(raw: string | null): TimeRange {
+  const upper = (raw ?? '').trim().toUpperCase() as TimeRange;
+  return VALID_RANGES.has(upper) ? upper : '1Y';
+}
+
+function parseIsoDateParam(raw: string | null): string {
+  const clean = (raw ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : '';
+}
+
+function parseMonthParam(raw: string | null): string {
+  const clean = (raw ?? '').trim();
+  return /^\d{4}-\d{2}$/.test(clean) ? clean : '';
+}
+
+function parsePerfMode(raw: string | null): PerformanceMode {
+  return raw === 'benchmark' ? 'benchmark' : 'value';
+}
+
+function parseAllocationAngle(raw: string | null): AllocationAngle {
+  return raw && VALID_ANGLES.has(raw as AllocationAngle) ? (raw as AllocationAngle) : 'account';
+}
+
+function parseLowerTab(raw: string | null): LowerTab {
+  return raw === 'contribution' || raw === 'activity' ? raw : 'dividends';
+}
+
+function parseActivityType(raw: string | null): ActivityTypeFilter {
+  return raw && VALID_ACTIVITY_TYPES.has(raw as ActivityTypeFilter)
+    ? (raw as ActivityTypeFilter)
+    : 'all';
+}
+
+function parseRebalanceMode(raw: string | null): RebalanceMode {
+  return raw === 'full' ? 'full' : 'buy_only';
+}
+
+function parseTaxYearParam(raw: string | null): number | undefined {
+  if (!raw) return undefined;
+  const n = Number(raw);
+  return Number.isInteger(n) && n >= 1990 && n <= 2100 ? n : undefined;
+}
+
+function getHoldingDayChangeCad(h: EnrichedHolding, fxRate: number): number {
+  const fx = h.currency === 'USD' ? fxRate : 1;
+  const dayChangePerShare =
+    h.previousClose > 0 ? h.currentPrice - h.previousClose : h.currentPrice * (h.dayChangePct / 100);
+  return dayChangePerShare * h.quantity * fx;
+}
+
+function inferSymbolMeta(symbol: string, currency: Currency): {
+  geography: HoldingGeography;
+  assetClass: HoldingAssetClass;
+} {
+  const upper = symbol.trim().toUpperCase();
+  if (upper.endsWith('.TO') || upper.endsWith('.V') || upper.endsWith('.NE') || upper.endsWith('.CN')) {
+    return { geography: 'Canada', assetClass: 'equity' };
+  }
+  if (currency === 'USD') {
+    return { geography: 'US', assetClass: 'equity' };
+  }
+  return { geography: 'Canada', assetClass: 'equity' };
+}
+
+function getSymbolPlanAlertMeta(
+  symbol: string,
+  currentPrice: number,
+  currency: Currency,
+  plansBySymbol: Record<string, StockPlanDto>,
+  alertsBySymbol: Record<string, StockAlertDto[]>,
+): {
+  planBadge: { label: string; tone: StatusTone } | null;
+  alertBadge: { label: string; tone: StatusTone } | null;
+} {
+  const upper = symbol.trim().toUpperCase();
+  const plan = plansBySymbol[upper];
+  const alerts = alertsBySymbol[upper] ?? [];
+  let planBadge: { label: string; tone: StatusTone } | null = null;
+
+  if (plan) {
+    if (plan.targetBuy != null && plan.targetBuy > 0 && currentPrice > 0 && currentPrice <= plan.targetBuy) {
+      planBadge = {
+        label: `Buy ≤ ${formatCurrency(plan.targetBuy, currency)}`,
+        tone: 'positive',
+      };
+    } else if (
+      plan.targetSell != null &&
+      plan.targetSell > 0 &&
+      currentPrice > 0 &&
+      currentPrice >= plan.targetSell
+    ) {
+      planBadge = {
+        label: `Sell ≥ ${formatCurrency(plan.targetSell, currency)}`,
+        tone: 'warning',
+      };
+    } else if (plan.targetBuy != null && plan.targetBuy > 0) {
+      planBadge = {
+        label: `Target ${formatCurrency(plan.targetBuy, currency)}`,
+        tone: 'neutral',
+      };
+    } else if (plan.targetSell != null && plan.targetSell > 0) {
+      planBadge = {
+        label: `Sell ${formatCurrency(plan.targetSell, currency)}`,
+        tone: 'neutral',
+      };
+    }
+  }
+
+  const firedCount = alerts.filter((a) => Boolean(a.triggeredAt)).length;
+  const activeCount = alerts.filter((a) => !a.triggeredAt).length;
+  let alertBadge: { label: string; tone: StatusTone } | null = null;
+  if (firedCount > 0) {
+    alertBadge = {
+      label: firedCount > 1 ? `${firedCount} Alerts Fired` : 'Alert Fired',
+      tone: 'warning',
+    };
+  } else if (activeCount > 0) {
+    alertBadge = {
+      label: `${activeCount} Alert${activeCount > 1 ? 's' : ''}`,
+      tone: 'benchmark',
+    };
+  }
+
+  return { planBadge, alertBadge };
+}
 
 const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<TimeRange>> = [
   { value: '1D', label: '1D' },
@@ -349,23 +518,60 @@ function DividendTooltip({
 }
 
 export function InvestmentsPage() {
-  const { workspace, refreshKey, refreshAll, notify } = useApp();
+  const { workspace, refreshKey, fhsaEligible, province, refreshAll, bumpRefresh, notify } =
+    useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [range, setRange] = useState<TimeRange>('1Y');
-  const [customFrom, setCustomFrom] = useState<string>('');
-  const [customTo, setCustomTo] = useState<string>('');
-  const [perfMode, setPerfMode] = useState<PerformanceMode>('value');
+  const updateUrlParams = useCallback(
+    (mutate: (next: URLSearchParams) => void, replace = true) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          mutate(next);
+          return next;
+        },
+        replace ? { replace: true } : undefined,
+      );
+    },
+    [setSearchParams],
+  );
+
+  // Reactive URL-derived state
+  const range = parseTimeRange(searchParams.get('range'));
+  const customFrom = parseIsoDateParam(searchParams.get('from'));
+  const customTo = parseIsoDateParam(searchParams.get('to'));
+  const perfMode = parsePerfMode(searchParams.get('perfMode'));
+  const allocationAngle = parseAllocationAngle(searchParams.get('angle'));
+  const expandedSliceKey = searchParams.get('slice') || null;
+  const accountFilter = searchParams.get('accountId') || 'ALL';
+  const accountTypeFilter = searchParams.get('accountType') || '';
+  const assetClassFilter = searchParams.get('assetClass') || '';
+  const sectorFilter = searchParams.get('sector') || '';
+  const currencyFilter = (searchParams.get('currency') || '').toUpperCase();
+  const urlSymbol = (searchParams.get('symbol') || '').trim().toUpperCase();
+  const urlAction = searchParams.get('action');
+  const urlSection = searchParams.get('section');
+  const urlTabRaw = searchParams.get('tab');
+  const lowerTab = parseLowerTab(urlTabRaw);
+  const activityTypeFilter = parseActivityType(searchParams.get('activityType'));
+  const activityAccountId = searchParams.get('activityAccountId') || 'ALL';
+  const activityMonth = parseMonthParam(searchParams.get('activityMonth'));
+  const urlActivitySearch = searchParams.get('activitySearch') || '';
+  const rebalanceAccountId = searchParams.get('rebalanceAccountId') || 'ALL';
+  const rebalanceMode = parseRebalanceMode(searchParams.get('rebalanceMode'));
+  const urlRebalanceContrib = searchParams.get('rebalanceContribution');
+  const urlTaxYear = parseTaxYearParam(searchParams.get('taxYear'));
+
   const [showSp500, setShowSp500] = useState<boolean>(true);
   const [showTsx, setShowTsx] = useState<boolean>(true);
-  const [allocationAngle, setAllocationAngle] = useState<AllocationAngle>('account');
-  const [expandedSliceKey, setExpandedSliceKey] = useState<string | null>(null);
-  const [accountFilter, setAccountFilter] = useState<string>('ALL');
 
   const [data, setData] = useState<InvestmentsOverviewResponse | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [fetchingRange, setFetchingRange] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshingQuotes, setRefreshingQuotes] = useState<boolean>(false);
+  const [plansBySymbol, setPlansBySymbol] = useState<Record<string, StockPlanDto>>({});
+  const [alertsBySymbol, setAlertsBySymbol] = useState<Record<string, StockAlertDto[]>>({});
 
   // Add / Edit / Delete Holding modals
   const [holdingModalOpen, setHoldingModalOpen] = useState<boolean>(false);
@@ -378,9 +584,19 @@ export function InvestmentsPage() {
   const [expandedHoldingId, setExpandedHoldingId] = useState<string | null>(null);
 
   // Rebalancer state
-  const [contributionInput, setContributionInput] = useState<string>('1000');
-  const [rebalanceMode, setRebalanceMode] = useState<RebalanceMode>('buy_only');
-  const [rebalanceAccountId, setRebalanceAccountId] = useState<string>('ALL');
+  const [contributionInput, setContributionInput] = useState<string>(
+    urlRebalanceContrib ?? '1000',
+  );
+  const lastSyncedContribRef = useRef<string | null>(urlRebalanceContrib);
+  useEffect(() => {
+    if (urlRebalanceContrib !== lastSyncedContribRef.current) {
+      lastSyncedContribRef.current = urlRebalanceContrib;
+      if (urlRebalanceContrib !== null) {
+        setContributionInput(urlRebalanceContrib);
+      }
+    }
+  }, [urlRebalanceContrib]);
+
   const [draftTargetWeights, setDraftTargetWeights] = useState<Record<string, string>>({});
   const [weightsDirty, setWeightsDirty] = useState<boolean>(false);
   const [savingWeights, setSavingWeights] = useState<boolean>(false);
@@ -398,18 +614,62 @@ export function InvestmentsPage() {
   const [savingInlineTarget, setSavingInlineTarget] = useState<boolean>(false);
 
   // Lower tabbed section state
-  const [lowerTab, setLowerTab] = useState<LowerTab>('dividends');
   const [contributionRoom, setContributionRoom] = useState<ContributionRoomResponse | null>(null);
   const [contributionDraft, setContributionDraft] = useState<
-    Record<'tfsa' | 'rrsp' | 'fhsa', { annualLimit: string; carryForwardRoom: string }>
+    Record<
+      RegisteredAccountType,
+      {
+        annualLimit: string;
+        carryForwardRoom: string;
+        ytdContributions: string;
+        ytdMode: RegisteredYtdMode;
+      }
+    >
   >({
-    tfsa: { annualLimit: '7000', carryForwardRoom: '0' },
-    rrsp: { annualLimit: '0', carryForwardRoom: '0' },
-    fhsa: { annualLimit: '8000', carryForwardRoom: '0' },
+    tfsa: { annualLimit: '7000', carryForwardRoom: '0', ytdContributions: '0', ytdMode: 'auto' },
+    rrsp: { annualLimit: '0', carryForwardRoom: '0', ytdContributions: '0', ytdMode: 'auto' },
+    fhsa: { annualLimit: '8000', carryForwardRoom: '0', ytdContributions: '0', ytdMode: 'auto' },
   });
   const [savingContributionRoom, setSavingContributionRoom] = useState<boolean>(false);
-  const [activitySearch, setActivitySearch] = useState<string>('');
-  const [activityTypeFilter, setActivityTypeFilter] = useState<ActivityTypeFilter>('all');
+
+  const [activitySearch, setActivitySearch] = useState<string>(urlActivitySearch);
+  const lastSyncedActivitySearchRef = useRef<string>(urlActivitySearch);
+  useEffect(() => {
+    if (urlActivitySearch !== lastSyncedActivitySearchRef.current) {
+      lastSyncedActivitySearchRef.current = urlActivitySearch;
+      setActivitySearch(urlActivitySearch);
+    }
+  }, [urlActivitySearch]);
+
+  const flashTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scrollAndFlash = useCallback((elementId: string) => {
+    if (typeof window === 'undefined') return;
+    window.requestAnimationFrame(() => {
+      const el = document.getElementById(elementId);
+      if (!el) return;
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      el.classList.remove('highlight-flash');
+      void el.offsetWidth;
+      el.classList.add('highlight-flash');
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      flashTimerRef.current = window.setTimeout(() => {
+        el.classList.remove('highlight-flash');
+        flashTimerRef.current = null;
+      }, 2100);
+    });
+  }, []);
+
+  const skipNextTabScrollRef = useRef(false);
 
   const overviewSeqRef = useRef(0);
   const loadOverview = useCallback(
@@ -450,17 +710,24 @@ export function InvestmentsPage() {
       const resp = await api.investments.getContributionRoom();
       setContributionRoom(resp);
       const nextDraft: Record<
-        'tfsa' | 'rrsp' | 'fhsa',
-        { annualLimit: string; carryForwardRoom: string }
+        RegisteredAccountType,
+        {
+          annualLimit: string;
+          carryForwardRoom: string;
+          ytdContributions: string;
+          ytdMode: RegisteredYtdMode;
+        }
       > = {
-        tfsa: { annualLimit: '7000', carryForwardRoom: '0' },
-        rrsp: { annualLimit: '0', carryForwardRoom: '0' },
-        fhsa: { annualLimit: '8000', carryForwardRoom: '0' },
+        tfsa: { annualLimit: '7000', carryForwardRoom: '0', ytdContributions: '0', ytdMode: 'auto' },
+        rrsp: { annualLimit: '0', carryForwardRoom: '0', ytdContributions: '0', ytdMode: 'auto' },
+        fhsa: { annualLimit: '8000', carryForwardRoom: '0', ytdContributions: '0', ytdMode: 'auto' },
       };
       for (const b of resp.buckets) {
         nextDraft[b.accountType] = {
           annualLimit: String(b.annualLimit),
           carryForwardRoom: String(b.carryForwardRoom),
+          ytdContributions: String(b.ytdContributed),
+          ytdMode: b.ytdMode ?? 'auto',
         };
       }
       setContributionDraft(nextDraft);
@@ -468,28 +735,6 @@ export function InvestmentsPage() {
       // Non-blocking: lower tab gracefully shows fallback if unavailable
     }
   }, []);
-
-  useEffect(() => {
-    setAccountFilter('ALL');
-    setRebalanceAccountId('ALL');
-  }, [workspace]);
-
-  useEffect(() => {
-    if (
-      data &&
-      accountFilter !== 'ALL' &&
-      !data.investmentAccounts.some((a) => a.id === accountFilter)
-    ) {
-      setAccountFilter('ALL');
-    }
-    if (
-      data &&
-      rebalanceAccountId !== 'ALL' &&
-      !data.investmentAccounts.some((a) => a.id === rebalanceAccountId)
-    ) {
-      setRebalanceAccountId('ALL');
-    }
-  }, [data, accountFilter, rebalanceAccountId]);
 
   useEffect(() => {
     const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
@@ -501,11 +746,44 @@ export function InvestmentsPage() {
     void loadContributionRoom();
   }, [loadContributionRoom, refreshKey, workspace]);
 
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.stocks.plans(), api.stocks.alerts()])
+      .then(([plansRes, alertsRes]) => {
+        if (cancelled) return;
+        const pMap: Record<string, StockPlanDto> = {};
+        for (const p of plansRes.plans) {
+          pMap[p.symbol.trim().toUpperCase()] = p;
+        }
+        const aMap: Record<string, StockAlertDto[]> = {};
+        for (const a of alertsRes.alerts) {
+          const sym = a.symbol.trim().toUpperCase();
+          if (!aMap[sym]) aMap[sym] = [];
+          aMap[sym].push(a);
+        }
+        setPlansBySymbol(pMap);
+        setAlertsBySymbol(aMap);
+      })
+      .catch(() => {
+        // Non-critical plan/alert enrichment
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace, refreshKey]);
+
+  const effectiveRebalanceAccountId = useMemo(() => {
+    if (!data || rebalanceAccountId === 'ALL') return 'ALL';
+    return data.investmentAccounts.some((a) => a.id === rebalanceAccountId)
+      ? rebalanceAccountId
+      : 'ALL';
+  }, [data, rebalanceAccountId]);
+
   const rebalanceScopedHoldings = useMemo(() => {
     if (!data) return [];
-    if (rebalanceAccountId === 'ALL') return data.holdings;
-    return data.holdings.filter((h) => h.accountId === rebalanceAccountId);
-  }, [data, rebalanceAccountId]);
+    if (effectiveRebalanceAccountId === 'ALL') return data.holdings;
+    return data.holdings.filter((h) => h.accountId === effectiveRebalanceAccountId);
+  }, [data, effectiveRebalanceAccountId]);
 
   // Sync draft target weights per symbol whenever holdings or rebalance account scope refresh
   const symbolHoldingSummary = useMemo(() => {
@@ -682,16 +960,45 @@ export function InvestmentsPage() {
     return data.activities.filter((a) => a.type === 'dividend').slice(0, 5);
   }, [data]);
 
+  const accountMapById = useMemo(
+    () => new Map((data?.investmentAccounts ?? []).map((a) => [a.id, a])),
+    [data],
+  );
+
+  const effectiveAccountFilter = useMemo(() => {
+    if (!data || accountFilter === 'ALL') return 'ALL';
+    return data.investmentAccounts.some((a) => a.id === accountFilter) ? accountFilter : 'ALL';
+  }, [data, accountFilter]);
+
+  const effectiveActivityAccountId = useMemo(() => {
+    if (!data || activityAccountId === 'ALL') return 'ALL';
+    return data.investmentAccounts.some((a) => a.id === activityAccountId)
+      ? activityAccountId
+      : 'ALL';
+  }, [data, activityAccountId]);
+
   const filteredActivities = useMemo(() => {
     if (!data) return [];
     const q = activitySearch.trim().toLowerCase();
     return data.activities.filter((act) => {
       if (activityTypeFilter !== 'all' && act.type !== activityTypeFilter) return false;
+      if (effectiveActivityAccountId !== 'ALL' && act.accountId !== effectiveActivityAccountId) {
+        return false;
+      }
+      if (activityMonth && !act.date.startsWith(`${activityMonth}-`)) return false;
       if (!q) return true;
-      const hay = `${act.symbol ?? ''} ${act.description} ${act.type}`.toLowerCase();
+      const acctName = act.accountName ?? accountMapById.get(act.accountId)?.name ?? '';
+      const hay = `${act.symbol ?? ''} ${act.description} ${act.type} ${acctName}`.toLowerCase();
       return hay.includes(q);
     });
-  }, [data, activitySearch, activityTypeFilter]);
+  }, [
+    data,
+    activitySearch,
+    activityTypeFilter,
+    effectiveActivityAccountId,
+    activityMonth,
+    accountMapById,
+  ]);
 
   const allocationSlices = useMemo<
     Array<{ key: string; label: string; detail?: string; valueCad: number; pct: number }>
@@ -857,11 +1164,6 @@ export function InvestmentsPage() {
     return map;
   }, [data, allocationAngle]);
 
-  const effectiveAccountFilter = useMemo(() => {
-    if (!data || accountFilter === 'ALL') return 'ALL';
-    return data.investmentAccounts.some((a) => a.id === accountFilter) ? accountFilter : 'ALL';
-  }, [data, accountFilter]);
-
   const toggleHoldingsSort = (key: HoldingsSortKey) => {
     setHoldingsSort((prev) =>
       prev.key === key
@@ -881,12 +1183,94 @@ export function InvestmentsPage() {
     );
   };
 
+  const toggleHoldingFilter = useCallback(
+    (
+      kind: 'accountId' | 'accountType' | 'assetClass' | 'sector' | 'currency',
+      value: string,
+    ) => {
+      const clean = value.trim();
+      updateUrlParams((next) => {
+        if (kind === 'accountId') {
+          if (!clean || clean === 'ALL' || next.get('accountId') === clean) next.delete('accountId');
+          else next.set('accountId', clean);
+        } else {
+          const cur = next.get(kind) ?? '';
+          if (!clean || cur.toLowerCase() === clean.toLowerCase()) next.delete(kind);
+          else next.set(kind, clean);
+        }
+      });
+    },
+    [updateUrlParams],
+  );
+
+  const clearAllHoldingFilters = useCallback(() => {
+    updateUrlParams((next) => {
+      next.delete('accountId');
+      next.delete('accountType');
+      next.delete('assetClass');
+      next.delete('sector');
+      next.delete('currency');
+    });
+  }, [updateUrlParams]);
+
+  const applyAllocationFilter = useCallback(
+    (angle: AllocationAngle, sliceKey: string) => {
+      if (sliceKey === '__cash__' || (angle === 'sector' && sliceKey === 'Cash')) {
+        clearAllHoldingFilters();
+        scrollAndFlash('cash-balances-section');
+        return;
+      }
+      if (angle === 'holdings') {
+        const match = data?.holdings.find(
+          (h) => (h.symbol.trim().toUpperCase() || h.name.trim().toUpperCase() || h.id) === sliceKey,
+        );
+        clearAllHoldingFilters();
+        if (match) {
+          setExpandedHoldingId(match.id);
+          const desktopRow = document.getElementById(`holding-row-${match.id}`);
+          const targetId =
+            desktopRow && desktopRow.offsetParent !== null
+              ? `holding-row-${match.id}`
+              : `holding-mobile-${match.id}`;
+          scrollAndFlash(targetId);
+        } else {
+          scrollAndFlash('holdings-section');
+        }
+        return;
+      }
+      updateUrlParams((next) => {
+        next.delete('accountType');
+        next.delete('currency');
+        next.delete('assetClass');
+        next.delete('sector');
+        if (angle === 'account') next.set('accountType', sliceKey);
+        else if (angle === 'currency') next.set('currency', sliceKey);
+        else if (angle === 'asset') next.set('assetClass', sliceKey);
+        else if (angle === 'sector') next.set('sector', sliceKey);
+      });
+      scrollAndFlash('holdings-section');
+    },
+    [clearAllHoldingFilters, data, scrollAndFlash, updateUrlParams],
+  );
+
   const filteredHoldings = useMemo(() => {
     if (!data) return [];
-    const base =
-      effectiveAccountFilter === 'ALL'
-        ? data.holdings
-        : data.holdings.filter((h) => h.accountId === effectiveAccountFilter);
+    const base = data.holdings.filter((h) => {
+      if (effectiveAccountFilter !== 'ALL' && h.accountId !== effectiveAccountFilter) return false;
+      if (accountTypeFilter && h.accountSubtype !== accountTypeFilter) return false;
+      if (currencyFilter && h.currency !== currencyFilter) return false;
+      if (
+        assetClassFilter &&
+        h.assetClass !== assetClassFilter &&
+        getDetailedAssetSlice(h).key !== assetClassFilter
+      ) {
+        return false;
+      }
+      if (sectorFilter && (h.sector.trim() || 'Other').toLowerCase() !== sectorFilter.toLowerCase()) {
+        return false;
+      }
+      return true;
+    });
     const mult = holdingsSort.dir === 'asc' ? 1 : -1;
     return [...base].sort((a, b) => {
       switch (holdingsSort.key) {
@@ -898,6 +1282,10 @@ export function InvestmentsPage() {
           return (a.avgCost - b.avgCost) * mult;
         case 'currentPrice':
           return (a.currentPrice - b.currentPrice) * mult;
+        case 'dayChangePct':
+          return (a.dayChangePct - b.dayChangePct) * mult;
+        case 'dayChangeCad':
+          return (getHoldingDayChangeCad(a, data.fxRate) - getHoldingDayChangeCad(b, data.fxRate)) * mult;
         case 'marketValueCad':
           return (a.marketValueCad - b.marketValueCad) * mult;
         case 'unrealizedGainCad':
@@ -906,13 +1294,297 @@ export function InvestmentsPage() {
           return (a.actualWeight - b.actualWeight) * mult;
       }
     });
-  }, [data, effectiveAccountFilter, holdingsSort]);
+  }, [
+    data,
+    effectiveAccountFilter,
+    accountTypeFilter,
+    currencyFilter,
+    assetClassFilter,
+    sectorFilter,
+    holdingsSort,
+  ]);
 
   const filteredCashAccounts = useMemo(() => {
     if (!data) return [];
-    if (effectiveAccountFilter === 'ALL') return data.investmentAccounts;
-    return data.investmentAccounts.filter((a) => a.id === effectiveAccountFilter);
-  }, [data, effectiveAccountFilter]);
+    const allowCashForAssetOrSector =
+      (!assetClassFilter || assetClassFilter === 'cash_equiv') &&
+      (!sectorFilter || sectorFilter.toLowerCase() === 'cash');
+    if (!allowCashForAssetOrSector) return [];
+    return data.investmentAccounts.filter((a) => {
+      if (effectiveAccountFilter !== 'ALL' && a.id !== effectiveAccountFilter) return false;
+      if (accountTypeFilter && a.subtype !== accountTypeFilter) return false;
+      if (currencyFilter && a.currency !== currencyFilter) return false;
+      return true;
+    });
+  }, [data, effectiveAccountFilter, accountTypeFilter, currencyFilter, assetClassFilter, sectorFilter]);
+
+  const hasActiveHoldingFilters = Boolean(
+    effectiveAccountFilter !== 'ALL' ||
+      accountTypeFilter ||
+      assetClassFilter ||
+      sectorFilter ||
+      currencyFilter,
+  );
+
+  const scopedCashCad = useMemo(() => {
+    if (!data) return 0;
+    if (effectiveRebalanceAccountId === 'ALL') return data.totalCashCad;
+    const acct = data.investmentAccounts.find((a) => a.id === effectiveRebalanceAccountId);
+    return acct ? Math.max(0, acct.cashBalanceCad) : 0;
+  }, [data, effectiveRebalanceAccountId]);
+
+  const rebalanceRoomWarning = useMemo(() => {
+    if (!data || effectiveRebalanceAccountId === 'ALL' || parsedContributionCad <= 0) return null;
+    const acct = data.investmentAccounts.find((a) => a.id === effectiveRebalanceAccountId);
+    if (!acct || (acct.subtype !== 'tfsa' && acct.subtype !== 'rrsp' && acct.subtype !== 'fhsa')) {
+      return null;
+    }
+    const bucket = contributionRoom?.buckets.find((b) => b.accountType === acct.subtype);
+    if (!bucket) return null;
+    const remaining = Math.max(0, bucket.remainingRoom);
+    if (parsedContributionCad > remaining + 0.01) {
+      return {
+        accountType: bucket.accountType,
+        label: bucket.label,
+        remainingRoom: bucket.remainingRoom,
+        excessCad: parsedContributionCad - remaining,
+      };
+    }
+    return null;
+  }, [data, effectiveRebalanceAccountId, parsedContributionCad, contributionRoom]);
+
+  const jumpToLowerTab = useCallback(
+    (
+      tab: LowerTab,
+      opts?: {
+        activityType?: ActivityTypeFilter;
+        activitySearch?: string;
+        activityAccountId?: string;
+        activityMonth?: string;
+        scrollTargetId?: string;
+      },
+    ) => {
+      skipNextTabScrollRef.current = true;
+      if (opts?.activitySearch !== undefined) {
+        lastSyncedActivitySearchRef.current = opts.activitySearch;
+        setActivitySearch(opts.activitySearch);
+      }
+      updateUrlParams((next) => {
+        if (tab === 'dividends') next.delete('tab');
+        else next.set('tab', tab);
+        if (tab === 'activity' && opts) {
+          if (opts.activityType && opts.activityType !== 'all') {
+            next.set('activityType', opts.activityType);
+          } else if (opts.activityType === 'all') {
+            next.delete('activityType');
+          }
+          if (opts.activitySearch !== undefined) {
+            if (opts.activitySearch.trim()) next.set('activitySearch', opts.activitySearch);
+            else next.delete('activitySearch');
+          }
+          if (opts.activityAccountId && opts.activityAccountId !== 'ALL') {
+            next.set('activityAccountId', opts.activityAccountId);
+          } else if (opts.activityAccountId === 'ALL') {
+            next.delete('activityAccountId');
+          }
+          if (opts.activityMonth) {
+            next.set('activityMonth', opts.activityMonth);
+          } else if (opts.activityMonth === '') {
+            next.delete('activityMonth');
+          }
+        }
+      });
+      scrollAndFlash(opts?.scrollTargetId ?? 'lower-section');
+    },
+    [scrollAndFlash, updateUrlParams],
+  );
+
+  const jumpToActivity = useCallback(
+    (opts: {
+      type?: ActivityTypeFilter;
+      search?: string;
+      accountId?: string;
+      month?: string;
+    }) => {
+      jumpToLowerTab('activity', {
+        activityType: opts.type ?? 'all',
+        activitySearch: opts.search ?? '',
+        activityAccountId: opts.accountId ?? 'ALL',
+        activityMonth: opts.month ?? '',
+      });
+    },
+    [jumpToLowerTab],
+  );
+
+  const jumpToRebalance = useCallback(
+    (accountId: string, symbol?: string, contributionCad?: number) => {
+      setServerRebalancePlan(null);
+      if (contributionCad !== undefined) {
+        const val = String(Math.max(0, Math.round(contributionCad)));
+        lastSyncedContribRef.current = val;
+        setContributionInput(val);
+      }
+      updateUrlParams((next) => {
+        if (!accountId || accountId === 'ALL') next.delete('rebalanceAccountId');
+        else next.set('rebalanceAccountId', accountId);
+        if (contributionCad !== undefined) {
+          next.set('rebalanceContribution', String(Math.max(0, Math.round(contributionCad))));
+        }
+      });
+      const rowId = symbol ? `rebalance-row-${symbol.trim().toUpperCase()}` : 'rebalance-section';
+      window.requestAnimationFrame(() => {
+        if (document.getElementById(rowId)) scrollAndFlash(rowId);
+        else scrollAndFlash('rebalance-section');
+      });
+    },
+    [scrollAndFlash, updateUrlParams],
+  );
+
+  // Consume ?action=add prefill once data load settles
+  const handledAddActionRef = useRef(false);
+  useEffect(() => {
+    if (urlAction !== 'add') {
+      handledAddActionRef.current = false;
+      return;
+    }
+    if (loading || handledAddActionRef.current) return;
+    handledAddActionRef.current = true;
+
+    const accounts = data?.investmentAccounts ?? [];
+    const sym = (searchParams.get('symbol') || '').trim().toUpperCase();
+    const rawName = (searchParams.get('name') || '').trim();
+    const rawCur = (searchParams.get('currency') || '').trim().toUpperCase();
+    const requestedAcctId = searchParams.get('accountId') || '';
+    const requestedAcct = accounts.find((a) => a.id === requestedAcctId);
+    const currencyAcct =
+      rawCur === 'USD' || rawCur === 'CAD'
+        ? accounts.find((a) => a.currency === rawCur)
+        : undefined;
+    const chosenAcct = requestedAcct ?? currencyAcct ?? accounts[0];
+    const resolvedCur: Currency =
+      rawCur === 'USD' || rawCur === 'CAD'
+        ? rawCur
+        : chosenAcct?.currency ?? 'CAD';
+    const rawPrice = Number(searchParams.get('price'));
+    const rawSector = (searchParams.get('sector') || '').trim();
+    const inferred = sym ? inferSymbolMeta(sym, resolvedCur) : null;
+
+    setEditingHolding(null);
+    setFormError(null);
+    setHoldingForm({
+      ...DEFAULT_HOLDING_FORM,
+      accountId: chosenAcct?.id ?? '',
+      createNewAccount: accounts.length === 0,
+      currency: resolvedCur,
+      symbol: sym,
+      name: rawName,
+      avgCost: Number.isFinite(rawPrice) && rawPrice > 0 ? String(rawPrice) : '',
+      sector: rawSector || DEFAULT_HOLDING_FORM.sector,
+      geography: inferred?.geography ?? DEFAULT_HOLDING_FORM.geography,
+      assetClass: inferred?.assetClass ?? DEFAULT_HOLDING_FORM.assetClass,
+    });
+    setHoldingModalOpen(true);
+
+    updateUrlParams((next) => {
+      next.delete('action');
+      next.delete('name');
+      next.delete('price');
+      next.delete('sector');
+    });
+  }, [urlAction, loading, data, searchParams, updateUrlParams]);
+
+  // Deep-link section / symbol / tab scroll & highlight
+  const lastDeepLinkKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!data) return;
+    const key = `${urlSection ?? ''}|${urlSymbol}|${urlTabRaw ?? ''}|${accountTypeFilter}|${effectiveAccountFilter}`;
+    if (!urlSection && !urlSymbol && !urlTabRaw) {
+      lastDeepLinkKeyRef.current = '';
+      return;
+    }
+    if (skipNextTabScrollRef.current) {
+      skipNextTabScrollRef.current = false;
+      lastDeepLinkKeyRef.current = key;
+      return;
+    }
+    if (lastDeepLinkKeyRef.current === key) return;
+
+    if (urlSection === 'rebalance') {
+      lastDeepLinkKeyRef.current = key;
+      const targetId =
+        urlSymbol && document.getElementById(`rebalance-row-${urlSymbol}`)
+          ? `rebalance-row-${urlSymbol}`
+          : 'rebalance-section';
+      scrollAndFlash(targetId);
+      return;
+    }
+
+    if (urlSection) {
+      const sectionMap: Record<string, string> = {
+        performance: 'performance-section',
+        allocation: 'allocation-section',
+        holdings: 'holdings-section',
+        rebalance: 'rebalance-section',
+        lower: 'lower-section',
+        tax: 'canadian-tax-card',
+      };
+      const targetId = sectionMap[urlSection];
+      if (targetId) {
+        lastDeepLinkKeyRef.current = key;
+        scrollAndFlash(targetId);
+        return;
+      }
+    }
+
+    if (urlSymbol) {
+      const match =
+        (effectiveAccountFilter !== 'ALL'
+          ? data.holdings.find(
+              (h) =>
+                h.symbol.trim().toUpperCase() === urlSymbol && h.accountId === effectiveAccountFilter,
+            )
+          : undefined) ??
+        filteredHoldings.find((h) => h.symbol.trim().toUpperCase() === urlSymbol) ??
+        data.holdings.find((h) => h.symbol.trim().toUpperCase() === urlSymbol);
+      lastDeepLinkKeyRef.current = key;
+      if (match) {
+        setExpandedHoldingId(match.id);
+        window.setTimeout(() => {
+          const desktopRow = document.getElementById(`holding-row-${match.id}`);
+          const targetId =
+            desktopRow && desktopRow.offsetParent !== null
+              ? `holding-row-${match.id}`
+              : `holding-mobile-${match.id}`;
+          scrollAndFlash(targetId);
+        }, 60);
+      } else {
+        scrollAndFlash('holdings-section');
+      }
+      return;
+    }
+
+    if (urlTabRaw) {
+      lastDeepLinkKeyRef.current = key;
+      if (
+        urlTabRaw === 'contribution' &&
+        accountTypeFilter &&
+        document.getElementById(`contribution-room-card-${accountTypeFilter}`)
+      ) {
+        scrollAndFlash(`contribution-room-card-${accountTypeFilter}`);
+      } else {
+        scrollAndFlash('lower-section');
+      }
+    }
+  }, [
+    data,
+    urlSection,
+    urlSymbol,
+    urlTabRaw,
+    accountTypeFilter,
+    effectiveAccountFilter,
+    filteredHoldings,
+    scrollAndFlash,
+  ]);
 
   const performanceStats = useMemo(() => {
     if (!data || data.performanceSeries.length === 0) {
@@ -953,17 +1625,30 @@ export function InvestmentsPage() {
     mouseX: number;
     mouseY: number;
   } | null>(null);
+  const [dragCommittedRange, setDragCommittedRange] = useState<{
+    from: string;
+    to: string;
+  } | null>(null);
+
+  const commitDragSelection = useCallback((cur: { active: boolean; startDate: string; endDate: string } | null) => {
+    if (cur?.active && cur.startDate && cur.endDate && cur.startDate !== cur.endDate) {
+      const [from, to] =
+        cur.startDate <= cur.endDate ? [cur.startDate, cur.endDate] : [cur.endDate, cur.startDate];
+      setDragCommittedRange({ from, to });
+    }
+    setDragState(null);
+  }, []);
 
   useEffect(() => {
     if (!dragState?.active) return;
     const handleWindowMouseUp = () => {
-      setDragState(null);
+      commitDragSelection(dragState);
     };
     window.addEventListener('mouseup', handleWindowMouseUp);
     return () => {
       window.removeEventListener('mouseup', handleWindowMouseUp);
     };
-  }, [dragState?.active]);
+  }, [dragState, commitDragSelection]);
 
   const dragSummary = useMemo(() => {
     if (!dragState?.active || !data || data.performanceSeries.length === 0) {
@@ -1111,15 +1796,16 @@ export function InvestmentsPage() {
     }
   };
 
-  const openAddHoldingModal = () => {
+  const openAddHoldingModal = (acctOverride?: { id: string; currency: Currency }) => {
     const accounts = data?.investmentAccounts ?? [];
+    const chosenAcct = acctOverride ?? accounts[0];
     setEditingHolding(null);
     setFormError(null);
     setHoldingForm({
       ...DEFAULT_HOLDING_FORM,
-      accountId: accounts[0]?.id ?? '',
+      accountId: chosenAcct?.id ?? '',
       createNewAccount: accounts.length === 0,
-      currency: accounts[0]?.currency ?? 'CAD',
+      currency: chosenAcct?.currency ?? 'CAD',
     });
     setHoldingModalOpen(true);
   };
@@ -1186,6 +1872,7 @@ export function InvestmentsPage() {
     setSavingHolding(true);
     try {
       let targetAccountId = holdingForm.accountId;
+      let createdNewAcct = false;
 
       if (!editingHolding && holdingForm.createNewAccount) {
         const acctName = holdingForm.newAccountName.trim() || `NBDB ${getSubtypeLabel(holdingForm.newAccountSubtype)}`;
@@ -1198,6 +1885,7 @@ export function InvestmentsPage() {
           balance: 0,
         });
         targetAccountId = createdAcct.account.id;
+        createdNewAcct = true;
       }
 
       if (!targetAccountId) {
@@ -1230,7 +1918,11 @@ export function InvestmentsPage() {
 
       setHoldingModalOpen(false);
       await loadOverview(range, false);
-      await refreshAll();
+      if (createdNewAcct) {
+        await refreshAll({ sync: false });
+      } else {
+        bumpRefresh();
+      }
     } catch (err) {
       setFormError(err instanceof Error ? err.message : 'Unable to save holding');
     } finally {
@@ -1246,7 +1938,7 @@ export function InvestmentsPage() {
       notify(`Removed ${deleteTarget.symbol}`, 'info');
       setDeleteTarget(null);
       await loadOverview(range, false);
-      await refreshAll();
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to delete holding', 'error');
     } finally {
@@ -1302,11 +1994,12 @@ export function InvestmentsPage() {
       notify('Saved portfolio target weights', 'success');
       setWeightsDirty(false);
       await loadOverview(range, false);
+      bumpRefresh();
       try {
         const calc = await api.investments.calculateRebalance({
           contributionCad: parsedContributionCad,
           allowSells: rebalanceMode === 'full',
-          accountId: rebalanceAccountId === 'ALL' ? null : rebalanceAccountId,
+          accountId: effectiveRebalanceAccountId === 'ALL' ? null : effectiveRebalanceAccountId,
         });
         setServerRebalancePlan(calc);
       } catch (calcErr) {
@@ -1392,6 +2085,7 @@ export function InvestmentsPage() {
       });
       setInlineTargetId(null);
       await loadOverview(range, false);
+      bumpRefresh();
       notify('Updated holding target weight', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to update target weight', 'error');
@@ -1400,23 +2094,44 @@ export function InvestmentsPage() {
     }
   };
 
+  const visibleRoomTypes = useMemo<RegisteredAccountType[]>(() => {
+    const base: RegisteredAccountType[] = ['tfsa', 'rrsp', 'fhsa'];
+    return base.filter((t) => fhsaEligible || t !== 'fhsa');
+  }, [fhsaEligible]);
+
   const handleSaveContributionRoom = async () => {
     setSavingContributionRoom(true);
     try {
-      const buckets: Array<{
-        accountType: 'tfsa' | 'rrsp' | 'fhsa';
-        annualLimit: number;
-        carryForwardRoom: number;
-      }> = (['tfsa', 'rrsp', 'fhsa'] as const).map((accountType) => ({
-        accountType,
-        annualLimit: Math.max(0, Number(contributionDraft[accountType].annualLimit) || 0),
-        carryForwardRoom: Math.max(0, Number(contributionDraft[accountType].carryForwardRoom) || 0),
-      }));
+      const buckets = visibleRoomTypes.map((accountType) => {
+        const draft = contributionDraft[accountType];
+        return {
+          accountType,
+          annualLimit: Math.max(0, Number(draft.annualLimit) || 0),
+          carryForwardRoom: Math.max(0, Number(draft.carryForwardRoom) || 0),
+          ytdMode: draft.ytdMode,
+          ...(draft.ytdMode === 'manual'
+            ? { ytdContributions: Math.max(0, Number(draft.ytdContributions) || 0) }
+            : {}),
+        };
+      });
       const saved = await api.investments.saveContributionRoom({
         taxYear: contributionRoom?.taxYear,
         buckets,
       });
       setContributionRoom(saved);
+      setContributionDraft((prev) => {
+        const next = { ...prev };
+        for (const b of saved.buckets) {
+          next[b.accountType] = {
+            annualLimit: String(b.annualLimit),
+            carryForwardRoom: String(b.carryForwardRoom),
+            ytdContributions: String(b.ytdContributed),
+            ytdMode: b.ytdMode ?? 'auto',
+          };
+        }
+        return next;
+      });
+      bumpRefresh();
       notify('Saved registered contribution room', 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save contribution room', 'error');
@@ -1446,7 +2161,7 @@ export function InvestmentsPage() {
       const plan = await api.investments.calculateRebalance({
         contributionCad: parsedContributionCad,
         allowSells: rebalanceMode === 'full',
-        accountId: rebalanceAccountId === 'ALL' ? null : rebalanceAccountId,
+        accountId: effectiveRebalanceAccountId === 'ALL' ? null : effectiveRebalanceAccountId,
       });
       setServerRebalancePlan(plan);
       notify('Rebalance trade plan updated', 'success');
@@ -1484,7 +2199,11 @@ export function InvestmentsPage() {
             size="sm"
           />
 
-          <button type="button" className="btn btn-primary btn-sm" onClick={openAddHoldingModal}>
+          <button
+            type="button"
+            className="btn btn-primary btn-sm"
+            onClick={() => openAddHoldingModal()}
+          >
             <Plus size={15} />
             <span>Add Holding</span>
           </button>
@@ -1529,7 +2248,8 @@ export function InvestmentsPage() {
                 type="button"
                 className="btn btn-primary"
                 onClick={() => {
-                  void loadOverview(range, true);
+                  const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
+                  void loadOverview(range, true, customRange);
                 }}
               >
                 Retry
@@ -1549,15 +2269,19 @@ export function InvestmentsPage() {
             description="Import your National Bank Direct Brokerage (NBDB) 15-column activity CSV, connect SnapTrade for live holdings sync, or enter a position manually."
             action={
               <div className="investments-empty-actions">
-                <Link to="/accounts?tab=import" className="btn btn-primary">
+                <Link to={buildAccountsHref({ tab: 'import' })} className="btn btn-primary">
                   <Upload size={15} />
                   <span>Import NBDB CSV</span>
                 </Link>
-                <Link to="/accounts?tab=sync" className="btn btn-secondary">
+                <Link to={buildAccountsHref({ tab: 'sync' })} className="btn btn-secondary">
                   <RefreshCw size={15} />
                   <span>Sync SnapTrade</span>
                 </Link>
-                <button type="button" className="btn btn-secondary" onClick={openAddHoldingModal}>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  onClick={() => openAddHoldingModal()}
+                >
                   <Plus size={15} />
                   <span>Add Manual Holding</span>
                 </button>
@@ -1569,7 +2293,23 @@ export function InvestmentsPage() {
         <>
           {/* Today's Portfolio Change Strip */}
           <section className="portfolio-insights-strip" aria-label="Today's portfolio change">
-            <div className="insight-pill-card">
+            <div
+              className="insight-pill-card insight-pill-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => {
+                setHoldingsSort({ key: 'dayChangeCad', dir: 'desc' });
+                scrollAndFlash('holdings-section');
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  setHoldingsSort({ key: 'dayChangeCad', dir: 'desc' });
+                  scrollAndFlash('holdings-section');
+                }
+              }}
+              title="Sort holdings by today's dollar change"
+            >
               <span className="insight-label">Today&apos;s Change</span>
               <span className="insight-value tabular-nums">
                 <MoneyText amount={data.dayChangeCad} currency="CAD" signed colorize />
@@ -1587,8 +2327,31 @@ export function InvestmentsPage() {
               </span>
             </div>
 
-            <div className="insight-pill-card">
-              <span className="insight-label">Portfolio Value</span>
+            <div
+              className="insight-pill-card insight-pill-link"
+              role="button"
+              tabIndex={0}
+              onClick={() => scrollAndFlash('holdings-section')}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  scrollAndFlash('holdings-section');
+                }
+              }}
+              title="Jump to holdings & cash ledger"
+            >
+              <div className="row-between">
+                <span className="insight-label">Portfolio Value</span>
+                <Link
+                  to={buildAccountsHref({ tab: 'accounts', class: 'investment' })}
+                  className="inline-jump-link"
+                  data-no-blur-gate="true"
+                  onClick={(e) => e.stopPropagation()}
+                  title="Manage investment accounts"
+                >
+                  Accounts ↗
+                </Link>
+              </div>
               <span className="insight-value tabular-nums">
                 <MoneyText amount={data.totalPortfolioCad} currency="CAD" />
               </span>
@@ -1596,7 +2359,7 @@ export function InvestmentsPage() {
 
             {todaySummary?.topGainer ? (
               <Link
-                to={`/stocks?symbol=${encodeURIComponent(todaySummary.topGainer.symbol)}`}
+                to={buildStocksHref({ symbol: todaySummary.topGainer.symbol, range: '1D' })}
                 className="insight-pill-card insight-pill-link"
               >
                 <span className="insight-label">Top Gainer Today</span>
@@ -1621,7 +2384,7 @@ export function InvestmentsPage() {
 
             {todaySummary?.topDrag ? (
               <Link
-                to={`/stocks?symbol=${encodeURIComponent(todaySummary.topDrag.symbol)}`}
+                to={buildStocksHref({ symbol: todaySummary.topDrag.symbol, range: '1D' })}
                 className="insight-pill-card insight-pill-link"
               >
                 <span className="insight-label">Biggest Drag Today</span>
@@ -1647,7 +2410,7 @@ export function InvestmentsPage() {
 
           {/* Performance Chart & Multi-Angle Allocation */}
           <section className="investments-top-grid">
-            <div className="card">
+            <div id="performance-section" className="card">
               <div className="card-header chart-card-header">
                 <div>
                   <h2 className="card-title title-with-info">
@@ -1671,7 +2434,12 @@ export function InvestmentsPage() {
                     ariaLabel="Chart display mode"
                     options={PERF_MODE_OPTIONS}
                     value={perfMode}
-                    onChange={setPerfMode}
+                    onChange={(nextMode) => {
+                      updateUrlParams((next) => {
+                        if (nextMode === 'value') next.delete('perfMode');
+                        else next.set('perfMode', nextMode);
+                      });
+                    }}
                   />
                   <div className="chart-range-row">
                     <SegmentedControl
@@ -1681,9 +2449,13 @@ export function InvestmentsPage() {
                       options={TIME_RANGE_OPTIONS}
                       value={customFrom || customTo ? ('' as TimeRange) : range}
                       onChange={(nextRange) => {
-                        setCustomFrom('');
-                        setCustomTo('');
-                        setRange(nextRange);
+                        setDragCommittedRange(null);
+                        updateUrlParams((next) => {
+                          if (nextRange === '1Y') next.delete('range');
+                          else next.set('range', nextRange);
+                          next.delete('from');
+                          next.delete('to');
+                        });
                       }}
                     />
                     <DateRangePopover
@@ -1692,11 +2464,14 @@ export function InvestmentsPage() {
                       toDate={customTo}
                       ariaLabel="Custom portfolio date range"
                       onChangeRange={(from, to) => {
-                        setCustomFrom(from);
-                        setCustomTo(to);
-                        if (from || to) {
-                          setRange('ALL');
-                        }
+                        setDragCommittedRange(null);
+                        updateUrlParams((next) => {
+                          if (from) next.set('from', from);
+                          else next.delete('from');
+                          if (to) next.set('to', to);
+                          else next.delete('to');
+                          if (from || to) next.set('range', 'ALL');
+                        });
                       }}
                     />
                   </div>
@@ -1770,13 +2545,26 @@ export function InvestmentsPage() {
                         <div className="perf-summary-strip">
                           {perfMode === 'value' ? (
                             <>
-                              <span className="perf-stat">
+                              <button
+                                type="button"
+                                className="perf-stat perf-stat--interactive"
+                                onClick={() => jumpToActivity({ type: 'deposit' })}
+                                title="View deposit history in Activity Log"
+                              >
                                 <span className="perf-stat-label">Deposited:</span>
                                 <span className="perf-stat-value">
                                   <MoneyText amount={performanceStats.latestContribCad} currency="CAD" />
                                 </span>
-                              </span>
-                              <span className="perf-stat">
+                              </button>
+                              <button
+                                type="button"
+                                className="perf-stat perf-stat--interactive"
+                                onClick={() => {
+                                  setHoldingsSort({ key: 'unrealizedGainCad', dir: 'desc' });
+                                  scrollAndFlash('holdings-section');
+                                }}
+                                title="Sort holdings by unrealized gain"
+                              >
                                 <span className="perf-stat-label">Market Gain:</span>
                                 <span className="perf-stat-value">
                                   <MoneyText
@@ -1786,7 +2574,7 @@ export function InvestmentsPage() {
                                     colorize
                                   />
                                 </span>
-                              </span>
+                              </button>
                             </>
                           ) : (
                             <>
@@ -1803,20 +2591,38 @@ export function InvestmentsPage() {
                                 </span>
                               </span>
                               {showSp500 && performanceStats.sp500ReturnPct !== null ? (
-                                <span className="perf-stat">
+                                <Link
+                                  to={buildStocksHref({
+                                    symbol: '^GSPC',
+                                    range: customFrom || customTo ? 'ALL' : range,
+                                    from: customFrom || undefined,
+                                    to: customTo || undefined,
+                                  })}
+                                  className="perf-stat perf-stat--interactive"
+                                  title="Open S&P 500 (^GSPC) chart in Stocks"
+                                >
                                   <span className="perf-stat-label">S&amp;P 500:</span>
                                   <span className="perf-stat-value tabular-nums text-benchmark">
                                     {formatPct(performanceStats.sp500ReturnPct, true, 2)}
                                   </span>
-                                </span>
+                                </Link>
                               ) : null}
                               {showTsx && performanceStats.tsxReturnPct !== null ? (
-                                <span className="perf-stat">
+                                <Link
+                                  to={buildStocksHref({
+                                    symbol: '^GSPTSE',
+                                    range: customFrom || customTo ? 'ALL' : range,
+                                    from: customFrom || undefined,
+                                    to: customTo || undefined,
+                                  })}
+                                  className="perf-stat perf-stat--interactive"
+                                  title="Open S&P/TSX (^GSPTSE) chart in Stocks"
+                                >
                                   <span className="perf-stat-label">TSX:</span>
                                   <span className="perf-stat-value tabular-nums text-warning">
                                     {formatPct(performanceStats.tsxReturnPct, true, 2)}
                                   </span>
-                                </span>
+                                </Link>
                               ) : null}
                             </>
                           )}
@@ -1828,6 +2634,51 @@ export function InvestmentsPage() {
                         </div>
                       ) : null}
                     </div>
+
+                    {dragCommittedRange ? (
+                      <div className="perf-drag-selection-bar">
+                        <span className="tabular-nums text-secondary">
+                          Selected window: <strong>{formatDate(dragCommittedRange.from, 'medium')}</strong> →{' '}
+                          <strong>{formatDate(dragCommittedRange.to, 'medium')}</strong>
+                        </span>
+                        <div className="row-sm">
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-sm"
+                            onClick={() => {
+                              const { from, to } = dragCommittedRange;
+                              setDragCommittedRange(null);
+                              updateUrlParams((next) => {
+                                next.set('from', from);
+                                next.set('to', to);
+                                next.set('range', 'ALL');
+                              });
+                            }}
+                          >
+                            Apply Custom Range
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              const month = dragCommittedRange.to.slice(0, 7);
+                              setDragCommittedRange(null);
+                              jumpToActivity({ month });
+                            }}
+                          >
+                            View Activity ({dragCommittedRange.to.slice(0, 7)})
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-icon btn-sm"
+                            aria-label="Dismiss selection"
+                            onClick={() => setDragCommittedRange(null)}
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
 
                     <div
                       ref={perfChartWrapRef}
@@ -1981,7 +2832,7 @@ export function InvestmentsPage() {
                                 prev ? { ...prev, endDate: nextEnd } : null,
                               );
                             }}
-                            onMouseUp={() => setDragState(null)}
+                            onMouseUp={() => commitDragSelection(dragState)}
                           >
                             <defs>
                               <linearGradient id="meridianPortfolioFill" x1="0" y1="0" x2="0" y2="1">
@@ -2092,7 +2943,7 @@ export function InvestmentsPage() {
                                 prev ? { ...prev, endDate: nextEnd } : null,
                               );
                             }}
-                            onMouseUp={() => setDragState(null)}
+                            onMouseUp={() => commitDragSelection(dragState)}
                           >
                             <CartesianGrid stroke="var(--chart-grid)" vertical={true} syncWithTicks={true} strokeDasharray="3 4" />
                             <ReferenceLine
@@ -2198,7 +3049,7 @@ export function InvestmentsPage() {
             </div>
 
             {/* Multi-Angle Allocation Panel */}
-            <div className="card">
+            <div id="allocation-section" className="card">
               <div className="card-header">
                 <div>
                   <h2 className="card-title title-with-info">
@@ -2222,8 +3073,11 @@ export function InvestmentsPage() {
                     options={ALLOCATION_OPTIONS}
                     value={allocationAngle}
                     onChange={(nextAngle) => {
-                      setAllocationAngle(nextAngle);
-                      setExpandedSliceKey(null);
+                      updateUrlParams((next) => {
+                        if (nextAngle === 'account') next.delete('angle');
+                        else next.set('angle', nextAngle);
+                        next.delete('slice');
+                      });
                     }}
                   />
                 </div>
@@ -2253,7 +3107,17 @@ export function InvestmentsPage() {
                             isAnimationActive={false}
                           >
                             {allocationSlices.map((slice, idx) => (
-                              <Cell key={slice.key} fill={getChartColor(idx)} />
+                              <Cell
+                                key={slice.key}
+                                fill={getChartColor(idx)}
+                                style={{ cursor: 'pointer' }}
+                                onClick={() => {
+                                  updateUrlParams((next) => {
+                                    if (expandedSliceKey === slice.key) next.delete('slice');
+                                    else next.set('slice', slice.key);
+                                  });
+                                }}
+                              />
                             ))}
                           </Pie>
                           <Tooltip content={<AllocationTooltip />} />
@@ -2277,11 +3141,12 @@ export function InvestmentsPage() {
                               type="button"
                               className={`allocation-row${isExpanded ? ' is-expanded' : ''}`}
                               aria-expanded={isExpanded}
-                              onClick={() =>
-                                setExpandedSliceKey((prev) =>
-                                  prev === slice.key ? null : slice.key,
-                                )
-                              }
+                              onClick={() => {
+                                updateUrlParams((next) => {
+                                  if (expandedSliceKey === slice.key) next.delete('slice');
+                                  else next.set('slice', slice.key);
+                                });
+                              }}
                             >
                               <div className="allocation-label-cell">
                                 <span
@@ -2320,32 +3185,89 @@ export function InvestmentsPage() {
 
                             {isExpanded ? (
                               <div className="allocation-dropdown">
+                                <div className="allocation-dropdown-toolbar">
+                                  <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                                    {items.length} {items.length === 1 ? 'item' : 'items'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="inline-jump-link"
+                                    onClick={() => applyAllocationFilter(allocationAngle, slice.key)}
+                                  >
+                                    {slice.key === '__cash__' ||
+                                    (allocationAngle === 'sector' && slice.key === 'Cash')
+                                      ? 'Jump to cash balances →'
+                                      : 'Filter holdings table →'}
+                                  </button>
+                                </div>
                                 {items.length === 0 ? (
                                   <div className="allocation-dropdown-empty">
                                     No holdings in this category
                                   </div>
                                 ) : (
-                                  items.map((item) => (
-                                    <div key={item.id} className="allocation-dropdown-row">
-                                      <div className="allocation-dropdown-meta">
-                                        <span className="allocation-dropdown-symbol">
-                                          {item.symbol}
+                                  items.map((item) => {
+                                    if (item.id.startsWith('cash-')) {
+                                      const acctId = item.id.slice('cash-'.length);
+                                      return (
+                                        <div key={item.id} className="allocation-dropdown-row">
+                                          <div className="allocation-dropdown-meta">
+                                            <span className="allocation-dropdown-symbol">
+                                              {item.symbol}
+                                            </span>
+                                            <Link
+                                              to={buildAccountsHref({ accountId: acctId })}
+                                              className="allocation-dropdown-name allocation-dropdown-link"
+                                              title={`Open ${item.name} in Accounts`}
+                                            >
+                                              {item.name}
+                                            </Link>
+                                            <button
+                                              type="button"
+                                              className="inline-jump-link"
+                                              onClick={() =>
+                                                jumpToRebalance(acctId, undefined, item.valueCad)
+                                              }
+                                              title={`Deploy ${item.name} cash in Rebalancer`}
+                                            >
+                                              Deploy
+                                            </button>
+                                          </div>
+                                          <span className="allocation-dropdown-pct tabular-nums">
+                                            {formatPct(item.pct, false, 1)}
+                                          </span>
+                                          <span className="allocation-dropdown-val">
+                                            <MoneyText amount={item.valueCad} currency="CAD" />
+                                          </span>
+                                        </div>
+                                      );
+                                    }
+                                    return (
+                                      <Link
+                                        key={item.id}
+                                        to={buildStocksHref({ symbol: item.symbol })}
+                                        className="allocation-dropdown-row allocation-dropdown-row--link"
+                                        title={`Open ${item.symbol} in Stocks`}
+                                      >
+                                        <div className="allocation-dropdown-meta">
+                                          <span className="allocation-dropdown-symbol">
+                                            {item.symbol}
+                                          </span>
+                                          <span
+                                            className="allocation-dropdown-name"
+                                            title={item.name}
+                                          >
+                                            {item.name}
+                                          </span>
+                                        </div>
+                                        <span className="allocation-dropdown-pct tabular-nums">
+                                          {formatPct(item.pct, false, 1)}
                                         </span>
-                                        <span
-                                          className="allocation-dropdown-name"
-                                          title={item.name}
-                                        >
-                                          {item.name}
+                                        <span className="allocation-dropdown-val">
+                                          <MoneyText amount={item.valueCad} currency="CAD" />
                                         </span>
-                                      </div>
-                                      <span className="allocation-dropdown-pct tabular-nums">
-                                        {formatPct(item.pct, false, 1)}
-                                      </span>
-                                      <span className="allocation-dropdown-val">
-                                        <MoneyText amount={item.valueCad} currency="CAD" />
-                                      </span>
-                                    </div>
-                                  ))
+                                      </Link>
+                                    );
+                                  })
                                 )}
                               </div>
                             ) : null}
@@ -2365,10 +3287,19 @@ export function InvestmentsPage() {
               label="Total Portfolio Value"
               amount={data.totalPortfolioCad}
               currency="CAD"
+              onClick={() => scrollAndFlash('holdings-section')}
               subtitle={
-                <span>
+                <button
+                  type="button"
+                  className="inline-jump-link"
+                  data-no-blur-gate="true"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    scrollAndFlash('cash-balances-section');
+                  }}
+                >
                   Incl. <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
-                </span>
+                </button>
               }
             />
 
@@ -2384,10 +3315,20 @@ export function InvestmentsPage() {
               }
               deltaPct={data.dayChangePct}
               deltaLabel="vs. prev close"
+              onClick={() => {
+                setHoldingsSort({ key: 'dayChangeCad', dir: 'desc' });
+                scrollAndFlash('holdings-section');
+              }}
               subtitle={
-                <span>
-                  1 USD = <span className="tabular-nums">{data.fxRate.toFixed(4)}</span> CAD
-                </span>
+                <Link
+                  to={buildSettingsHref({ section: 'fx' })}
+                  className="inline-jump-link"
+                  data-no-blur-gate="true"
+                  onClick={(e) => e.stopPropagation()}
+                  title="Adjust FX rate in Settings"
+                >
+                  1 USD = <span className="tabular-nums">{data.fxRate.toFixed(4)}</span> CAD ↗
+                </Link>
               }
             />
 
@@ -2402,10 +3343,23 @@ export function InvestmentsPage() {
                 />
               }
               deltaPct={data.unrealizedGainPct}
+              onClick={() => {
+                setHoldingsSort({ key: 'unrealizedGainCad', dir: 'desc' });
+                scrollAndFlash('holdings-section');
+              }}
               subtitle={
-                <span>
+                <button
+                  type="button"
+                  className="inline-jump-link"
+                  data-no-blur-gate="true"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    scrollAndFlash('canadian-tax-card');
+                  }}
+                  title="Jump to Canadian Tax Prep & ACB"
+                >
                   Cost basis <MoneyText amount={data.totalCostBasisCad} currency="CAD" />
-                </span>
+                </button>
               }
             />
 
@@ -2415,6 +3369,18 @@ export function InvestmentsPage() {
               currency="CAD"
               delta={`${formatPct(data.portfolioYieldPct, false, 2)} yield`}
               deltaTone={data.estimatedAnnualDividendCad > 0 ? 'positive' : 'neutral'}
+              onClick={() => jumpToLowerTab('dividends')}
+              action={
+                <Link
+                  to={buildPlannerHref()}
+                  className="inline-jump-link"
+                  data-no-blur-gate="true"
+                  onClick={(e) => e.stopPropagation()}
+                  title="Model dividend growth in Planning Lab"
+                >
+                  Planner ↗
+                </Link>
+              }
               subtitle={
                 <span>
                   <MoneyText amount={data.estimatedAnnualDividendCad / 12} currency="CAD" /> / mo est.
@@ -2433,16 +3399,16 @@ export function InvestmentsPage() {
                 description="Your investment accounts are set up. Import an NBDB CSV, sync via SnapTrade, or add a holding manually to unlock benchmark tracking and rebalancing."
                 action={
                   <div className="investments-empty-actions">
-                    <Link to="/accounts?tab=import" className="btn btn-primary btn-sm">
+                    <Link to={buildAccountsHref({ tab: 'import' })} className="btn btn-primary btn-sm">
                       Import NBDB CSV
                     </Link>
-                    <Link to="/accounts?tab=sync" className="btn btn-secondary btn-sm">
+                    <Link to={buildAccountsHref({ tab: 'sync' })} className="btn btn-secondary btn-sm">
                       Sync SnapTrade
                     </Link>
                     <button
                       type="button"
                       className="btn btn-secondary btn-sm"
-                      onClick={openAddHoldingModal}
+                      onClick={() => openAddHoldingModal()}
                     >
                       Add Manual Holding
                     </button>
@@ -2453,16 +3419,30 @@ export function InvestmentsPage() {
           ) : null}
 
           {/* Holdings & Uninvested Cash Table */}
-          <section className="card">
+          <section id="holdings-section" className="card">
             <div className="card-header chart-card-header">
               <div>
                 <h2 className="card-title">Holdings &amp; Uninvested Cash</h2>
                 <p className="card-subtitle">
                   <span>
                     {data.holdings.length} {data.holdings.length === 1 ? 'position' : 'positions'} across{' '}
-                    {data.investmentAccounts.length}{' '}
-                    {data.investmentAccounts.length === 1 ? 'account' : 'accounts'} ·{' '}
-                    <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
+                    <Link
+                      to={buildAccountsHref({ tab: 'accounts', class: 'investment' })}
+                      className="inline-jump-link"
+                      title="Manage investment accounts"
+                    >
+                      {data.investmentAccounts.length}{' '}
+                      {data.investmentAccounts.length === 1 ? 'account' : 'accounts'} ↗
+                    </Link>{' '}
+                    ·{' '}
+                    <button
+                      type="button"
+                      className="inline-jump-link"
+                      onClick={() => scrollAndFlash('cash-balances-section')}
+                      title="Jump to uninvested cash balances"
+                    >
+                      <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
+                    </button>
                   </span>
                 </p>
               </div>
@@ -2473,7 +3453,13 @@ export function InvestmentsPage() {
                     className="select select-sm holdings-account-select"
                     aria-label="Filter by investment account"
                     value={effectiveAccountFilter}
-                    onChange={(e) => setAccountFilter(e.target.value)}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      updateUrlParams((next) => {
+                        if (nextId === 'ALL') next.delete('accountId');
+                        else next.set('accountId', nextId);
+                      });
+                    }}
                   >
                     <option value="ALL">All Investment Accounts</option>
                     {data.investmentAccounts.map((acct) => (
@@ -2487,13 +3473,97 @@ export function InvestmentsPage() {
                 <button
                   type="button"
                   className="btn btn-secondary btn-sm"
-                  onClick={openAddHoldingModal}
+                  onClick={() => openAddHoldingModal()}
                 >
                   <Plus size={14} />
                   <span>Add Holding</span>
                 </button>
               </div>
             </div>
+
+            {hasActiveHoldingFilters ? (
+              <div className="holdings-active-filters" role="region" aria-label="Active holdings filters">
+                <span className="micro-label">Filters:</span>
+                {effectiveAccountFilter !== 'ALL' ? (
+                  <button
+                    type="button"
+                    className="holdings-filter-chip"
+                    onClick={() => toggleHoldingFilter('accountId', 'ALL')}
+                  >
+                    <span>
+                      Account: {accountMapById.get(effectiveAccountFilter)?.name ?? effectiveAccountFilter}
+                    </span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {accountTypeFilter ? (
+                  <button
+                    type="button"
+                    className="holdings-filter-chip"
+                    onClick={() => toggleHoldingFilter('accountType', '')}
+                  >
+                    <span>Type: {getSubtypeLabel(accountTypeFilter as AccountSubtype)}</span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {assetClassFilter ? (
+                  <button
+                    type="button"
+                    className="holdings-filter-chip"
+                    onClick={() => toggleHoldingFilter('assetClass', '')}
+                  >
+                    <span>
+                      Asset:{' '}
+                      {
+                        ({
+                          equity: 'Equity',
+                          fixed_income: 'Fixed Income',
+                          cash_equiv: 'Cash Equivalent',
+                          reit: 'REIT',
+                          crypto: 'Crypto',
+                          other: 'Other',
+                          equity_ca_etf: 'Canadian Equity ETFs',
+                          equity_us_etf: 'US Equity ETFs',
+                          equity_global_etf: 'Global Equity ETFs',
+                          equity_ca_stock: 'Canadian Stocks',
+                          equity_us_stock: 'US Stocks',
+                          equity_intl_stock: 'Intl Stocks',
+                          cash_etf: 'Cash ETFs',
+                        } as Record<string, string>)[assetClassFilter] ?? assetClassFilter
+                      }
+                    </span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {sectorFilter ? (
+                  <button
+                    type="button"
+                    className="holdings-filter-chip"
+                    onClick={() => toggleHoldingFilter('sector', '')}
+                  >
+                    <span>Sector: {sectorFilter}</span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                {currencyFilter ? (
+                  <button
+                    type="button"
+                    className="holdings-filter-chip"
+                    onClick={() => toggleHoldingFilter('currency', '')}
+                  >
+                    <span>Currency: {currencyFilter}</span>
+                    <X size={12} aria-hidden="true" />
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={clearAllHoldingFilters}
+                >
+                  Clear all
+                </button>
+              </div>
+            ) : null}
 
             <div className="card-body-flush table-wrap desktop-only-table">
               <table className="data-table">
@@ -2531,14 +3601,29 @@ export function InvestmentsPage() {
                       </button>
                     </th>
                     <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('currentPrice')}
-                      >
-                        <span>Live Price</span>
-                        {renderSortIcon('currentPrice')}
-                      </button>
+                      <div className="sortable-th-split">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('currentPrice')}
+                        >
+                          <span>Live Price</span>
+                          {renderSortIcon('currentPrice')}
+                        </button>
+                        <button
+                          type="button"
+                          className={`sortable-sub-btn${
+                            holdingsSort.key === 'dayChangePct' || holdingsSort.key === 'dayChangeCad'
+                              ? ' is-active'
+                              : ''
+                          }`}
+                          onClick={() => toggleHoldingsSort('dayChangePct')}
+                          title="Sort by daily % change"
+                        >
+                          <span>Day %</span>
+                          {renderSortIcon('dayChangePct')}
+                        </button>
+                      </div>
                     </th>
                     <th className="num">
                       <button
@@ -2577,7 +3662,16 @@ export function InvestmentsPage() {
                   {filteredHoldings.length === 0 ? (
                     <tr>
                       <td colSpan={9} className="text-center text-secondary" style={{ padding: 24 }}>
-                        No holdings in this account view.
+                        <span>No holdings match the active filter view. </span>
+                        {hasActiveHoldingFilters ? (
+                          <button
+                            type="button"
+                            className="inline-jump-link"
+                            onClick={clearAllHoldingFilters}
+                          >
+                            Clear filters
+                          </button>
+                        ) : null}
                       </td>
                     </tr>
                   ) : (
@@ -2590,6 +3684,13 @@ export function InvestmentsPage() {
                         portfolioInsights?.worstPerformer?.symbol.toUpperCase() ===
                         h.symbol.toUpperCase();
                       const isEditingTarget = inlineTargetId === h.id;
+                      const { planBadge, alertBadge } = getSymbolPlanAlertMeta(
+                        h.symbol,
+                        h.currentPrice,
+                        h.currency,
+                        plansBySymbol,
+                        alertsBySymbol,
+                      );
                       const dayTone =
                         h.dayChangePct > 0
                           ? 'text-positive'
@@ -2613,6 +3714,7 @@ export function InvestmentsPage() {
                       return (
                         <Fragment key={h.id}>
                           <tr
+                            id={`holding-row-${h.id}`}
                             className={`holding-row-clickable${isExpanded ? ' is-expanded' : ''}${
                               isBest ? ' is-top-performer' : isWorst ? ' is-worst-performer' : ''
                             }`}
@@ -2630,16 +3732,56 @@ export function InvestmentsPage() {
                                     <ChevronRight size={14} className="holding-chevron" aria-hidden="true" />
                                   )}
                                   <Link
-                                    to={`/stocks?symbol=${encodeURIComponent(h.symbol)}`}
+                                    to={buildStocksHref({ symbol: h.symbol })}
                                     className="holding-ticker holding-ticker-link"
                                     onClick={(e) => e.stopPropagation()}
                                     title={`Open ${h.symbol} in Stocks`}
                                   >
                                     {h.symbol}
                                   </Link>
+                                  {planBadge ? (
+                                    <StatusBadge
+                                      tone={planBadge.tone}
+                                      label={planBadge.label}
+                                      to={buildStocksHref({ symbol: h.symbol, tab: 'plan' })}
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={`View ${h.symbol} plan targets`}
+                                    />
+                                  ) : null}
+                                  {alertBadge ? (
+                                    <StatusBadge
+                                      tone={alertBadge.tone}
+                                      label={alertBadge.label}
+                                      to={buildStocksHref({ symbol: h.symbol, tab: 'plan' })}
+                                      onClick={(e) => e.stopPropagation()}
+                                      title={`View ${h.symbol} price alerts`}
+                                    />
+                                  ) : null}
                                 </span>
                                 <span className="holding-meta-line">
-                                  {getAssetClassLabel(h.assetClass)} · {h.sector}
+                                  <button
+                                    type="button"
+                                    className="holding-filter-link"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleHoldingFilter('assetClass', h.assetClass);
+                                    }}
+                                    title={`Filter by ${getAssetClassLabel(h.assetClass)}`}
+                                  >
+                                    {getAssetClassLabel(h.assetClass)}
+                                  </button>
+                                  <span> · </span>
+                                  <button
+                                    type="button"
+                                    className="holding-filter-link"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleHoldingFilter('sector', h.sector);
+                                    }}
+                                    title={`Filter by ${h.sector}`}
+                                  >
+                                    {h.sector}
+                                  </button>
                                 </span>
                               </div>
                             </td>
@@ -2647,7 +3789,38 @@ export function InvestmentsPage() {
                               <div className="holding-name-cell">
                                 <span className="holding-name">{h.name}</span>
                                 <span className="holding-sub">
-                                  {h.accountName} · {h.currency}
+                                  <button
+                                    type="button"
+                                    className="holding-filter-link"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleHoldingFilter('accountId', h.accountId);
+                                    }}
+                                    title={`Filter holdings in ${h.accountName}`}
+                                  >
+                                    {h.accountName}
+                                  </button>
+                                  <Link
+                                    to={buildAccountsHref({ accountId: h.accountId })}
+                                    className="inline-jump-icon"
+                                    onClick={(e) => e.stopPropagation()}
+                                    aria-label={`Open ${h.accountName} in Accounts`}
+                                    title={`Open ${h.accountName} in Accounts`}
+                                  >
+                                    <ArrowUpRight size={11} aria-hidden="true" />
+                                  </Link>
+                                  <span> · </span>
+                                  <button
+                                    type="button"
+                                    className="holding-filter-link"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      toggleHoldingFilter('currency', h.currency);
+                                    }}
+                                    title={`Filter by ${h.currency} holdings`}
+                                  >
+                                    {h.currency}
+                                  </button>
                                 </span>
                               </div>
                             </td>
@@ -2825,6 +3998,43 @@ export function InvestmentsPage() {
                                       {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
                                     </span>
                                   </div>
+                                  <div className="holding-detail-actions">
+                                    <Link
+                                      to={buildStocksHref({ symbol: h.symbol })}
+                                      className="btn btn-secondary btn-sm"
+                                    >
+                                      Open in Stocks
+                                    </Link>
+                                    <Link
+                                      to={buildStocksHref({ symbol: h.symbol, tab: 'plan' })}
+                                      className="btn btn-secondary btn-sm"
+                                    >
+                                      <Bell size={13} aria-hidden="true" />
+                                      <span>Plan &amp; Alerts</span>
+                                    </Link>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() =>
+                                        jumpToActivity({ search: h.symbol, accountId: h.accountId })
+                                      }
+                                    >
+                                      Activity History
+                                    </button>
+                                    <Link
+                                      to={buildAccountsHref({ accountId: h.accountId })}
+                                      className="btn btn-secondary btn-sm"
+                                    >
+                                      View Account
+                                    </Link>
+                                    <button
+                                      type="button"
+                                      className="btn btn-secondary btn-sm"
+                                      onClick={() => jumpToRebalance(h.accountId, h.symbol)}
+                                    >
+                                      Rebalance
+                                    </button>
+                                  </div>
                                 </div>
                               </td>
                             </tr>
@@ -2836,7 +4046,7 @@ export function InvestmentsPage() {
 
                   {filteredCashAccounts.length > 0 ? (
                     <>
-                      <tr className="cash-section-divider-row">
+                      <tr id="cash-balances-section" className="cash-section-divider-row">
                         <td colSpan={9}>Uninvested Cash Balances</td>
                       </tr>
                       {filteredCashAccounts.map((acct) => {
@@ -2851,18 +4061,41 @@ export function InvestmentsPage() {
                             </td>
                             <td>
                               <div className="holding-name-cell">
-                                <span className="holding-name">{acct.name}</span>
+                                <Link
+                                  to={buildAccountsHref({ accountId: acct.id })}
+                                  className="holding-name holding-ticker-link"
+                                  title={`Open ${acct.name} in Accounts`}
+                                >
+                                  {acct.name}
+                                </Link>
                                 <span className="holding-sub">
-                                  {getSubtypeLabel(acct.subtype)} · {acct.currency} cash
+                                  <span>
+                                    {getSubtypeLabel(acct.subtype)} · {acct.currency} cash ·{' '}
+                                  </span>
+                                  <Link
+                                    to={buildTransactionsHref({ accountId: acct.id })}
+                                    className="inline-jump-link"
+                                    title={`View transactions in ${acct.name}`}
+                                  >
+                                    Transactions ↗
+                                  </Link>
                                 </span>
                               </div>
                             </td>
                             <td className="num text-muted">—</td>
                             <td className="num text-muted">—</td>
                             <td className="num text-muted">
-                              {acct.currency === 'USD'
-                                ? `FX ${data.fxRate.toFixed(4)}`
-                                : '1.00'}
+                              {acct.currency === 'USD' ? (
+                                <Link
+                                  to={buildSettingsHref({ section: 'fx' })}
+                                  className="inline-jump-link"
+                                  title="Adjust FX rate in Settings"
+                                >
+                                  FX {data.fxRate.toFixed(4)} ↗
+                                </Link>
+                              ) : (
+                                '1.00'
+                              )}
                             </td>
                             <td className="num">
                               <div className="holding-stack-num">
@@ -2884,7 +4117,32 @@ export function InvestmentsPage() {
                                 {formatPct(weightPct, false, 1)}
                               </span>
                             </td>
-                            <td className="num text-muted">—</td>
+                            <td className="num">
+                              <div className="table-row-actions">
+                                {acct.cashBalanceCad > 0 ? (
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-sm"
+                                    onClick={() =>
+                                      jumpToRebalance(acct.id, undefined, acct.cashBalanceCad)
+                                    }
+                                    title={`Deploy ${acct.name} cash in Rebalancer`}
+                                  >
+                                    Deploy
+                                  </button>
+                                ) : null}
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-sm"
+                                  onClick={() =>
+                                    openAddHoldingModal({ id: acct.id, currency: acct.currency })
+                                  }
+                                  title={`Add holding to ${acct.name}`}
+                                >
+                                  + Holding
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                         );
                       })}
@@ -2893,14 +4151,14 @@ export function InvestmentsPage() {
 
                   <tr className="portfolio-total-row">
                     <td colSpan={5}>
-                      {effectiveAccountFilter === 'ALL'
+                      {!hasActiveHoldingFilters
                         ? 'Total Portfolio (Holdings + Cash)'
-                        : 'Filtered Account Total'}
+                        : 'Filtered Holdings Total'}
                     </td>
                     <td className="num">
                       <MoneyText
                         amount={
-                          effectiveAccountFilter === 'ALL'
+                          !hasActiveHoldingFilters
                             ? data.totalPortfolioCad
                             : filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
                               filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)
@@ -2917,7 +4175,7 @@ export function InvestmentsPage() {
                       />
                     </td>
                     <td className="num tabular-nums">
-                      {effectiveAccountFilter === 'ALL'
+                      {!hasActiveHoldingFilters
                         ? '100.0%'
                         : formatPct(
                             data.totalPortfolioCad > 0
@@ -2939,27 +4197,124 @@ export function InvestmentsPage() {
             <div className="mobile-card-list">
               {filteredHoldings.length === 0 ? (
                 <div className="text-center text-secondary" style={{ padding: 20 }}>
-                  No holdings in this account view.
+                  <span>No holdings match the active filter view. </span>
+                  {hasActiveHoldingFilters ? (
+                    <button
+                      type="button"
+                      className="inline-jump-link"
+                      onClick={clearAllHoldingFilters}
+                    >
+                      Clear filters
+                    </button>
+                  ) : null}
                 </div>
               ) : (
                 filteredHoldings.map((h) => {
+                  const isExpanded = expandedHoldingId === h.id;
+                  const { planBadge, alertBadge } = getSymbolPlanAlertMeta(
+                    h.symbol,
+                    h.currentPrice,
+                    h.currency,
+                    plansBySymbol,
+                    alertsBySymbol,
+                  );
+                  const dayTone =
+                    h.dayChangePct > 0
+                      ? 'text-positive'
+                      : h.dayChangePct < 0
+                        ? 'text-negative'
+                        : 'is-zero';
                   const glTone =
                     h.unrealizedGainCad > 0
                       ? 'text-positive'
                       : h.unrealizedGainCad < 0
                         ? 'text-negative'
                         : 'text-muted';
+                  const dayChangePerShare =
+                    h.previousClose > 0 ? h.currentPrice - h.previousClose : 0;
+                  const dayChangeTotal = dayChangePerShare * h.quantity;
+                  const dayChangeTotalCad =
+                    h.currency === 'USD' ? dayChangeTotal * data.fxRate : dayChangeTotal;
+
                   return (
-                    <div key={h.id} className="mobile-list-row">
-                      <div className="mobile-list-top">
+                    <div
+                      key={h.id}
+                      id={`holding-mobile-${h.id}`}
+                      className={`mobile-list-row${isExpanded ? ' is-expanded' : ''}`}
+                    >
+                      <div
+                        className="mobile-list-top mobile-list-top--expandable"
+                        onClick={() =>
+                          setExpandedHoldingId((prev) => (prev === h.id ? null : h.id))
+                        }
+                      >
                         <div className="mobile-list-main">
-                          <div className="mobile-list-title">
-                            <span className="holding-ticker">{h.symbol}</span>{' '}
+                          <div className="mobile-list-title holding-mobile-title-row">
+                            <button
+                              type="button"
+                              className="holding-mobile-chevron-btn"
+                              aria-label={isExpanded ? `Collapse ${h.symbol}` : `Expand ${h.symbol}`}
+                              aria-expanded={isExpanded}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedHoldingId((prev) => (prev === h.id ? null : h.id));
+                              }}
+                            >
+                              {isExpanded ? (
+                                <ChevronDown size={14} aria-hidden="true" />
+                              ) : (
+                                <ChevronRight size={14} aria-hidden="true" />
+                              )}
+                            </button>
+                            <Link
+                              to={buildStocksHref({ symbol: h.symbol })}
+                              className="holding-ticker holding-ticker-link"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              {h.symbol}
+                            </Link>
                             <span style={{ fontWeight: 500 }}>{h.name}</span>
+                            {planBadge ? (
+                              <StatusBadge
+                                tone={planBadge.tone}
+                                label={planBadge.label}
+                                to={buildStocksHref({ symbol: h.symbol, tab: 'plan' })}
+                                onClick={(e) => e.stopPropagation()}
+                              />
+                            ) : null}
+                            {alertBadge ? (
+                              <StatusBadge
+                                tone={alertBadge.tone}
+                                label={alertBadge.label}
+                                to={buildStocksHref({ symbol: h.symbol, tab: 'plan' })}
+                                onClick={(e) => e.stopPropagation()}
+                              />
+                            ) : null}
                           </div>
                           <div className="mobile-list-subtitle">
-                            {h.accountName} · {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)} sh @{' '}
-                            <MoneyText amount={h.currentPrice} currency={h.currency} />
+                            <button
+                              type="button"
+                              className="holding-filter-link"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                toggleHoldingFilter('accountId', h.accountId);
+                              }}
+                            >
+                              {h.accountName}
+                            </button>
+                            <Link
+                              to={buildAccountsHref({ accountId: h.accountId })}
+                              className="inline-jump-icon"
+                              onClick={(e) => e.stopPropagation()}
+                              aria-label={`Open ${h.accountName} in Accounts`}
+                            >
+                              <ArrowUpRight size={11} aria-hidden="true" />
+                            </Link>
+                            <span>
+                              {' '}
+                              · {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)} sh @{' '}
+                              <MoneyText amount={h.currentPrice} currency={h.currency} />
+                            </span>
                           </div>
                         </div>
                         <div className="mobile-list-amount">
@@ -2979,15 +4334,27 @@ export function InvestmentsPage() {
                       </div>
                       <div className="mobile-list-bottom">
                         <div className="mobile-list-meta">
-                          <span>{getAssetClassLabel(h.assetClass)}</span>
+                          <button
+                            type="button"
+                            className="holding-filter-link"
+                            onClick={() => toggleHoldingFilter('assetClass', h.assetClass)}
+                          >
+                            {getAssetClassLabel(h.assetClass)}
+                          </button>
                           <span>·</span>
                           <span>Weight {formatPct(h.actualWeight, false, 1)}</span>
-                          {h.targetWeight > 0 ? (
-                            <>
-                              <span>·</span>
-                              <span>Target {formatPct(h.targetWeight, false, 1)}</span>
-                            </>
-                          ) : null}
+                          <span>·</span>
+                          <button
+                            type="button"
+                            className="holding-filter-link"
+                            onClick={() => {
+                              setExpandedHoldingId(h.id);
+                              setInlineTargetId(h.id);
+                              setInlineTargetValue(String(Math.round(h.targetWeight * 100) / 100));
+                            }}
+                          >
+                            Target {formatPct(h.targetWeight, false, 1)}
+                          </button>
                         </div>
                         <div className="mobile-list-actions">
                           <button
@@ -3008,6 +4375,92 @@ export function InvestmentsPage() {
                           </button>
                         </div>
                       </div>
+                      {isExpanded ? (
+                        <div className="holding-mobile-detail">
+                          {inlineTargetId === h.id ? (
+                            <div className="inline-target-edit">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                step="0.1"
+                                className="input input-sm tabular-nums inline-target-input"
+                                aria-label={`Target weight for ${h.symbol}`}
+                                value={inlineTargetValue}
+                                onChange={(e) => setInlineTargetValue(e.target.value)}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                disabled={savingInlineTarget}
+                                onClick={() => void handleInlineTargetSave(h.id)}
+                              >
+                                Save Target
+                              </button>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                onClick={() => setInlineTargetId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : null}
+                          <div className="holding-detail-panel">
+                            <div className="holding-detail-stat">
+                              <span className="holding-detail-label">Previous Close</span>
+                              <span className="holding-detail-value tabular-nums">
+                                <MoneyText amount={h.previousClose} currency={h.currency} />
+                              </span>
+                            </div>
+                            <div className="holding-detail-stat">
+                              <span className="holding-detail-label">Day Change (CAD)</span>
+                              <span className="holding-detail-value tabular-nums">
+                                <MoneyText amount={dayChangeTotalCad} currency="CAD" signed colorize />{' '}
+                                <span className={`holding-detail-sub ${dayTone}`}>
+                                  ({formatPct(h.dayChangePct, true, 2)})
+                                </span>
+                              </span>
+                            </div>
+                          </div>
+                          <div className="holding-detail-actions">
+                            <Link
+                              to={buildStocksHref({ symbol: h.symbol })}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              Open in Stocks
+                            </Link>
+                            <Link
+                              to={buildStocksHref({ symbol: h.symbol, tab: 'plan' })}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              Plan &amp; Alerts
+                            </Link>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() =>
+                                jumpToActivity({ search: h.symbol, accountId: h.accountId })
+                              }
+                            >
+                              Activity
+                            </button>
+                            <Link
+                              to={buildAccountsHref({ accountId: h.accountId })}
+                              className="btn btn-secondary btn-sm"
+                            >
+                              Account
+                            </Link>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-sm"
+                              onClick={() => jumpToRebalance(h.accountId, h.symbol)}
+                            >
+                              Rebalance
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   );
                 })
@@ -3019,16 +4472,59 @@ export function InvestmentsPage() {
                     <div className="mobile-list-main">
                       <div className="mobile-list-title">
                         <span className="holding-ticker">CASH</span>{' '}
-                        <span style={{ fontWeight: 500 }}>{acct.name}</span>
+                        <Link
+                          to={buildAccountsHref({ accountId: acct.id })}
+                          className="holding-ticker-link"
+                          style={{ fontWeight: 500 }}
+                        >
+                          {acct.name}
+                        </Link>
                       </div>
                       <div className="mobile-list-subtitle">
-                        {getSubtypeLabel(acct.subtype)} · {acct.currency} uninvested cash
+                        {getSubtypeLabel(acct.subtype)} · {acct.currency} uninvested cash ·{' '}
+                        <Link
+                          to={buildTransactionsHref({ accountId: acct.id })}
+                          className="inline-jump-link"
+                        >
+                          Transactions ↗
+                        </Link>
                       </div>
                     </div>
                     <div className="mobile-list-amount">
                       <div style={{ fontWeight: 600 }}>
                         <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
                       </div>
+                    </div>
+                  </div>
+                  <div className="mobile-list-bottom">
+                    <div className="mobile-list-meta">
+                      {acct.currency === 'USD' ? (
+                        <Link to={buildSettingsHref({ section: 'fx' })} className="inline-jump-link">
+                          FX {data.fxRate.toFixed(4)} ↗
+                        </Link>
+                      ) : (
+                        <span>CAD Cash</span>
+                      )}
+                    </div>
+                    <div className="mobile-list-actions">
+                      {acct.cashBalanceCad > 0 ? (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          onClick={() => jumpToRebalance(acct.id, undefined, acct.cashBalanceCad)}
+                        >
+                          Deploy
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() =>
+                          openAddHoldingModal({ id: acct.id, currency: acct.currency })
+                        }
+                      >
+                        + Holding
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -3038,7 +4534,7 @@ export function InvestmentsPage() {
 
           {/* Target Allocation & Rebalancing Calculator */}
           {hasHoldings && liveRebalancePlan ? (
-            <section className="card">
+            <section id="rebalance-section" className="card">
               <div className="card-header chart-card-header">
                 <div>
                   <h2 className="card-title">Target Allocation &amp; Rebalancing Calculator</h2>
@@ -3052,10 +4548,14 @@ export function InvestmentsPage() {
                     <select
                       className="select select-sm rebalance-account-select"
                       aria-label="Scope rebalance to account"
-                      value={rebalanceAccountId}
+                      value={effectiveRebalanceAccountId}
                       onChange={(e) => {
-                        setRebalanceAccountId(e.target.value);
+                        const nextId = e.target.value;
                         setServerRebalancePlan(null);
+                        updateUrlParams((next) => {
+                          if (nextId === 'ALL') next.delete('rebalanceAccountId');
+                          else next.set('rebalanceAccountId', nextId);
+                        });
                       }}
                     >
                       <option value="ALL">All Accounts</option>
@@ -3129,8 +4629,14 @@ export function InvestmentsPage() {
                           className="input input-sm tabular-nums"
                           value={contributionInput}
                           onChange={(e) => {
-                            setContributionInput(e.target.value);
+                            const val = e.target.value;
+                            lastSyncedContribRef.current = val;
+                            setContributionInput(val);
                             setServerRebalancePlan(null);
+                            updateUrlParams((next) => {
+                              if (!val || val === '1000') next.delete('rebalanceContribution');
+                              else next.set('rebalanceContribution', val);
+                            });
                           }}
                         />
                         <span className="input-group-addon">CAD</span>
@@ -3146,24 +4652,35 @@ export function InvestmentsPage() {
                             Number(contributionInput) === preset ? 'btn-secondary' : 'btn-ghost'
                           }`}
                           onClick={() => {
-                            setContributionInput(String(preset));
+                            const val = String(preset);
+                            lastSyncedContribRef.current = val;
+                            setContributionInput(val);
                             setServerRebalancePlan(null);
+                            updateUrlParams((next) => {
+                              if (preset === 1000) next.delete('rebalanceContribution');
+                              else next.set('rebalanceContribution', val);
+                            });
                           }}
                         >
                           <MoneyText amount={preset} currency="CAD" decimals={0} />
                         </button>
                       ))}
-                      {data.totalCashCad > 0 ? (
+                      {scopedCashCad > 0 ? (
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={() => {
-                            setContributionInput(String(Math.round(data.totalCashCad)));
+                            const val = String(Math.round(scopedCashCad));
+                            lastSyncedContribRef.current = val;
+                            setContributionInput(val);
                             setServerRebalancePlan(null);
+                            updateUrlParams((next) => {
+                              next.set('rebalanceContribution', val);
+                            });
                           }}
                         >
                           <span>
-                            Use Cash (<MoneyText amount={data.totalCashCad} currency="CAD" decimals={0} />)
+                            Use Cash (<MoneyText amount={scopedCashCad} currency="CAD" decimals={0} />)
                           </span>
                         </button>
                       ) : null}
@@ -3176,9 +4693,12 @@ export function InvestmentsPage() {
                         ariaLabel="Rebalance mode"
                         options={REBALANCE_MODE_OPTIONS}
                         value={rebalanceMode}
-                        onChange={(next) => {
-                          setRebalanceMode(next);
+                        onChange={(nextMode) => {
                           setServerRebalancePlan(null);
+                          updateUrlParams((next) => {
+                            if (nextMode === 'buy_only') next.delete('rebalanceMode');
+                            else next.set('rebalanceMode', nextMode);
+                          });
                         }}
                       />
                     </div>
@@ -3211,6 +4731,28 @@ export function InvestmentsPage() {
                   </div>
                 </div>
 
+                {rebalanceRoomWarning ? (
+                  <div className="rebalance-room-warning" role="alert">
+                    <span>
+                      New contribution exceeds remaining {rebalanceRoomWarning.label} room (
+                      {formatCurrency(Math.max(0, rebalanceRoomWarning.remainingRoom), 'CAD')} left;{' '}
+                      {formatCurrency(rebalanceRoomWarning.excessCad, 'CAD')} over). If deploying cash
+                      already inside this account, no new contribution room is used.
+                    </span>
+                    <button
+                      type="button"
+                      className="inline-jump-link"
+                      onClick={() =>
+                        jumpToLowerTab('contribution', {
+                          scrollTargetId: `contribution-room-card-${rebalanceRoomWarning.accountType}`,
+                        })
+                      }
+                    >
+                      Check {rebalanceRoomWarning.label} Room →
+                    </button>
+                  </div>
+                ) : null}
+
                 <div className="table-wrap">
                   <table className="data-table">
                     <thead>
@@ -3239,12 +4781,46 @@ export function InvestmentsPage() {
                             : s.driftPct < -0.5
                               ? 'text-positive'
                               : 'text-muted';
+                        const { planBadge, alertBadge } = getSymbolPlanAlertMeta(
+                          s.symbol,
+                          s.currentPrice,
+                          s.currency,
+                          plansBySymbol,
+                          alertsBySymbol,
+                        );
 
                         return (
-                          <tr key={s.symbol}>
+                          <tr
+                            key={s.symbol}
+                            id={`rebalance-row-${s.symbol.trim().toUpperCase()}`}
+                          >
                             <td>
                               <div className="holding-symbol-cell">
-                                <span className="holding-ticker">{s.symbol}</span>
+                                <span className="holding-ticker-line">
+                                  <Link
+                                    to={buildStocksHref({ symbol: s.symbol })}
+                                    className="holding-ticker holding-ticker-link"
+                                    title={`Open ${s.symbol} in Stocks`}
+                                  >
+                                    {s.symbol}
+                                  </Link>
+                                  {planBadge ? (
+                                    <StatusBadge
+                                      tone={planBadge.tone}
+                                      label={planBadge.label}
+                                      to={buildStocksHref({ symbol: s.symbol, tab: 'plan' })}
+                                      title={`View ${s.symbol} plan targets`}
+                                    />
+                                  ) : null}
+                                  {alertBadge ? (
+                                    <StatusBadge
+                                      tone={alertBadge.tone}
+                                      label={alertBadge.label}
+                                      to={buildStocksHref({ symbol: s.symbol, tab: 'plan' })}
+                                      title={`View ${s.symbol} price alerts`}
+                                    />
+                                  ) : null}
+                                </span>
                                 <span className="holding-meta-line">
                                   {s.name} ·{' '}
                                   <MoneyText amount={s.currentPrice} currency={s.currency} />{' '}
@@ -3287,7 +4863,12 @@ export function InvestmentsPage() {
                             </td>
                             <td>
                               {isTargetSumValid ? (
-                                <StatusBadge tone={badgeTone} label={s.action.toUpperCase()} />
+                                <StatusBadge
+                                  tone={badgeTone}
+                                  label={s.action.toUpperCase()}
+                                  to={buildStocksHref({ symbol: s.symbol, tab: 'plan' })}
+                                  title={`Open ${s.symbol} plan & targets in Stocks`}
+                                />
                               ) : (
                                 <span className="text-muted">—</span>
                               )}
@@ -3372,7 +4953,7 @@ export function InvestmentsPage() {
           ) : null}
 
           {/* Lower Tabbed Section: Dividend Tracker | Contribution Room | Activity Log */}
-          <section className="card">
+          <section id="lower-section" className="card">
             <div className="card-header investments-lower-header">
               <div className="investments-lower-tabs" role="tablist" aria-label="Portfolio details tabs">
                 <button
@@ -3380,7 +4961,12 @@ export function InvestmentsPage() {
                   role="tab"
                   aria-selected={lowerTab === 'dividends'}
                   className={`lower-tab-btn${lowerTab === 'dividends' ? ' is-active' : ''}`}
-                  onClick={() => setLowerTab('dividends')}
+                  onClick={() => {
+                    skipNextTabScrollRef.current = true;
+                    updateUrlParams((next) => {
+                      next.delete('tab');
+                    });
+                  }}
                 >
                   Dividend Tracker
                 </button>
@@ -3389,7 +4975,12 @@ export function InvestmentsPage() {
                   role="tab"
                   aria-selected={lowerTab === 'contribution'}
                   className={`lower-tab-btn${lowerTab === 'contribution' ? ' is-active' : ''}`}
-                  onClick={() => setLowerTab('contribution')}
+                  onClick={() => {
+                    skipNextTabScrollRef.current = true;
+                    updateUrlParams((next) => {
+                      next.set('tab', 'contribution');
+                    });
+                  }}
                 >
                   Contribution Room
                 </button>
@@ -3398,7 +4989,12 @@ export function InvestmentsPage() {
                   role="tab"
                   aria-selected={lowerTab === 'activity'}
                   className={`lower-tab-btn${lowerTab === 'activity' ? ' is-active' : ''}`}
-                  onClick={() => setLowerTab('activity')}
+                  onClick={() => {
+                    skipNextTabScrollRef.current = true;
+                    updateUrlParams((next) => {
+                      next.set('tab', 'activity');
+                    });
+                  }}
                 >
                   Activity Log
                   <span className="lower-tab-count tabular-nums">{data.activities.length}</span>
@@ -3426,15 +5022,39 @@ export function InvestmentsPage() {
               <div className="card-body dividend-layout">
                 <div>
                   <div className="dividend-metrics-grid">
-                    <div className="dividend-stat-box">
+                    <div
+                      className="dividend-stat-box dividend-stat-box--interactive"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => jumpToActivity({ type: 'dividend' })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          jumpToActivity({ type: 'dividend' });
+                        }
+                      }}
+                      title="Filter Activity Log to dividends"
+                    >
                       <span className="micro-label">YTD Dividends</span>
                       <div className="dividend-stat-value">
                         <MoneyText amount={dividendSummary.ytdDividendsCad} currency="CAD" />
                       </div>
-                      <span className="dividend-stat-note">Recorded distributions YTD</span>
+                      <span className="dividend-stat-note">Recorded distributions YTD ↗</span>
                     </div>
 
-                    <div className="dividend-stat-box">
+                    <div
+                      className="dividend-stat-box dividend-stat-box--interactive"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => jumpToActivity({ type: 'dividend' })}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          jumpToActivity({ type: 'dividend' });
+                        }
+                      }}
+                      title="Filter Activity Log to dividends"
+                    >
                       <span className="micro-label">Trailing 12 Months</span>
                       <div className="dividend-stat-value">
                         <MoneyText amount={dividendSummary.trailing12mDividendsCad} currency="CAD" />
@@ -3444,8 +5064,31 @@ export function InvestmentsPage() {
                       </span>
                     </div>
 
-                    <div className="dividend-stat-box">
-                      <span className="micro-label">Forward Annual Est.</span>
+                    <div
+                      className="dividend-stat-box dividend-stat-box--interactive"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => scrollAndFlash('dividend-holdings-table')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          scrollAndFlash('dividend-holdings-table');
+                        }
+                      }}
+                      title="View per-holding dividend schedule"
+                    >
+                      <div className="row-between">
+                        <span className="micro-label">Forward Annual Est.</span>
+                        <Link
+                          to={buildPlannerHref()}
+                          className="inline-jump-link"
+                          data-no-blur-gate="true"
+                          onClick={(e) => e.stopPropagation()}
+                          title="Model retirement cashflow in Planner"
+                        >
+                          Planner ↗
+                        </Link>
+                      </div>
                       <div className="dividend-stat-value">
                         <MoneyText amount={dividendSummary.estimatedAnnualDividendCad} currency="CAD" />
                       </div>
@@ -3454,7 +5097,19 @@ export function InvestmentsPage() {
                       </span>
                     </div>
 
-                    <div className="dividend-stat-box">
+                    <div
+                      className="dividend-stat-box dividend-stat-box--interactive"
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => scrollAndFlash('dividend-holdings-table')}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          scrollAndFlash('dividend-holdings-table');
+                        }
+                      }}
+                      title="View per-holding dividend yields"
+                    >
                       <span className="micro-label">Forward Yield</span>
                       <div className="dividend-stat-value tabular-nums">
                         {formatPct(dividendSummary.portfolioYieldPct, false, 2)}
@@ -3464,7 +5119,7 @@ export function InvestmentsPage() {
                   </div>
 
                   {dividendHoldings.length > 0 ? (
-                    <div className="dividend-holdings-wrap">
+                    <div id="dividend-holdings-table" className="dividend-holdings-wrap">
                       <div className="micro-label" style={{ marginBottom: 8 }}>
                         Per-Holding Dividend Yield &amp; Annual Payout
                       </div>
@@ -3473,9 +5128,11 @@ export function InvestmentsPage() {
                           <thead>
                             <tr>
                               <th>Symbol</th>
+                              <th>Account</th>
                               <th className="num">Annual / Share</th>
                               <th className="num">Yield</th>
                               <th className="num">Est. Annual (CAD)</th>
+                              <th className="num">Actions</th>
                             </tr>
                           </thead>
                           <tbody>
@@ -3483,10 +5140,19 @@ export function InvestmentsPage() {
                               <tr key={h.id}>
                                 <td>
                                   <Link
-                                    to={`/stocks?symbol=${encodeURIComponent(h.symbol)}`}
+                                    to={buildStocksHref({ symbol: h.symbol })}
                                     className="holding-ticker holding-ticker-link"
                                   >
                                     {h.symbol}
+                                  </Link>
+                                </td>
+                                <td>
+                                  <Link
+                                    to={buildAccountsHref({ accountId: h.accountId })}
+                                    className="inline-jump-link"
+                                    title={`Open ${h.accountName} in Accounts`}
+                                  >
+                                    {h.accountName}
                                   </Link>
                                 </td>
                                 <td className="num">
@@ -3504,6 +5170,32 @@ export function InvestmentsPage() {
                                 <td className="num">
                                   <MoneyText amount={h.estimatedAnnualDividendCad} currency="CAD" />
                                 </td>
+                                <td className="num">
+                                  <div className="table-row-actions">
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() => openEditHoldingModal(h)}
+                                      title={`Edit ${h.symbol} annual dividend per share`}
+                                    >
+                                      Edit
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() =>
+                                        jumpToActivity({
+                                          type: 'dividend',
+                                          search: h.symbol,
+                                          accountId: h.accountId,
+                                        })
+                                      }
+                                      title={`View ${h.symbol} dividend payouts`}
+                                    >
+                                      History
+                                    </button>
+                                  </div>
+                                </td>
                               </tr>
                             ))}
                           </tbody>
@@ -3519,10 +5211,44 @@ export function InvestmentsPage() {
                       </div>
                       <div className="list-rows">
                         {recentDividends.map((act) => (
-                          <div key={act.id} className="list-row">
+                          <div
+                            key={act.id}
+                            className="list-row list-row--interactive"
+                            role="button"
+                            tabIndex={0}
+                            onClick={() =>
+                              jumpToActivity({
+                                type: 'dividend',
+                                search: act.symbol ?? undefined,
+                                accountId: act.accountId,
+                              })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                jumpToActivity({
+                                  type: 'dividend',
+                                  search: act.symbol ?? undefined,
+                                  accountId: act.accountId,
+                                });
+                              }
+                            }}
+                            title="Inspect in Activity Log"
+                          >
                             <div className="stack-xs">
                               <span style={{ fontWeight: 500, fontSize: '0.84375rem' }}>
-                                {act.symbol ?? 'Dividend'} · {formatDate(act.date, 'medium')}
+                                {act.symbol ? (
+                                  <Link
+                                    to={buildStocksHref({ symbol: act.symbol })}
+                                    className="holding-ticker holding-ticker-link"
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    {act.symbol}
+                                  </Link>
+                                ) : (
+                                  'Dividend'
+                                )}{' '}
+                                · {formatDate(act.date, 'medium')}
                               </span>
                               <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
                                 {act.description}
@@ -3546,7 +5272,7 @@ export function InvestmentsPage() {
                   <div className="row-between" style={{ marginBottom: 12 }}>
                     <span className="micro-label">Monthly Dividend Cashflow (CAD)</span>
                     <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
-                      {dividendSummary.monthlyDividends.length} months tracked
+                      {dividendSummary.monthlyDividends.length} months tracked · click bar for log
                     </span>
                   </div>
 
@@ -3555,6 +5281,22 @@ export function InvestmentsPage() {
                       compact
                       title="No dividend distributions recorded yet"
                       description="Import brokerage activity CSVs or sync SnapTrade to plot historical monthly dividend cashflows."
+                      action={
+                        <Link
+                          to={buildAccountsHref({ tab: 'import' })}
+                          className="btn btn-primary btn-sm"
+                        >
+                          Import NBDB CSV
+                        </Link>
+                      }
+                      secondaryAction={
+                        <Link
+                          to={buildAccountsHref({ tab: 'sync' })}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          Sync SnapTrade
+                        </Link>
+                      }
                     />
                   ) : (
                     <div className="dividend-chart-wrap">
@@ -3595,6 +5337,17 @@ export function InvestmentsPage() {
                             radius={[5, 5, 0, 0]}
                             maxBarSize={38}
                             isAnimationActive={false}
+                            style={{ cursor: 'pointer' }}
+                            onClick={(barItem) => {
+                              const rec = barItem as unknown as {
+                                month?: string;
+                                payload?: { month?: string };
+                              };
+                              const month = rec?.month ?? rec?.payload?.month;
+                              if (month && /^\d{4}-\d{2}$/.test(month)) {
+                                jumpToActivity({ type: 'dividend', month });
+                              }
+                            }}
                           />
                           <Brush
                             dataKey="month"
@@ -3612,28 +5365,68 @@ export function InvestmentsPage() {
               </div>
             ) : lowerTab === 'contribution' ? (
               <div className="card-body">
-                <p className="card-subtitle" style={{ marginBottom: 16 }}>
-                  {contributionRoom?.taxYear ?? 2026} Canadian registered account limits. YTD contributions are
-                  auto-summed from deposit entries in your TFSA, RRSP, and FHSA activity logs.
-                </p>
+                <div className="row-between row-wrap" style={{ marginBottom: 16, gap: 8 }}>
+                  <p className="card-subtitle" style={{ margin: 0 }}>
+                    {contributionRoom?.taxYear ?? new Date().getFullYear()} Canadian registered account
+                    limits. YTD contributions are synced with Accounts &amp; Planner.
+                  </p>
+                  <Link
+                    to={buildSettingsHref({ section: 'fhsa' })}
+                    className="inline-jump-link"
+                    title="Configure FHSA eligibility in Settings"
+                  >
+                    FHSA Eligibility in Settings ↗
+                  </Link>
+                </div>
+                {!fhsaEligible ? (
+                  <div className="contribution-fhsa-note">
+                    <span>FHSA room is hidden because FHSA eligibility is turned off in Settings.</span>
+                    <Link to={buildSettingsHref({ section: 'fhsa' })} className="inline-jump-link">
+                      Update FHSA eligibility ↗
+                    </Link>
+                  </div>
+                ) : null}
                 <div className="contribution-room-grid">
-                  {(['tfsa', 'rrsp', 'fhsa'] as const).map((accountType) => {
+                  {visibleRoomTypes.map((accountType) => {
                     const bucket = contributionRoom?.buckets.find((b) => b.accountType === accountType);
                     const draft = contributionDraft[accountType];
                     const annualLimit = Math.max(0, Number(draft.annualLimit) || 0);
                     const carryForward = Math.max(0, Number(draft.carryForwardRoom) || 0);
                     const totalRoom = annualLimit + carryForward;
-                    const ytdContributed = bucket?.ytdContributed ?? 0;
+                    const ytdContributed =
+                      draft.ytdMode === 'manual'
+                        ? Math.max(0, Number(draft.ytdContributions) || 0)
+                        : (bucket?.ytdContributed ?? 0);
                     const remainingRoom = totalRoom - ytdContributed;
                     const utilPct =
                       totalRoom > 0 ? Math.min(100, (ytdContributed / totalRoom) * 100) : 0;
                     const isOver = remainingRoom < 0;
                     const label = accountType.toUpperCase();
+                    const matchingAccountId =
+                      bucket?.accountIds?.[0] ??
+                      data.investmentAccounts.find((a) => a.subtype === accountType)?.id;
 
                     return (
-                      <div key={accountType} className="contribution-room-card">
+                      <div
+                        key={accountType}
+                        id={`contribution-room-card-${accountType}`}
+                        className="contribution-room-card"
+                      >
                         <div className="row-between">
-                          <span className="contribution-room-title">{label}</span>
+                          <button
+                            type="button"
+                            className="contribution-room-title contribution-room-title--btn"
+                            onClick={() => {
+                              updateUrlParams((next) => {
+                                next.delete('accountId');
+                                next.set('accountType', accountType);
+                              });
+                              scrollAndFlash('holdings-section');
+                            }}
+                            title={`Filter holdings by ${label} accounts`}
+                          >
+                            {label}
+                          </button>
                           <StatusBadge
                             tone={isOver ? 'negative' : utilPct >= 90 ? 'warning' : 'positive'}
                             label={
@@ -3652,19 +5445,118 @@ export function InvestmentsPage() {
                         </div>
 
                         <div className="contribution-room-stats">
-                          <div className="contribution-stat-row">
-                            <span>YTD Contributed</span>
+                          <button
+                            type="button"
+                            className="contribution-stat-row contribution-stat-row--interactive"
+                            onClick={() =>
+                              jumpToActivity({
+                                type: 'deposit',
+                                accountId:
+                                  bucket?.accountIds && bucket.accountIds.length === 1
+                                    ? bucket.accountIds[0]
+                                    : undefined,
+                              })
+                            }
+                            title={`View ${label} deposit entries in Activity Log`}
+                          >
+                            <span>YTD Contributed ({draft.ytdMode === 'manual' ? 'Manual' : 'Auto'})</span>
                             <MoneyText amount={ytdContributed} currency="CAD" />
-                          </div>
-                          <div className="contribution-stat-row">
+                          </button>
+                          {(bucket?.ytdWithdrawals ?? 0) > 0 ? (
+                            <div className="contribution-stat-row">
+                              <span>YTD Withdrawals</span>
+                              <MoneyText amount={bucket?.ytdWithdrawals ?? 0} currency="CAD" />
+                            </div>
+                          ) : null}
+                          <Link
+                            to={buildAccountsHref({
+                              section: 'rooms',
+                              room: accountType,
+                              hash: 'registered-rooms',
+                            })}
+                            className="contribution-stat-row contribution-stat-row--interactive contribution-stat-row--link"
+                            title={`Edit ${label} CRA room in Accounts`}
+                          >
                             <span>Total Room</span>
-                            <MoneyText amount={totalRoom} currency="CAD" />
+                            <span>
+                              <MoneyText amount={totalRoom} currency="CAD" /> ↗
+                            </span>
+                          </Link>
+                        </div>
+
+                        <div className="contribution-ytd-mode-row">
+                          <span className="field-label" style={{ margin: 0 }}>
+                            YTD Tracking
+                          </span>
+                          <div className="contribution-ytd-toggle" role="group" aria-label={`${label} YTD mode`}>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${draft.ytdMode === 'auto' ? 'btn-secondary' : 'btn-ghost'}`}
+                              onClick={() =>
+                                setContributionDraft((prev) => ({
+                                  ...prev,
+                                  [accountType]: {
+                                    ...prev[accountType],
+                                    ytdMode: 'auto',
+                                  },
+                                }))
+                              }
+                            >
+                              Auto
+                            </button>
+                            <button
+                              type="button"
+                              className={`btn btn-sm ${draft.ytdMode === 'manual' ? 'btn-secondary' : 'btn-ghost'}`}
+                              onClick={() =>
+                                setContributionDraft((prev) => ({
+                                  ...prev,
+                                  [accountType]: {
+                                    ...prev[accountType],
+                                    ytdMode: 'manual',
+                                  },
+                                }))
+                              }
+                            >
+                              Manual
+                            </button>
                           </div>
                         </div>
 
+                        {draft.ytdMode === 'manual' ? (
+                          <label className="field">
+                            <span className="field-label">Manual YTD Contributed (CAD)</span>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              className="input input-sm tabular-nums"
+                              value={draft.ytdContributions}
+                              onChange={(e) =>
+                                setContributionDraft((prev) => ({
+                                  ...prev,
+                                  [accountType]: {
+                                    ...prev[accountType],
+                                    ytdContributions: e.target.value,
+                                  },
+                                }))
+                              }
+                            />
+                          </label>
+                        ) : (
+                          <span className="text-muted" style={{ fontSize: '0.75rem' }}>
+                            Auto-summed from deposits:{' '}
+                            <MoneyText
+                              amount={bucket?.autoYtdContributions ?? bucket?.ytdContributed ?? 0}
+                              currency="CAD"
+                            />
+                          </span>
+                        )}
+
                         <div className="contribution-room-inputs">
                           <label className="field">
-                            <span className="field-label">{contributionRoom?.taxYear ?? 2026} Limit (CAD)</span>
+                            <span className="field-label">
+                              {contributionRoom?.taxYear ?? new Date().getFullYear()} Limit (CAD)
+                            </span>
                             <input
                               type="number"
                               min="0"
@@ -3702,6 +5594,28 @@ export function InvestmentsPage() {
                             />
                           </label>
                         </div>
+
+                        <div className="contribution-room-footer">
+                          {remainingRoom > 0 ? (
+                            <button
+                              type="button"
+                              className="inline-jump-link"
+                              onClick={() =>
+                                jumpToRebalance(matchingAccountId ?? 'ALL', undefined, remainingRoom)
+                              }
+                            >
+                              Deploy in Rebalancer →
+                            </button>
+                          ) : (
+                            <span />
+                          )}
+                          <Link
+                            to={buildPlannerHref({ focus: 'contributions' })}
+                            className="inline-jump-link"
+                          >
+                            Plan in Planner ↗
+                          </Link>
+                        </div>
                       </div>
                     );
                   })}
@@ -3715,12 +5629,58 @@ export function InvestmentsPage() {
                     <input
                       type="text"
                       className="input input-sm activity-search-input"
-                      placeholder="Search symbol or description…"
+                      placeholder="Search symbol, description, or account…"
                       aria-label="Search investment activities"
                       value={activitySearch}
-                      onChange={(e) => setActivitySearch(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        lastSyncedActivitySearchRef.current = val;
+                        setActivitySearch(val);
+                        updateUrlParams((next) => {
+                          if (val.trim()) next.set('activitySearch', val);
+                          else next.delete('activitySearch');
+                        });
+                      }}
                     />
                   </div>
+
+                  {data.investmentAccounts.length > 1 ? (
+                    <select
+                      className="select select-sm activity-account-select"
+                      aria-label="Filter activities by account"
+                      value={effectiveActivityAccountId}
+                      onChange={(e) => {
+                        const nextId = e.target.value;
+                        updateUrlParams((next) => {
+                          if (nextId === 'ALL') next.delete('activityAccountId');
+                          else next.set('activityAccountId', nextId);
+                        });
+                      }}
+                    >
+                      <option value="ALL">All Accounts</option>
+                      {data.investmentAccounts.map((acct) => (
+                        <option key={acct.id} value={acct.id}>
+                          {acct.name} ({acct.currency})
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+
+                  {activityMonth ? (
+                    <button
+                      type="button"
+                      className="holdings-filter-chip"
+                      onClick={() =>
+                        updateUrlParams((next) => {
+                          next.delete('activityMonth');
+                        })
+                      }
+                      title="Clear month filter"
+                    >
+                      <span>Month: {formatDate(activityMonth, 'month')}</span>
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  ) : null}
 
                   <div className="activity-filter-pills" role="group" aria-label="Filter activities by type">
                     {(
@@ -3729,6 +5689,8 @@ export function InvestmentsPage() {
                         ['buy', 'Buy'],
                         ['sell', 'Sell'],
                         ['dividend', 'Dividend'],
+                        ['interest', 'Interest'],
+                        ['split', 'Split'],
                         ['deposit', 'Deposit'],
                         ['withdrawal', 'Withdrawal'],
                         ['fee', 'Fee'],
@@ -3740,7 +5702,12 @@ export function InvestmentsPage() {
                         className={`btn btn-sm ${
                           activityTypeFilter === value ? 'btn-secondary' : 'btn-ghost'
                         }`}
-                        onClick={() => setActivityTypeFilter(value)}
+                        onClick={() => {
+                          updateUrlParams((next) => {
+                            if (value === 'all') next.delete('activityType');
+                            else next.set('activityType', value);
+                          });
+                        }}
                       >
                         {label}
                       </button>
@@ -3753,6 +5720,29 @@ export function InvestmentsPage() {
                     compact
                     title="No matching investment activities"
                     description="Try clearing the search query or selecting a different activity type."
+                    action={
+                      activitySearch ||
+                      activityTypeFilter !== 'all' ||
+                      effectiveActivityAccountId !== 'ALL' ||
+                      activityMonth ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            lastSyncedActivitySearchRef.current = '';
+                            setActivitySearch('');
+                            updateUrlParams((next) => {
+                              next.delete('activitySearch');
+                              next.delete('activityType');
+                              next.delete('activityAccountId');
+                              next.delete('activityMonth');
+                            });
+                          }}
+                        >
+                          Clear filters
+                        </button>
+                      ) : undefined
+                    }
                   />
                 ) : (
                   <div className="table-wrap">
@@ -3762,6 +5752,7 @@ export function InvestmentsPage() {
                           <th>Date</th>
                           <th>Type</th>
                           <th>Symbol</th>
+                          <th>Account</th>
                           <th>Description</th>
                           <th className="num">Qty</th>
                           <th className="num">Price</th>
@@ -3769,46 +5760,114 @@ export function InvestmentsPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {filteredActivities.map((act) => (
-                          <tr key={act.id}>
-                            <td className="tabular-nums">{formatDate(act.date, 'medium')}</td>
-                            <td>
-                              <span className="activity-type-pill">{act.type}</span>
-                            </td>
-                            <td>
-                              {act.symbol ? (
-                                <Link
-                                  to={`/stocks?symbol=${encodeURIComponent(act.symbol)}`}
-                                  className="holding-ticker holding-ticker-link"
+                        {filteredActivities.map((act) => {
+                          const acctName =
+                            act.accountName ?? accountMapById.get(act.accountId)?.name ?? 'Account';
+                          const ledgerRange =
+                            act.type === 'deposit' || act.type === 'withdrawal'
+                              ? getMonthRangeForDate(act.date)
+                              : null;
+                          return (
+                            <tr key={act.id}>
+                              <td className="tabular-nums">{formatDate(act.date, 'medium')}</td>
+                              <td>
+                                <button
+                                  type="button"
+                                  className="activity-type-pill activity-type-pill--btn"
+                                  onClick={() =>
+                                    updateUrlParams((next) => {
+                                      if (activityTypeFilter === act.type) next.delete('activityType');
+                                      else next.set('activityType', act.type);
+                                    })
+                                  }
+                                  title={`Filter by ${act.type}`}
                                 >
-                                  {act.symbol}
-                                </Link>
-                              ) : (
-                                <span className="text-muted">—</span>
-                              )}
-                            </td>
-                            <td className="activity-desc-cell">{act.description}</td>
-                            <td className="num tabular-nums">
-                              {act.quantity !== null ? formatNumber(act.quantity, act.quantity % 1 === 0 ? 0 : 4) : '—'}
-                            </td>
-                            <td className="num">
-                              {act.price !== null ? (
-                                <MoneyText amount={act.price} currency={act.currency} />
-                              ) : (
-                                <span className="text-muted">—</span>
-                              )}
-                            </td>
-                            <td className="num">
-                              <MoneyText
-                                amount={act.amount}
-                                currency={act.currency}
-                                showCurrencyCode={act.currency === 'USD'}
-                                signed={act.type === 'dividend' || act.type === 'deposit'}
-                                colorize={act.type === 'dividend' || act.type === 'deposit'}
-                              />
-                            </td>
-                          </tr>
-                        ))}
+                                  {act.type}
+                                </button>
+                              </td>
+                              <td>
+                                {act.symbol ? (
+                                  <Link
+                                    to={buildStocksHref({ symbol: act.symbol })}
+                                    className="holding-ticker holding-ticker-link"
+                                  >
+                                    {act.symbol}
+                                  </Link>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </td>
+                              <td>
+                                <span className="activity-account-cell">
+                                  <button
+                                    type="button"
+                                    className="holding-filter-link"
+                                    onClick={() =>
+                                      updateUrlParams((next) => {
+                                        if (effectiveActivityAccountId === act.accountId) {
+                                          next.delete('activityAccountId');
+                                        } else {
+                                          next.set('activityAccountId', act.accountId);
+                                        }
+                                      })
+                                    }
+                                    title={`Filter activities in ${acctName}`}
+                                  >
+                                    {acctName}
+                                  </button>
+                                  <Link
+                                    to={buildAccountsHref({ accountId: act.accountId })}
+                                    className="inline-jump-icon"
+                                    aria-label={`Open ${acctName} in Accounts`}
+                                    title={`Open ${acctName} in Accounts`}
+                                  >
+                                    <ArrowUpRight size={11} aria-hidden="true" />
+                                  </Link>
+                                </span>
+                              </td>
+                              <td className="activity-desc-cell">
+                                <span>{act.description}</span>
+                                {act.type === 'deposit' || act.type === 'withdrawal' ? (
+                                  <>
+                                    {' '}
+                                    <Link
+                                      to={buildTransactionsHref({
+                                        accountId: act.accountId,
+                                        ...(ledgerRange ?? {}),
+                                        includeTransfers: true,
+                                      })}
+                                      className="inline-jump-link"
+                                      title="Match corresponding transfer in Transactions ledger"
+                                    >
+                                      Match in Ledger ↗
+                                    </Link>
+                                  </>
+                                ) : null}
+                              </td>
+                              <td className="num tabular-nums">
+                                {act.quantity !== null
+                                  ? formatNumber(act.quantity, act.quantity % 1 === 0 ? 0 : 4)
+                                  : '—'}
+                              </td>
+                              <td className="num">
+                                {act.price !== null ? (
+                                  <MoneyText amount={act.price} currency={act.currency} />
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </td>
+                              <td className="num">
+                                <MoneyText
+                                  amount={act.amount}
+                                  currency={act.currency}
+                                  showCurrencyCode={act.currency === 'USD'}
+                                  signed={act.type === 'dividend' || act.type === 'deposit'}
+                                  colorize={act.type === 'dividend' || act.type === 'deposit'}
+                                />
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -3816,11 +5875,24 @@ export function InvestmentsPage() {
               </div>
             )}
           </section>
+
+          <CanadianTaxCard
+            workspace={workspace}
+            refreshKey={refreshKey}
+            province={province}
+            investmentAccounts={data.investmentAccounts}
+            taxYear={urlTaxYear}
+            onTaxYearChange={(yr) =>
+              updateUrlParams((next) => {
+                next.set('taxYear', String(yr));
+              })
+            }
+            onJumpToActivity={(opts) => jumpToActivity(opts)}
+          />
         </>
       ) : null}
 
       {/* Add / Edit Holding Modal */}
-      <CanadianTaxCard workspace={workspace} />
 
       <Modal
         open={holdingModalOpen}

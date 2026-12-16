@@ -6,16 +6,23 @@ export interface PageBackButtonProps {
   fallback?: string;
   /** Accessible label override. */
   ariaLabel?: string;
+  /** Tooltip / title override. */
+  title?: string;
 }
 
 export function PageBackButton({
   fallback = '/',
   ariaLabel = 'Go back to previous page',
+  title = 'Back',
 }: PageBackButtonProps) {
   const navigate = useNavigate();
 
   const handleBack = () => {
-    if (window.history.length > 1) {
+    const idx =
+      typeof window !== 'undefined'
+        ? (window.history.state as { idx?: number } | null)?.idx
+        : undefined;
+    if (typeof idx === 'number' && idx > 0) {
       navigate(-1);
     } else {
       navigate(fallback);
@@ -28,7 +35,7 @@ export function PageBackButton({
       className="page-back-btn"
       onClick={handleBack}
       aria-label={ariaLabel}
-      title="Back"
+      title={title}
     >
       <ArrowLeft size={17} />
     </button>

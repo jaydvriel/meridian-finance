@@ -3,6 +3,10 @@ import { cleanMerchantName } from '@shared/analytics/merchantCleaner';
 import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../../db/connection.js';
 import { getEffectiveFxRate } from '../marketDataService.js';
+import {
+  countPendingReviewForAccounts,
+  resolveFxOverrideForWorkspace,
+} from '../plaidService.js';
 import { isOfxContent, parseNbcCsv, parseNbcOfx } from './nbcParser.js';
 import { isNbdbCsvContent, parseNbdbCsv } from './nbdbParser.js';
 import {
@@ -10,7 +14,11 @@ import {
   parseGenericCsv,
   type GenericCsvColumnMapping,
 } from './genericCsvParser.js';
-import type { ImportConfirmRequest, ImportPreviewRequest } from '@shared/types/api';
+import type {
+  ImportConfirmRequest,
+  ImportConfirmResponse,
+  ImportPreviewRequest,
+} from '@shared/types/api';
 import type {
   CategorizationRule,
   Currency,
@@ -551,11 +559,8 @@ export function confirmImport(
   db: DatabaseSync,
   workspace: Workspace,
   req: ImportConfirmRequest,
-): {
-  importedTransactions: number;
-  importedActivities: number;
-  skippedDuplicates: number;
-} {
+  opts?: { fxOverride?: number | null },
+): ImportConfirmResponse {
   const skipDuplicates = req.skipDuplicates ?? true;
   const now = new Date().toISOString();
 
@@ -568,12 +573,21 @@ export function confirmImport(
     throw new Error(`Account ${req.accountId} not found in workspace ${workspace}`);
   }
 
-  const fxRate = getEffectiveFxRate(db).rate;
+  const effectiveFxOverride = resolveFxOverrideForWorkspace(db, workspace, opts?.fxOverride);
+  const fxRate = getEffectiveFxRate(db, effectiveFxOverride).rate;
   const batchId = `imp-${crypto.randomUUID()}`;
 
   let importedTransactions = 0;
   let importedActivities = 0;
   let skippedDuplicates = 0;
+  let minDate: string | null = null;
+  let maxDate: string | null = null;
+
+  const trackDate = (d: string): void => {
+    if (!d) return;
+    if (!minDate || d < minDate) minDate = d;
+    if (!maxDate || d > maxDate) maxDate = d;
+  };
 
   runInTransaction(db, () => {
     if (req.sourceType === 'nbdb_csv') {
@@ -669,6 +683,7 @@ export function confirmImport(
           now,
         );
 
+        trackDate(row.date);
         insertedActivities.push({ ...row, actType });
         importedActivities += 1;
       }
@@ -857,6 +872,7 @@ export function confirmImport(
         cleanMerchantName(row.merchant),
         !isTransfer && (!row.category || row.category === 'Uncategorized') ? 'pending' : 'done',
       );
+      trackDate(row.date);
       importedTransactions += 1;
     }
 
@@ -865,9 +881,15 @@ export function confirmImport(
     }
   });
 
+  const pendingReviewCount = countPendingReviewForAccounts(db, workspace, [req.accountId]);
+
   return {
     importedTransactions,
     importedActivities,
     skippedDuplicates,
+    accountId: req.accountId,
+    importBatchId: batchId,
+    dateRange: minDate && maxDate ? { from: minDate, to: maxDate } : null,
+    pendingReviewCount,
   };
 }

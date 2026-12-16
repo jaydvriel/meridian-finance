@@ -1,6 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
+  ArrowLeftRight,
+  ArrowRight,
+  Building2,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Database,
   Download,
@@ -9,17 +15,21 @@ import {
   Fingerprint,
   HardDrive,
   KeyRound,
+  LineChart,
   Lock,
   LockOpen,
   LogOut,
   Monitor,
   Moon,
   Pencil,
+  PieChart,
+  RefreshCw,
   RotateCcw,
   ShieldCheck,
   Smartphone,
   Sun,
   Trash2,
+  TrendingUp,
   Upload,
   UserPlus,
   Users,
@@ -33,7 +43,12 @@ import type {
   HouseholdSummaryResponse,
   PasskeySummary,
 } from '@shared/types/api';
-import type { BackupPayload, ThemeMode, Workspace } from '@shared/types/finance';
+import type {
+  BackupPayload,
+  ProvinceCode,
+  ThemeMode,
+  Workspace,
+} from '@shared/types/finance';
 import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
 import {
@@ -45,15 +60,83 @@ import {
   PageBackButton,
 } from '../components/ui';
 import { formatDate } from '../utils/format';
+import {
+  buildAccountsHref,
+  buildBudgetHref,
+  buildInvestmentsHref,
+  buildOverviewHref,
+  buildPlannerHref,
+  buildStocksHref,
+  buildTransactionsHref,
+  getMonthRangeForDate,
+  type SettingsHrefOptions,
+} from '../utils/navigation';
 import { usePwaInstall } from '../utils/pwa';
 import './SettingsPage.css';
 
+type SettingsSectionKey = NonNullable<SettingsHrefOptions['section']>;
+
+const VALID_SECTIONS = new Set<SettingsSectionKey>([
+  'remote',
+  'workspace',
+  'preferences',
+  'fx',
+  'fhsa',
+  'profiles',
+  'profile',
+  'household',
+  'security',
+  'audit',
+  'backup',
+  'drive',
+  'hub',
+]);
+
+const CANADIAN_PROVINCES: ReadonlyArray<{ code: ProvinceCode; name: string }> = [
+  { code: 'AB', name: 'Alberta (AB)' },
+  { code: 'BC', name: 'British Columbia (BC)' },
+  { code: 'MB', name: 'Manitoba (MB)' },
+  { code: 'NB', name: 'New Brunswick (NB)' },
+  { code: 'NL', name: 'Newfoundland & Labrador (NL)' },
+  { code: 'NS', name: 'Nova Scotia (NS)' },
+  { code: 'NT', name: 'Northwest Territories (NT)' },
+  { code: 'NU', name: 'Nunavut (NU)' },
+  { code: 'ON', name: 'Ontario (ON)' },
+  { code: 'PE', name: 'Prince Edward Island (PE)' },
+  { code: 'QC', name: 'Quebec (QC)' },
+  { code: 'SK', name: 'Saskatchewan (SK)' },
+  { code: 'YT', name: 'Yukon (YT)' },
+];
+
+function getLocalMonthIso(): string {
+  const now = new Date();
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function stepMonthIso(ym: string, delta: number): string {
+  const match = /^(\d{4})-(\d{2})$/.exec(ym);
+  if (!match) return getLocalMonthIso();
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const total = year * 12 + (month - 1) + delta;
+  const nextYear = Math.floor(total / 12);
+  const nextMonth = (((total % 12) + 12) % 12) + 1;
+  return `${nextYear}-${String(nextMonth).padStart(2, '0')}`;
+}
+
+function formatWorkspaceLabel(ws: string | null | undefined): 'Demo' | 'Live' {
+  if (ws === 'demo') return 'Demo';
+  return 'Live';
+}
+
 function formatFxSource(source: string | undefined): string {
   switch (source) {
+    case 'manual':
     case 'manual_override':
       return 'Manual Override';
     case 'bank_of_canada':
       return 'Bank of Canada (Auto)';
+    case 'fallback':
     case 'seed':
       return 'Default / Cached BoC Rate';
     default:
@@ -83,6 +166,7 @@ export function SettingsPage() {
     theme,
     privacyBlur,
     fxRate,
+    province,
     pinEnabled,
     authMode,
     passwordManagedByEnv,
@@ -94,10 +178,105 @@ export function SettingsPage() {
     switchWorkspace,
     setThemeMode,
     togglePrivacyBlur,
+    updateProvince,
+    bumpRefresh,
     refreshAll,
     logout,
     notify,
   } = useApp();
+
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
+  const sectionParam = searchParams.get('section');
+  const guideParam = searchParams.get('guide');
+
+  const flashTimerRef = useRef<number | null>(null);
+  const scrollTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scrollAndFlashElement = useCallback((elementId: string): boolean => {
+    const el = document.getElementById(elementId);
+    if (!el) return false;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('highlight-flash');
+    void (el as HTMLElement).offsetWidth;
+    el.classList.add('highlight-flash');
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      el.classList.remove('highlight-flash');
+      flashTimerRef.current = null;
+    }, 2100);
+    return true;
+  }, []);
+
+  const resolveSectionTargetId = useCallback(
+    (sectionKey: SettingsSectionKey): string => {
+      if (sectionKey === 'profile') {
+        return currentUser ? 'section-profile' : 'section-profiles';
+      }
+      if (sectionKey === 'household') {
+        return currentUser ? 'section-household' : 'section-profiles';
+      }
+      if (sectionKey === 'audit') {
+        return currentUser?.isAdmin ? 'section-audit' : currentUser ? 'section-profile' : 'section-profiles';
+      }
+      return `section-${sectionKey}`;
+    },
+    [currentUser],
+  );
+
+  const jumpToSection = useCallback(
+    (sectionKey: SettingsSectionKey) => {
+      const next = new URLSearchParams(searchParams);
+      next.set('section', sectionKey);
+      setSearchParams(next, { replace: true });
+      const targetId = resolveSectionTargetId(sectionKey);
+      if (scrollTimerRef.current !== null) {
+        window.clearTimeout(scrollTimerRef.current);
+      }
+      scrollTimerRef.current = window.setTimeout(() => {
+        scrollTimerRef.current = null;
+        scrollAndFlashElement(targetId);
+      }, 45);
+    },
+    [resolveSectionTargetId, scrollAndFlashElement, searchParams, setSearchParams],
+  );
+
+  useEffect(() => {
+    if (!sectionParam || !VALID_SECTIONS.has(sectionParam as SettingsSectionKey)) {
+      return;
+    }
+    const targetId = resolveSectionTargetId(sectionParam as SettingsSectionKey);
+    if (scrollTimerRef.current !== null) {
+      window.clearTimeout(scrollTimerRef.current);
+    }
+    scrollTimerRef.current = window.setTimeout(() => {
+      scrollTimerRef.current = null;
+      scrollAndFlashElement(targetId);
+    }, 60);
+  }, [sectionParam, resolveSectionTargetId, scrollAndFlashElement]);
+
+  const activeSection: SettingsSectionKey | null = useMemo(() => {
+    if (sectionParam && VALID_SECTIONS.has(sectionParam as SettingsSectionKey)) {
+      return sectionParam as SettingsSectionKey;
+    }
+    if (location.hash === '#my-profile-card') return 'profile';
+    if (location.hash === '#household-heading') return 'household';
+    if (location.hash === '#audit-trail-heading') return 'audit';
+    return null;
+  }, [location.hash, sectionParam]);
 
   const [newProfileUsername, setNewProfileUsername] = useState('');
   const [newProfileDisplayName, setNewProfileDisplayName] = useState('');
@@ -175,6 +354,8 @@ export function SettingsPage() {
       });
       setPasskeys((prev) => [res.passkey, ...prev]);
       notify('Face ID / Fingerprint enabled for this device', 'success');
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       if (err instanceof Error && err.name === 'NotAllowedError') {
         setPasskeyError('Biometric enrollment was cancelled.');
@@ -195,43 +376,56 @@ export function SettingsPage() {
       await api.system.deletePasskey(id);
       setPasskeys((prev) => prev.filter((p) => p.id !== id));
       notify('Biometric device removed', 'info');
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to remove device', 'error');
     }
   };
 
   // Shared Household (opt-in summary across family profiles)
+  const [householdMonth, setHouseholdMonth] = useState<string>(() => getLocalMonthIso());
   const [household, setHousehold] = useState<HouseholdSummaryResponse | null>(null);
   const [loadingHousehold, setLoadingHousehold] = useState(false);
   const [togglingHousehold, setTogglingHousehold] = useState(false);
+  const [showAllHouseholdCats, setShowAllHouseholdCats] = useState(false);
 
-  const loadHousehold = async () => {
-    if (!currentUser) {
-      setHousehold(null);
-      return;
-    }
-    setLoadingHousehold(true);
-    try {
-      const res = await api.system.household();
-      setHousehold(res);
-    } catch {
-      // Non-blocking
-    } finally {
-      setLoadingHousehold(false);
-    }
-  };
+  const loadHousehold = useCallback(
+    async (monthOverride?: string) => {
+      if (!currentUser) {
+        setHousehold(null);
+        return;
+      }
+      setLoadingHousehold(true);
+      try {
+        const res = await api.system.household(monthOverride ?? householdMonth);
+        setHousehold(res);
+      } catch {
+        // Non-blocking
+      } finally {
+        setLoadingHousehold(false);
+      }
+    },
+    [currentUser, householdMonth],
+  );
 
   useEffect(() => {
-    void loadHousehold();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.id]);
+    void loadHousehold(householdMonth);
+  }, [loadHousehold, currentUser?.id, householdMonth, refreshKey]);
+
+  const householdRange = useMemo(
+    () => getMonthRangeForDate(household?.month ?? householdMonth),
+    [household?.month, householdMonth],
+  );
 
   const handleToggleHouseholdOptIn = async (nextOptIn: boolean) => {
     if (!currentUser) return;
     setTogglingHousehold(true);
     try {
       await api.system.setHouseholdOptIn(nextOptIn);
-      await loadHousehold();
+      await loadHousehold(householdMonth);
+      await refreshAll({ sync: false });
+      bumpRefresh();
       notify(
         nextOptIn
           ? 'Joined shared household summary.'
@@ -249,28 +443,50 @@ export function SettingsPage() {
   };
 
   // Admin password reset & audit trail
-  const [resetTarget, setResetTarget] = useState<{ id: string; displayName: string; username: string } | null>(null);
+  const [resetTarget, setResetTarget] = useState<{
+    id: string;
+    displayName: string;
+    username: string;
+  } | null>(null);
   const [resetNewPassword, setResetNewPassword] = useState('');
   const [resettingPassword, setResettingPassword] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [auditActorFilter, setAuditActorFilter] = useState('');
+  const [auditLimit, setAuditLimit] = useState(30);
 
-  const loadAuditLogs = async () => {
-    if (!currentUser?.isAdmin) {
-      setAuditLogs([]);
-      return;
-    }
-    try {
-      const res = await api.system.listAuditLogs(30);
-      setAuditLogs(res.logs ?? []);
-    } catch {
-      // Non-blocking
-    }
-  };
+  const loadAuditLogs = useCallback(
+    async (limitOverride?: number) => {
+      if (!currentUser?.isAdmin) {
+        setAuditLogs([]);
+        return;
+      }
+      try {
+        const res = await api.system.listAuditLogs(limitOverride ?? auditLimit);
+        setAuditLogs(res.logs ?? []);
+      } catch {
+        // Non-blocking
+      }
+    },
+    [auditLimit, currentUser?.isAdmin],
+  );
 
   useEffect(() => {
-    void loadAuditLogs();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentUser?.id, currentUser?.isAdmin]);
+    void loadAuditLogs(auditLimit);
+  }, [loadAuditLogs, currentUser?.id, currentUser?.isAdmin, auditLimit, refreshKey]);
+
+  const filteredAuditLogs = useMemo(() => {
+    if (!auditActorFilter) return auditLogs;
+    const targetLower = auditActorFilter.toLowerCase();
+    return auditLogs.filter((entry) => entry.actorUsername.toLowerCase() === targetLower);
+  }, [auditActorFilter, auditLogs]);
+
+  const auditActors = useMemo(() => {
+    const names = new Set<string>();
+    for (const entry of auditLogs) {
+      if (entry.actorUsername) names.add(entry.actorUsername);
+    }
+    return Array.from(names).sort((a, b) => a.localeCompare(b));
+  }, [auditLogs]);
 
   const handleConfirmAdminResetPassword = async () => {
     if (!resetTarget || resetNewPassword.length < 4) return;
@@ -280,7 +496,8 @@ export function SettingsPage() {
       notify(`Password reset for @${resetTarget.username}.`, 'success');
       setResetTarget(null);
       setResetNewPassword('');
-      await loadAuditLogs();
+      await loadAuditLogs(auditLimit);
+      bumpRefresh();
     } catch (err) {
       notify(
         err instanceof Error ? err.message : 'Unable to reset password',
@@ -292,14 +509,25 @@ export function SettingsPage() {
   };
 
   const { isStandalone, isIos, isSecureContext, canPromptInstall, promptInstall } = usePwaInstall();
-  const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(
-    authMode === 'cloud' ? 'cloud' : 'tailscale',
+  const [remoteGuide, setRemoteGuide] = useState<RemoteGuideTab>(() =>
+    guideParam === 'tailscale' || guideParam === 'cloud'
+      ? guideParam
+      : authMode === 'cloud'
+        ? 'cloud'
+        : 'tailscale',
   );
   const [installingPwa, setInstallingPwa] = useState(false);
 
   useEffect(() => {
-    setRemoteGuide(authMode === 'cloud' ? 'cloud' : 'tailscale');
-  }, [authMode]);
+    if (guideParam === 'tailscale' || guideParam === 'cloud') {
+      setRemoteGuide(guideParam);
+    } else {
+      setRemoteGuide(authMode === 'cloud' ? 'cloud' : 'tailscale');
+    }
+  }, [authMode, guideParam]);
+
+  // Province Preference State
+  const [savingProvince, setSavingProvince] = useState(false);
 
   // Demo Reset State
   const [resetModalOpen, setResetModalOpen] = useState(false);
@@ -336,6 +564,7 @@ export function SettingsPage() {
     null,
   );
   const [loadingDriveBackup, setLoadingDriveBackup] = useState(true);
+  const [refreshingDriveStatus, setRefreshingDriveStatus] = useState(false);
   const [runningDriveBackup, setRunningDriveBackup] = useState(false);
 
   useEffect(() => {
@@ -396,15 +625,36 @@ export function SettingsPage() {
       const res = await api.system.resetDemo();
       setResetReceipt(res.counts);
       setResetModalOpen(false);
-      notify(
-        `Demo workspace restored (${res.counts.accounts} accounts, ${res.counts.transactions} transactions, ${res.counts.holdings} holdings)`,
-        'success',
-      );
-      await refreshAll();
+      notify({
+        message: `Demo workspace restored (${res.counts.accounts} accounts, ${res.counts.transactions} transactions, ${res.counts.holdings} holdings)`,
+        tone: 'success',
+        actionLabel: 'Open Overview',
+        actionTo: buildOverviewHref(),
+      });
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to reset demo data', 'error');
     } finally {
       setResettingDemo(false);
+    }
+  };
+
+  const handleProvinceChange = async (nextProvince: ProvinceCode) => {
+    setSavingProvince(true);
+    try {
+      await updateProvince(nextProvince);
+      bumpRefresh();
+      notify({
+        message: `Default tax & pension province set to ${nextProvince}`,
+        tone: 'success',
+        actionLabel: 'Open Salary Studio',
+        actionTo: buildBudgetHref({ tab: 'salary' }),
+      });
+    } catch {
+      // updateProvince already displays error toast
+    } finally {
+      setSavingProvince(false);
     }
   };
 
@@ -418,8 +668,14 @@ export function SettingsPage() {
     setSavingFx(true);
     try {
       await api.system.patchPreferences({ fxOverride: num });
-      notify(`USD/CAD override set to ${num.toFixed(4)}`, 'success');
-      await refreshAll();
+      notify({
+        message: `USD/CAD override set to ${num.toFixed(4)}`,
+        tone: 'success',
+        actionLabel: 'View USD Holdings',
+        actionTo: buildInvestmentsHref({ currency: 'USD' }),
+      });
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to update FX override', 'error');
     } finally {
@@ -432,8 +688,14 @@ export function SettingsPage() {
     try {
       await api.system.patchPreferences({ fxOverride: null });
       setFxOverrideInput('');
-      notify('Cleared FX override, using automatic Bank of Canada rate', 'info');
-      await refreshAll();
+      notify({
+        message: 'Cleared FX override, using automatic Bank of Canada rate',
+        tone: 'info',
+        actionLabel: 'View USD Holdings',
+        actionTo: buildInvestmentsHref({ currency: 'USD' }),
+      });
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to clear FX override', 'error');
     } finally {
@@ -448,13 +710,24 @@ export function SettingsPage() {
     setSavingFhsa(true);
     try {
       await api.system.patchPreferences({ fhsaEligible: nextEligible });
-      notify(
-        nextEligible
+      notify({
+        message: nextEligible
           ? 'FHSA eligibility updated: Admissible (FHSA room & recommendations enabled)'
           : 'FHSA eligibility updated: Not admissible (FHSA hidden from recommendations)',
-        'info',
-      );
-      await refreshAll();
+        tone: 'info',
+        ...(nextEligible
+          ? {
+              actionLabel: 'Configure FHSA Room',
+              actionTo: buildAccountsHref({
+                section: 'rooms',
+                room: 'fhsa',
+                hash: 'registered-rooms',
+              }),
+            }
+          : {}),
+      });
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to update FHSA eligibility', 'error');
     } finally {
@@ -508,7 +781,8 @@ export function SettingsPage() {
             : 'Local vault PIN lock enabled',
         'success',
       );
-      await refreshAll();
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to update security credential';
       setPinError(msg);
@@ -531,7 +805,8 @@ export function SettingsPage() {
       await api.system.disablePin({ pin: disablePinInput.trim() });
       setDisablePinInput('');
       notify('Local PIN lock disabled', 'info');
-      await refreshAll();
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to disable PIN';
       setPinError(msg);
@@ -557,7 +832,7 @@ export function SettingsPage() {
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
-      notify(`Exported ${exportWorkspace} JSON backup`, 'success');
+      notify(`Exported ${formatWorkspaceLabel(exportWorkspace)} JSON backup`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to export backup', 'error');
     } finally {
@@ -602,11 +877,14 @@ export function SettingsPage() {
       });
       setRestoreReceipt(res);
       setConfirmRestoreModalOpen(false);
-      notify(
-        `Restored into ${res.workspace}: ${res.imported.accounts} accounts, ${res.imported.transactions} transactions, ${res.imported.holdings} holdings`,
-        'success',
-      );
-      await refreshAll();
+      notify({
+        message: `Restored into ${formatWorkspaceLabel(res.workspace)}: ${res.imported.accounts} accounts, ${res.imported.transactions} transactions, ${res.imported.holdings} holdings`,
+        tone: 'success',
+        actionLabel: 'Open Overview',
+        actionTo: buildOverviewHref(),
+      });
+      await refreshAll({ sync: false });
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Backup restore failed', 'error');
     } finally {
@@ -623,6 +901,26 @@ export function SettingsPage() {
     }
   };
 
+  const handleRefreshDriveStatus = async () => {
+    setRefreshingDriveStatus(true);
+    try {
+      const next = await api.system.driveBackupStatus();
+      setDriveBackupStatus(next);
+      notify(
+        next.driveMounted
+          ? 'External backup drive status refreshed (Connected)'
+          : next.configured
+            ? 'External backup drive status refreshed (Unplugged)'
+            : 'External backup drive not configured',
+        'info',
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to refresh drive status', 'error');
+    } finally {
+      setRefreshingDriveStatus(false);
+    }
+  };
+
   const handleRunDriveBackup = async () => {
     setRunningDriveBackup(true);
     try {
@@ -633,6 +931,7 @@ export function SettingsPage() {
           `Saved SQLite snapshot ${res.fileName ?? ''} to external drive`,
           'success',
         );
+        bumpRefresh();
       } else if (res.reason === 'DRIVE_NOT_MOUNTED') {
         notify('External backup drive is currently unplugged or unavailable.', 'warning');
       } else if (res.reason === 'NOT_CONFIGURED') {
@@ -660,6 +959,30 @@ export function SettingsPage() {
     { value: 'cloud', label: '24/7 Cloud (Fly / Railway)' },
   ];
 
+  const quickJumpSections = useMemo(() => {
+    const items: Array<{ key: SettingsSectionKey; label: string }> = [
+      { key: 'remote', label: 'Remote & PWA' },
+      { key: 'workspace', label: 'Workspace' },
+      { key: 'preferences', label: 'Preferences' },
+      { key: 'fx', label: 'FX Rate' },
+      { key: 'fhsa', label: 'FHSA' },
+      { key: 'profiles', label: 'Profiles' },
+    ];
+    if (currentUser) {
+      items.push({ key: 'profile', label: 'My Profile' });
+      items.push({ key: 'household', label: 'Household' });
+      if (currentUser.isAdmin) {
+        items.push({ key: 'audit', label: 'Audit Trail' });
+      }
+    } else {
+      items.push({ key: 'security', label: 'Security & PIN' });
+    }
+    items.push({ key: 'backup', label: 'Backup' });
+    items.push({ key: 'drive', label: 'Drive Backup' });
+    items.push({ key: 'hub', label: 'Module Hub' });
+    return items;
+  }, [currentUser]);
+
   return (
     <div className="stack-lg">
       <div className="page-header">
@@ -675,9 +998,23 @@ export function SettingsPage() {
         </div>
       </div>
 
+      {/* Quick-Jump Section Strip */}
+      <nav className="settings-jump-strip" aria-label="Settings quick jump">
+        {quickJumpSections.map((item) => (
+          <button
+            key={item.key}
+            type="button"
+            className={`settings-jump-pill${activeSection === item.key ? ' is-active' : ''}`}
+            onClick={() => jumpToSection(item.key)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </nav>
+
       <div className="grid-2">
         {/* Phone App & Remote Access Card */}
-        <section className="card settings-card-wide">
+        <section id="section-remote" className="card settings-card-wide settings-anchor-target">
           <div className="card-header">
             <div>
               <h2 className="card-title">Phone App &amp; Remote Access</h2>
@@ -763,11 +1100,23 @@ export function SettingsPage() {
                     />
                   </div>
                   <p className="settings-info-tile-desc">
-                    {isCloudAuth
-                      ? 'Mandatory owner password + Secure HttpOnly cookie + rate limiting on every session.'
-                      : pinEnabled
-                        ? 'Local PIN lock is protecting your API routes across localhost, LAN, and Tailscale.'
-                        : 'Local PIN lock is currently off. Set a PIN below before opening Meridian on LAN or Tailscale.'}
+                    {isCloudAuth ? (
+                      'Mandatory owner password + Secure HttpOnly cookie + rate limiting on every session.'
+                    ) : pinEnabled ? (
+                      'Local PIN lock is protecting your API routes across localhost, LAN, and Tailscale.'
+                    ) : (
+                      <>
+                        Local PIN lock is currently off.{' '}
+                        <button
+                          type="button"
+                          className="settings-inline-link-btn"
+                          onClick={() => jumpToSection('security')}
+                        >
+                          Set a PIN below
+                        </button>{' '}
+                        before opening Meridian on LAN or Tailscale.
+                      </>
+                    )}
                   </p>
                 </div>
 
@@ -875,9 +1224,15 @@ export function SettingsPage() {
                     <li className="settings-step-item">
                       <span className="settings-step-num">1</span>
                       <span>
-                        Set a Local PIN below, then run{' '}
-                        <code className="settings-inline-code">npm run start:lan</code> on your
-                        computer.
+                        <button
+                          type="button"
+                          className="settings-inline-link-btn"
+                          onClick={() => jumpToSection('security')}
+                        >
+                          Set a Local PIN below
+                        </button>
+                        , then run <code className="settings-inline-code">npm run start:lan</code> on
+                        your computer.
                       </span>
                     </li>
                     <li className="settings-step-item">
@@ -948,7 +1303,7 @@ export function SettingsPage() {
         </section>
 
         {/* Workspace Mode Card */}
-        <section className="card">
+        <section id="section-workspace" className="card settings-anchor-target">
           <div className="card-header">
             <div>
               <h2 className="card-title">Workspace Mode</h2>
@@ -1018,22 +1373,34 @@ export function SettingsPage() {
 
             {resetReceipt ? (
               <div className="settings-receipt-box">
-                Demo dataset restored: <strong className="tabular-nums">{resetReceipt.accounts}</strong>{' '}
-                accounts, <strong className="tabular-nums">{resetReceipt.transactions}</strong>{' '}
-                transactions, and{' '}
-                <strong className="tabular-nums">{resetReceipt.holdings}</strong> holdings.
+                Demo dataset restored:{' '}
+                <Link
+                  to={buildAccountsHref({ tab: 'accounts' })}
+                  className="settings-receipt-link"
+                >
+                  <strong className="tabular-nums">{resetReceipt.accounts}</strong> accounts
+                </Link>
+                ,{' '}
+                <Link to={buildTransactionsHref()} className="settings-receipt-link">
+                  <strong className="tabular-nums">{resetReceipt.transactions}</strong> transactions
+                </Link>
+                , and{' '}
+                <Link to={buildInvestmentsHref()} className="settings-receipt-link">
+                  <strong className="tabular-nums">{resetReceipt.holdings}</strong> holdings
+                </Link>
+                .
               </div>
             ) : null}
           </div>
         </section>
 
         {/* Appearance, Privacy & FX Rate Card */}
-        <section className="card">
+        <section id="section-preferences" className="card settings-anchor-target">
           <div className="card-header">
             <div>
-              <h2 className="card-title">Appearance, Privacy &amp; FX</h2>
+              <h2 className="card-title">General Preferences, Privacy &amp; FX</h2>
               <p className="card-subtitle">
-                Theme preference, Privacy Blur default, and USD/CAD conversion rate
+                Theme, Privacy Blur, Canadian tax province, USD/CAD rate, and FHSA eligibility
               </p>
             </div>
           </div>
@@ -1071,8 +1438,7 @@ export function SettingsPage() {
                 <div className="settings-toggle-copy">
                   <span className="settings-toggle-label">Privacy Blur Default</span>
                   <span className="settings-toggle-hint">
-                    Blurs headline numbers on dashboard tiles. Hover over any tile to reveal its
-                    value.
+                    Blurs headline numbers on dashboard tiles. Hover or tap once to reveal values.
                   </span>
                 </div>
                 <button
@@ -1089,7 +1455,58 @@ export function SettingsPage() {
 
             <hr className="section-divider" />
 
-            <form onSubmit={handleSaveFxOverride} className="stack-sm">
+            <div className="stack-sm">
+              <div className="row-between row-wrap">
+                <label htmlFor="settings-province-select" className="micro-label">
+                  Province / Territory (Tax &amp; Pension)
+                </label>
+                <StatusBadge
+                  tone="benchmark"
+                  label={`${province} · ${province === 'QC' ? 'QPP / QPIP' : 'CPP / EI'}`}
+                />
+              </div>
+
+              <select
+                id="settings-province-select"
+                className="select select-sm"
+                value={province}
+                disabled={savingProvince}
+                onChange={(e) => void handleProvinceChange(e.target.value as ProvinceCode)}
+              >
+                {CANADIAN_PROVINCES.map((p) => (
+                  <option key={p.code} value={p.code}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+
+              <p className="field-hint" style={{ margin: 0 }}>
+                Syncs 2026 federal &amp; provincial tax brackets, QPP/CPP labels, and deduction defaults across{' '}
+                <Link to={buildBudgetHref({ tab: 'salary' })} className="settings-inline-link">
+                  Salary Studio
+                </Link>
+                ,{' '}
+                <Link
+                  to={buildPlannerHref({ phase: 'post-retirement' })}
+                  className="settings-inline-link"
+                >
+                  Post-Retirement
+                </Link>
+                , and{' '}
+                <Link to={buildInvestmentsHref({ section: 'tax' })} className="settings-inline-link">
+                  Canadian Tax Prep
+                </Link>
+                .
+              </p>
+            </div>
+
+            <hr className="section-divider" />
+
+            <form
+              id="section-fx"
+              onSubmit={handleSaveFxOverride}
+              className="stack-sm settings-anchor-target"
+            >
               <div className="row-between row-wrap">
                 <span className="micro-label">USD / CAD FX Rate Override</span>
                 <StatusBadge
@@ -1133,11 +1550,28 @@ export function SettingsPage() {
                 Leave empty or click &ldquo;Use Auto BoC Rate&rdquo; to track the automatic Bank of
                 Canada daily exchange rate.
               </span>
+
+              <div className="settings-inline-links-row">
+                <Link
+                  to={buildInvestmentsHref({ currency: 'USD' })}
+                  className="inline-jump-link"
+                >
+                  <span>USD Holdings</span>
+                  <ArrowRight size={11} aria-hidden="true" />
+                </Link>
+                <Link
+                  to={buildAccountsHref({ tab: 'accounts' })}
+                  className="inline-jump-link"
+                >
+                  <span>All Accounts</span>
+                  <ArrowRight size={11} aria-hidden="true" />
+                </Link>
+              </div>
             </form>
 
             <hr className="section-divider" />
 
-            <div className="stack-sm">
+            <div id="section-fhsa" className="stack-sm settings-anchor-target">
               <div className="row-between row-wrap">
                 <span className="micro-label">FHSA (First Home Savings Account)</span>
                 <StatusBadge
@@ -1168,12 +1602,33 @@ export function SettingsPage() {
                   </span>
                 </span>
               </label>
+
+              <div className="settings-inline-links-row">
+                <Link
+                  to={buildAccountsHref({
+                    section: 'rooms',
+                    room: 'fhsa',
+                    hash: 'registered-rooms',
+                  })}
+                  className="inline-jump-link"
+                >
+                  <span>Configure FHSA Room</span>
+                  <ArrowRight size={11} aria-hidden="true" />
+                </Link>
+                <Link
+                  to={buildInvestmentsHref({ tab: 'contribution', accountType: 'fhsa' })}
+                  className="inline-jump-link"
+                >
+                  <span>FHSA Contributions</span>
+                  <ArrowRight size={11} aria-hidden="true" />
+                </Link>
+              </div>
             </div>
           </div>
         </section>
 
         {/* User Profiles Card */}
-        <section className="card">
+        <section id="section-profiles" className="card settings-anchor-target">
           <div className="card-header">
             <div>
               <h2 className="card-title">User Profiles (Multi-User)</h2>
@@ -1202,28 +1657,33 @@ export function SettingsPage() {
                   const isSelf = currentUser?.id === p.id;
                   const canDelete = Boolean(currentUser && (currentUser.isAdmin || isSelf));
                   return (
-                    <div
-                      key={p.id}
-                      className="row-between"
-                      style={{
-                        padding: '10px 12px',
-                        borderRadius: 'var(--radius-md)',
-                        background: 'var(--bg-subtle)',
-                      }}
-                    >
-                      <div className="row-sm">
-                        <Users size={16} />
-                        <div>
-                          <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>
-                            {p.displayName}{' '}
-                            <span className="text-muted" style={{ fontWeight: 400 }}>
-                              (@{p.username})
-                            </span>
+                    <div key={p.id} className="settings-user-card">
+                      <div className="stack-xs" style={{ minWidth: 0, flex: '1 1 200px' }}>
+                        <div className="row-sm">
+                          <Users size={16} />
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                              {p.displayName}{' '}
+                              <span className="text-muted" style={{ fontWeight: 400 }}>
+                                (@{p.username})
+                              </span>
+                            </div>
+                            <div className="text-muted" style={{ fontSize: '0.75rem' }}>
+                              {isSelf ? 'Current session' : 'Independent ledger & bank connections'}
+                            </div>
                           </div>
-                          <div className="text-muted" style={{ fontSize: '0.75rem' }}>
-                            {isSelf ? 'Current session' : 'Independent ledger & bank connections'}
-                            {p.isAdmin ? ' · Admin' : ''}
-                          </div>
+                        </div>
+
+                        <div className="row-sm row-wrap" style={{ gap: 6 }}>
+                          {p.isAdmin ? <StatusBadge tone="warning" label="Admin" /> : null}
+                          <StatusBadge
+                            tone={p.hasPasskey ? 'positive' : 'neutral'}
+                            label={p.hasPasskey ? 'Passkey' : 'No Passkey'}
+                          />
+                          <StatusBadge
+                            tone={p.householdOptIn ? 'benchmark' : 'neutral'}
+                            label={p.householdOptIn ? 'Household' : 'Private'}
+                          />
                         </div>
                       </div>
 
@@ -1232,17 +1692,26 @@ export function SettingsPage() {
                           <button
                             type="button"
                             className="btn btn-secondary btn-sm"
-                            onClick={() => {
-                              myProfileCardRef.current?.scrollIntoView({
-                                behavior: 'smooth',
-                                block: 'start',
-                              });
-                            }}
+                            onClick={() => jumpToSection('profile')}
                           >
                             <Pencil size={13} />
                             <span>Edit</span>
                           </button>
                         )}
+                        {currentUser?.isAdmin ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => {
+                              setAuditActorFilter(p.username);
+                              jumpToSection('audit');
+                            }}
+                            title={`Filter Audit Trail by @${p.username}`}
+                          >
+                            <ShieldCheck size={13} />
+                            <span>Audit</span>
+                          </button>
+                        ) : null}
                         {currentUser?.isAdmin && currentUser.id !== p.id && (
                           <button
                             type="button"
@@ -1271,7 +1740,8 @@ export function SettingsPage() {
                               setDeletingProfileId(p.id);
                               try {
                                 await api.system.deleteUser(p.id);
-                                await refreshAll();
+                                await refreshAll({ sync: false });
+                                bumpRefresh();
                                 notify(`Removed profile "${p.displayName}"`, 'info');
                               } catch (err) {
                                 notify(
@@ -1354,7 +1824,8 @@ export function SettingsPage() {
                   setNewProfilePassword('');
                   setNewProfilePhone('');
                   setNewProfileEmail('');
-                  await refreshAll();
+                  await refreshAll({ sync: false });
+                  bumpRefresh();
                   notify(`Created profile "${res.user.displayName}" and signed in`, 'success');
                 } catch (err) {
                   setProfileError(
@@ -1492,7 +1963,8 @@ export function SettingsPage() {
 
         {currentUser ? (
           <>
-          <section ref={myProfileCardRef} id="my-profile-card" className="card">
+          <div id="my-profile-card" className="settings-anchor-wrap settings-anchor-target">
+          <section ref={myProfileCardRef} id="section-profile" className="card settings-anchor-target">
             <div className="card-header">
               <div>
                 <h2 className="card-title">My Profile &amp; Password</h2>
@@ -1553,7 +2025,8 @@ export function SettingsPage() {
                     setMyCurrentPassword('');
                     setMyNewPassword('');
                     setMyConfirmPassword('');
-                    await refreshAll();
+                    await refreshAll({ sync: false });
+                    bumpRefresh();
                     notify(
                       changingPassword
                         ? 'Profile and password updated'
@@ -1639,68 +2112,70 @@ export function SettingsPage() {
 
                 <hr className="section-divider" />
 
-                <div className="row-sm">
-                  <Lock size={15} className="text-secondary" />
-                  <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
-                    Change Password / PIN
-                  </span>
-                </div>
+                <div id="section-security" className="stack-sm settings-anchor-target">
+                  <div className="row-sm">
+                    <Lock size={15} className="text-secondary" />
+                    <span style={{ fontWeight: 600, fontSize: '0.9rem' }}>
+                      Change Password / PIN
+                    </span>
+                  </div>
 
-                <div className="field">
-                  <label htmlFor="my-profile-current-pw" className="field-label">
-                    Current Password / PIN
-                  </label>
-                  <input
-                    id="my-profile-current-pw"
-                    type="password"
-                    autoComplete="current-password"
-                    className="input"
-                    placeholder="Required only if changing password"
-                    value={myCurrentPassword}
-                    onChange={(e) => {
-                      setMyCurrentPassword(e.target.value);
-                      if (myProfileError) setMyProfileError(null);
-                    }}
-                    disabled={savingMyProfile}
-                  />
-                </div>
-
-                <div className="form-grid-2">
                   <div className="field">
-                    <label htmlFor="my-profile-new-pw" className="field-label">
-                      New Password / PIN (min {authMode === 'cloud' ? 6 : 4} chars)
+                    <label htmlFor="my-profile-current-pw" className="field-label">
+                      Current Password / PIN
                     </label>
                     <input
-                      id="my-profile-new-pw"
+                      id="my-profile-current-pw"
                       type="password"
-                      autoComplete="new-password"
+                      autoComplete="current-password"
                       className="input"
-                      placeholder="Leave blank to keep current"
-                      value={myNewPassword}
+                      placeholder="Required only if changing password"
+                      value={myCurrentPassword}
                       onChange={(e) => {
-                        setMyNewPassword(e.target.value);
+                        setMyCurrentPassword(e.target.value);
                         if (myProfileError) setMyProfileError(null);
                       }}
                       disabled={savingMyProfile}
                     />
                   </div>
-                  <div className="field">
-                    <label htmlFor="my-profile-confirm-pw" className="field-label">
-                      Confirm New Password / PIN
-                    </label>
-                    <input
-                      id="my-profile-confirm-pw"
-                      type="password"
-                      autoComplete="new-password"
-                      className="input"
-                      placeholder="Re-enter new password"
-                      value={myConfirmPassword}
-                      onChange={(e) => {
-                        setMyConfirmPassword(e.target.value);
-                        if (myProfileError) setMyProfileError(null);
-                      }}
-                      disabled={savingMyProfile}
-                    />
+
+                  <div className="form-grid-2">
+                    <div className="field">
+                      <label htmlFor="my-profile-new-pw" className="field-label">
+                        New Password / PIN (min {authMode === 'cloud' ? 6 : 4} chars)
+                      </label>
+                      <input
+                        id="my-profile-new-pw"
+                        type="password"
+                        autoComplete="new-password"
+                        className="input"
+                        placeholder="Leave blank to keep current"
+                        value={myNewPassword}
+                        onChange={(e) => {
+                          setMyNewPassword(e.target.value);
+                          if (myProfileError) setMyProfileError(null);
+                        }}
+                        disabled={savingMyProfile}
+                      />
+                    </div>
+                    <div className="field">
+                      <label htmlFor="my-profile-confirm-pw" className="field-label">
+                        Confirm New Password / PIN
+                      </label>
+                      <input
+                        id="my-profile-confirm-pw"
+                        type="password"
+                        autoComplete="new-password"
+                        className="input"
+                        placeholder="Re-enter new password"
+                        value={myConfirmPassword}
+                        onChange={(e) => {
+                          setMyConfirmPassword(e.target.value);
+                          if (myProfileError) setMyProfileError(null);
+                        }}
+                        disabled={savingMyProfile}
+                      />
+                    </div>
                   </div>
                 </div>
 
@@ -1792,10 +2267,15 @@ export function SettingsPage() {
               </div>
             </div>
           </section>
-          <section className="card" aria-labelledby="household-heading">
+          </div>
+          <section
+            id="section-household"
+            className="card settings-anchor-target"
+            aria-labelledby="household-heading"
+          >
             <div className="card-header">
               <div>
-                <h2 id="household-heading" className="card-title">
+                <h2 id="household-heading" className="card-title settings-anchor-target">
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                     <Users size={16} />
                     Shared Household
@@ -1805,11 +2285,49 @@ export function SettingsPage() {
                   Opt in to combine net worth and monthly budget totals with other opted-in family profiles. Raw transactions stay private.
                 </p>
               </div>
-              <StatusBadge
-                tone={household?.isOptedIn ? 'positive' : 'neutral'}
-                dot
-                label={household?.isOptedIn ? `Opted in (${household.memberCount})` : 'Private'}
-              />
+              <div className="row-sm row-wrap">
+                {household?.isOptedIn ? (
+                  <div className="settings-month-nav">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-icon"
+                      onClick={() => setHouseholdMonth((m) => stepMonthIso(m, -1))}
+                      disabled={loadingHousehold}
+                      aria-label="Previous month"
+                      title="Previous month"
+                    >
+                      <ChevronLeft size={14} />
+                    </button>
+                    <input
+                      type="month"
+                      className="input input-sm settings-month-input"
+                      value={householdMonth}
+                      onChange={(e) => {
+                        if (/^\d{4}-\d{2}$/.test(e.target.value)) {
+                          setHouseholdMonth(e.target.value);
+                        }
+                      }}
+                      disabled={loadingHousehold}
+                      aria-label="Household summary month"
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm btn-icon"
+                      onClick={() => setHouseholdMonth((m) => stepMonthIso(m, 1))}
+                      disabled={loadingHousehold}
+                      aria-label="Next month"
+                      title="Next month"
+                    >
+                      <ChevronRight size={14} />
+                    </button>
+                  </div>
+                ) : null}
+                <StatusBadge
+                  tone={household?.isOptedIn ? 'positive' : 'neutral'}
+                  dot
+                  label={household?.isOptedIn ? `Opted in (${household.memberCount})` : 'Private'}
+                />
+              </div>
             </div>
 
             <div className="card-body stack-md">
@@ -1846,20 +2364,10 @@ export function SettingsPage() {
 
               {household?.isOptedIn && household.combined ? (
                 <div className="stack-md">
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))',
-                      gap: 10,
-                    }}
-                  >
-                    <div
-                      style={{
-                        padding: 12,
-                        borderRadius: 'var(--radius-md)',
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-hairline)',
-                      }}
+                  <div className="settings-household-grid">
+                    <Link
+                      to={buildOverviewHref()}
+                      className="settings-household-tile settings-household-tile--link"
                     >
                       <div className="micro-label">Combined Net Worth</div>
                       <div className="tabular-nums" style={{ fontSize: '1.125rem', fontWeight: 700, marginTop: 4 }}>
@@ -1869,14 +2377,10 @@ export function SettingsPage() {
                         Assets <MoneyText amount={household.combined.assetsCad} /> · Debt{' '}
                         <MoneyText amount={household.combined.liabilitiesCad} />
                       </div>
-                    </div>
-                    <div
-                      style={{
-                        padding: 12,
-                        borderRadius: 'var(--radius-md)',
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-hairline)',
-                      }}
+                    </Link>
+                    <Link
+                      to={buildBudgetHref({ month: household.month })}
+                      className="settings-household-tile settings-household-tile--link"
                     >
                       <div className="micro-label">Spent ({household.month})</div>
                       <div className="tabular-nums" style={{ fontSize: '1.125rem', fontWeight: 700, marginTop: 4 }}>
@@ -1885,14 +2389,14 @@ export function SettingsPage() {
                       <div className="field-hint tabular-nums">
                         Budgeted <MoneyText amount={household.combined.monthlyBudgetLimitCad} />
                       </div>
-                    </div>
-                    <div
-                      style={{
-                        padding: 12,
-                        borderRadius: 'var(--radius-md)',
-                        background: 'var(--bg-subtle)',
-                        border: '1px solid var(--border-hairline)',
-                      }}
+                    </Link>
+                    <Link
+                      to={buildTransactionsHref({
+                        bucket: 'income',
+                        from: householdRange?.from,
+                        to: householdRange?.to,
+                      })}
+                      className="settings-household-tile settings-household-tile--link"
                     >
                       <div className="micro-label">Monthly Income</div>
                       <div className="tabular-nums" style={{ fontSize: '1.125rem', fontWeight: 700, marginTop: 4 }}>
@@ -1901,65 +2405,85 @@ export function SettingsPage() {
                       <div className="field-hint tabular-nums">
                         Savings rate {household.combined.savingsRatePct.toFixed(1)}%
                       </div>
-                    </div>
+                    </Link>
                   </div>
 
                   <div className="stack-xs">
                     <span className="micro-label">Opted-in members</span>
-                    <div
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
-                        gap: 8,
-                      }}
-                    >
-                      {household.members.map((m) => (
-                        <div
-                          key={m.id}
-                          style={{
-                            display: 'flex',
-                            justifyContent: 'space-between',
-                            alignItems: 'center',
-                            gap: 8,
-                            padding: '8px 12px',
-                            borderRadius: 'var(--radius-md)',
-                            border: '1px solid var(--border-hairline)',
-                          }}
-                        >
-                          <div>
-                            <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
-                              {m.displayName}
+                    <div className="settings-household-members-grid">
+                      {household.members.map((m) => {
+                        const isOwnMember = m.id === currentUser.id;
+                        const inner = (
+                          <>
+                            <div>
+                              <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
+                                {m.displayName}
+                                {isOwnMember ? (
+                                  <span className="text-muted" style={{ fontWeight: 400 }}>
+                                    {' '}
+                                    (You)
+                                  </span>
+                                ) : null}
+                              </div>
+                              <div className="field-hint">@{m.username}</div>
                             </div>
-                            <div className="field-hint">@{m.username}</div>
+                            <div className="text-right tabular-nums">
+                              <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
+                                <MoneyText amount={m.netWorthCad} />
+                              </div>
+                              <div className="field-hint">
+                                <MoneyText amount={m.monthlySpentCad} /> spent
+                              </div>
+                            </div>
+                          </>
+                        );
+
+                        return isOwnMember ? (
+                          <Link
+                            key={m.id}
+                            to={buildOverviewHref()}
+                            className="settings-household-member settings-household-member--link"
+                          >
+                            {inner}
+                          </Link>
+                        ) : (
+                          <div key={m.id} className="settings-household-member">
+                            {inner}
                           </div>
-                          <div className="text-right tabular-nums">
-                            <div style={{ fontWeight: 600, fontSize: 'var(--text-sm)' }}>
-                              <MoneyText amount={m.netWorthCad} />
-                            </div>
-                            <div className="field-hint">
-                              <MoneyText amount={m.monthlySpentCad} /> spent
-                            </div>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
 
                   {household.categoryTotals.length > 0 ? (
                     <div className="stack-xs">
-                      <span className="micro-label">Shared category totals ({household.month})</span>
+                      <div className="row-between row-wrap">
+                        <span className="micro-label">Shared category totals ({household.month})</span>
+                        {household.categoryTotals.length > 6 ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => setShowAllHouseholdCats((prev) => !prev)}
+                          >
+                            {showAllHouseholdCats
+                              ? 'Show fewer'
+                              : `Show all (${household.categoryTotals.length})`}
+                          </button>
+                        ) : null}
+                      </div>
                       <div className="stack-xs">
-                        {household.categoryTotals.slice(0, 6).map((cat) => (
-                          <div
+                        {(showAllHouseholdCats
+                          ? household.categoryTotals
+                          : household.categoryTotals.slice(0, 6)
+                        ).map((cat) => (
+                          <Link
                             key={cat.name}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              fontSize: 'var(--text-sm)',
-                              padding: '4px 0',
-                              borderBottom: '1px solid var(--border-hairline)',
-                            }}
+                            to={buildTransactionsHref({
+                              category: cat.name,
+                              from: householdRange?.from,
+                              to: householdRange?.to,
+                            })}
+                            className="settings-household-cat-row settings-household-cat-row--link"
                           >
                             <span>{cat.name}</span>
                             <span className="tabular-nums text-secondary">
@@ -1970,7 +2494,7 @@ export function SettingsPage() {
                                 </>
                               ) : null}
                             </span>
-                          </div>
+                          </Link>
                         ))}
                       </div>
                     </div>
@@ -1981,10 +2505,14 @@ export function SettingsPage() {
           </section>
 
           {currentUser.isAdmin ? (
-            <section className="card" aria-labelledby="audit-trail-heading">
+            <section
+              id="section-audit"
+              className="card settings-anchor-target"
+              aria-labelledby="audit-trail-heading"
+            >
               <div className="card-header">
                 <div>
-                  <h2 id="audit-trail-heading" className="card-title">
+                  <h2 id="audit-trail-heading" className="card-title settings-anchor-target">
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
                       <ShieldCheck size={16} />
                       Admin Audit Trail
@@ -1994,11 +2522,48 @@ export function SettingsPage() {
                     Recent administrative actions including password resets and profile removals.
                   </p>
                 </div>
-                <StatusBadge tone="neutral" label={`${auditLogs.length} events`} />
+                <div className="row-sm row-wrap">
+                  {auditActors.length > 0 ? (
+                    <select
+                      aria-label="Filter audit trail by actor"
+                      className="select select-sm"
+                      style={{ width: 'auto', minWidth: 130 }}
+                      value={auditActorFilter}
+                      onChange={(e) => setAuditActorFilter(e.target.value)}
+                    >
+                      <option value="">All actors</option>
+                      {auditActors.map((actor) => (
+                        <option key={actor} value={actor}>
+                          @{actor}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  <StatusBadge tone="neutral" label={`${filteredAuditLogs.length} events`} />
+                </div>
               </div>
-              <div className="card-body">
-                {auditLogs.length === 0 ? (
-                  <span className="field-hint">No administrative events recorded yet.</span>
+              <div className="card-body stack-sm">
+                {auditActorFilter ? (
+                  <div className="row-between row-wrap">
+                    <span className="field-hint">
+                      Filtered by actor <strong>@{auditActorFilter}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => setAuditActorFilter('')}
+                    >
+                      Clear filter
+                    </button>
+                  </div>
+                ) : null}
+
+                {filteredAuditLogs.length === 0 ? (
+                  <span className="field-hint">
+                    {auditActorFilter
+                      ? `No administrative events recorded by @${auditActorFilter}.`
+                      : 'No administrative events recorded yet.'}
+                  </span>
                 ) : (
                   <div className="table-wrap">
                     <table className="data-table">
@@ -2011,10 +2576,29 @@ export function SettingsPage() {
                         </tr>
                       </thead>
                       <tbody>
-                        {auditLogs.map((entry) => (
+                        {filteredAuditLogs.map((entry) => (
                           <tr key={entry.id}>
                             <td className="tabular-nums">{formatDate(entry.createdAt.slice(0, 10), 'medium')}</td>
-                            <td>@{entry.actorUsername}</td>
+                            <td>
+                              <button
+                                type="button"
+                                className="settings-audit-actor-btn"
+                                onClick={() =>
+                                  setAuditActorFilter((prev) =>
+                                    prev.toLowerCase() === entry.actorUsername.toLowerCase()
+                                      ? ''
+                                      : entry.actorUsername,
+                                  )
+                                }
+                                title={
+                                  auditActorFilter.toLowerCase() === entry.actorUsername.toLowerCase()
+                                    ? 'Show all actors'
+                                    : `Filter by @${entry.actorUsername}`
+                                }
+                              >
+                                @{entry.actorUsername}
+                              </button>
+                            </td>
                             <td>
                               <StatusBadge
                                 tone={entry.action === 'user_deleted' ? 'negative' : 'warning'}
@@ -2028,12 +2612,24 @@ export function SettingsPage() {
                     </table>
                   </div>
                 )}
+
+                {auditLogs.length >= auditLimit && auditLimit < 200 ? (
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => setAuditLimit((prev) => Math.min(200, prev + 30))}
+                    >
+                      Load more events
+                    </button>
+                  </div>
+                ) : null}
               </div>
             </section>
           ) : null}
           </>
         ) : (
-        <section className="card">
+        <section id="section-security" className="card settings-anchor-target">
           <div className="card-header">
             <div>
               <h2 className="card-title">
@@ -2247,7 +2843,7 @@ export function SettingsPage() {
         )}
 
         {/* Backups & Portability Card */}
-        <section className="card">
+        <section id="section-backup" className="card settings-anchor-target">
           <div className="card-header">
             <div>
               <h2 className="card-title">Backups &amp; Portability</h2>
@@ -2283,14 +2879,16 @@ export function SettingsPage() {
                   <span>{exportingJson ? 'Exporting…' : 'Export JSON Backup'}</span>
                 </button>
 
-                <a
-                  href={api.system.sqliteBackupUrl()}
-                  download="meridian-backup.sqlite"
-                  className="btn btn-secondary btn-sm"
-                >
-                  <Database size={14} />
-                  <span>Download Raw SQLite</span>
-                </a>
+                {!multiUserEnabled || currentUser?.isAdmin ? (
+                  <a
+                    href={api.system.sqliteBackupUrl()}
+                    download="meridian-backup.sqlite"
+                    className="btn btn-secondary btn-sm"
+                  >
+                    <Database size={14} />
+                    <span>Download Raw SQLite</span>
+                  </a>
+                ) : null}
               </div>
             </div>
 
@@ -2337,7 +2935,8 @@ export function SettingsPage() {
                 <div className="settings-backup-summary stack-sm">
                   <div className="row-between row-wrap">
                     <span style={{ fontWeight: 600 }}>
-                      Backup from {parsedBackup.workspace === 'live' ? 'My Real Data' : 'Demo Mode'}
+                      Backup from {formatWorkspaceLabel(parsedBackup.workspace)} (
+                      {parsedBackup.workspace === 'live' ? 'My Real Data' : 'Demo Mode'})
                     </span>
                     <span className="text-muted" style={{ fontSize: '0.75rem' }}>
                       Exported {formatDate(parsedBackup.exportedAt, 'medium')}
@@ -2345,8 +2944,50 @@ export function SettingsPage() {
                   </div>
 
                   <div className="text-secondary tabular-nums" style={{ fontSize: '0.8rem' }}>
-                    {parsedBackup.accounts.length} accounts · {parsedBackup.transactions.length}{' '}
-                    transactions · {parsedBackup.holdings.length} holdings
+                    <Link
+                      to={buildAccountsHref({ tab: 'accounts' })}
+                      className="settings-receipt-link"
+                    >
+                      {parsedBackup.accounts.length} accounts
+                    </Link>
+                    {' · '}
+                    <Link to={buildTransactionsHref()} className="settings-receipt-link">
+                      {parsedBackup.transactions.length} transactions
+                    </Link>
+                    {' · '}
+                    <Link to={buildInvestmentsHref()} className="settings-receipt-link">
+                      {parsedBackup.holdings.length} holdings
+                    </Link>
+                    {parsedBackup.budgetCategories?.length ? (
+                      <>
+                        {' · '}
+                        <Link
+                          to={buildBudgetHref({ tab: 'categories' })}
+                          className="settings-receipt-link"
+                        >
+                          {parsedBackup.budgetCategories.length} categories
+                        </Link>
+                      </>
+                    ) : null}
+                    {parsedBackup.categorizationRules?.length ? (
+                      <>
+                        {' · '}
+                        <Link
+                          to={buildTransactionsHref({ rules: true })}
+                          className="settings-receipt-link"
+                        >
+                          {parsedBackup.categorizationRules.length} rules
+                        </Link>
+                      </>
+                    ) : null}
+                    {parsedBackup.planningScenarios?.length ? (
+                      <>
+                        {' · '}
+                        <Link to={buildPlannerHref()} className="settings-receipt-link">
+                          {parsedBackup.planningScenarios.length} scenarios
+                        </Link>
+                      </>
+                    ) : null}
                   </div>
 
                   <div className="grid-2">
@@ -2401,13 +3042,140 @@ export function SettingsPage() {
 
               {restoreReceipt ? (
                 <div className="settings-receipt-box">
-                  Restored into <strong>{restoreReceipt.workspace}</strong>:{' '}
-                  <strong className="tabular-nums">{restoreReceipt.imported.accounts}</strong>{' '}
-                  accounts,{' '}
-                  <strong className="tabular-nums">{restoreReceipt.imported.transactions}</strong>{' '}
-                  transactions,{' '}
-                  <strong className="tabular-nums">{restoreReceipt.imported.holdings}</strong>{' '}
-                  holdings.
+                  Restored into <strong>{formatWorkspaceLabel(restoreReceipt.workspace)}</strong>:{' '}
+                  <Link
+                    to={buildAccountsHref({ tab: 'accounts' })}
+                    className="settings-receipt-link"
+                  >
+                    <strong className="tabular-nums">{restoreReceipt.imported.accounts}</strong>{' '}
+                    accounts
+                  </Link>
+                  ,{' '}
+                  <Link to={buildTransactionsHref()} className="settings-receipt-link">
+                    <strong className="tabular-nums">{restoreReceipt.imported.transactions}</strong>{' '}
+                    transactions
+                  </Link>
+                  ,{' '}
+                  <Link to={buildInvestmentsHref()} className="settings-receipt-link">
+                    <strong className="tabular-nums">{restoreReceipt.imported.holdings}</strong>{' '}
+                    holdings
+                  </Link>
+                  {(restoreReceipt.imported.categories ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildBudgetHref({ tab: 'categories' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">
+                          {restoreReceipt.imported.categories}
+                        </strong>{' '}
+                        categories
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.rules ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildTransactionsHref({ rules: true })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">{restoreReceipt.imported.rules}</strong>{' '}
+                        rules
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.recurring ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildBudgetHref({ tab: 'bills' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">
+                          {restoreReceipt.imported.recurring}
+                        </strong>{' '}
+                        bills
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.goals ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildBudgetHref({ tab: 'bills', section: 'goals' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">{restoreReceipt.imported.goals}</strong>{' '}
+                        goals
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.salary ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildBudgetHref({ tab: 'salary' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">{restoreReceipt.imported.salary}</strong>{' '}
+                        salary profile
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.rooms ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildAccountsHref({ section: 'rooms', hash: 'registered-rooms' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">{restoreReceipt.imported.rooms}</strong>{' '}
+                        CRA rooms
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.activities ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildInvestmentsHref({ tab: 'activity' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">
+                          {restoreReceipt.imported.activities}
+                        </strong>{' '}
+                        activities
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.scenarios ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link to={buildPlannerHref()} className="settings-receipt-link">
+                        <strong className="tabular-nums">{restoreReceipt.imported.scenarios}</strong>{' '}
+                        scenarios
+                      </Link>
+                    </>
+                  ) : null}
+                  {(restoreReceipt.imported.stockPlans ?? 0) > 0 ||
+                  (restoreReceipt.imported.stockAlerts ?? 0) > 0 ? (
+                    <>
+                      ,{' '}
+                      <Link
+                        to={buildStocksHref({ tab: 'plan' })}
+                        className="settings-receipt-link"
+                      >
+                        <strong className="tabular-nums">
+                          {(restoreReceipt.imported.stockPlans ?? 0) +
+                            (restoreReceipt.imported.stockAlerts ?? 0)}
+                        </strong>{' '}
+                        stock plans &amp; alerts
+                      </Link>
+                    </>
+                  ) : null}
+                  .
                 </div>
               ) : null}
             </div>
@@ -2415,7 +3183,7 @@ export function SettingsPage() {
             <hr className="section-divider" />
 
             {/* External Drive Auto-Backup (LaCie) */}
-            <div className="stack-sm">
+            <div id="section-drive" className="stack-sm settings-anchor-target">
               <div className="row-between row-wrap">
                 <div className="row-sm">
                   <HardDrive size={15} className="text-secondary" />
@@ -2494,21 +3262,136 @@ export function SettingsPage() {
                     )}
                   </span>
 
-                  <button
-                    type="button"
-                    className="btn btn-secondary btn-sm"
-                    onClick={() => void handleRunDriveBackup()}
-                    disabled={
-                      runningDriveBackup ||
-                      !driveBackupStatus?.configured ||
-                      !driveBackupStatus.driveMounted
-                    }
-                  >
-                    <HardDrive size={14} />
-                    <span>{runningDriveBackup ? 'Backing up…' : 'Backup to Drive Now'}</span>
-                  </button>
+                  <div className="row-sm row-wrap">
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={() => void handleRefreshDriveStatus()}
+                      disabled={refreshingDriveStatus || loadingDriveBackup}
+                    >
+                      <RefreshCw size={14} />
+                      <span>{refreshingDriveStatus ? 'Checking…' : 'Refresh Status'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => void handleRunDriveBackup()}
+                      disabled={
+                        runningDriveBackup ||
+                        !driveBackupStatus?.configured ||
+                        !driveBackupStatus.driveMounted
+                      }
+                    >
+                      <HardDrive size={14} />
+                      <span>{runningDriveBackup ? 'Backing up…' : 'Backup to Drive Now'}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Settings Hub Cross-Links Card */}
+        <section
+          id="section-hub"
+          className="card settings-card-wide settings-anchor-target"
+        >
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">Settings Across Modules</h2>
+              <p className="card-subtitle">
+                Jump directly to rules, credentials, CRA limits, paycheque math, and alerts stored inside other Meridian workspaces
+              </p>
+            </div>
+          </div>
+
+          <div className="card-body">
+            <div className="settings-hub-grid">
+              <Link to={buildAccountsHref({ tab: 'sync' })} className="settings-hub-tile">
+                <div className="settings-hub-tile-head">
+                  <span className="settings-hub-tile-title">
+                    <Building2 size={15} className="text-secondary" />
+                    <span>Bank Sync &amp; Auto-Sync</span>
+                  </span>
+                  <ArrowRight size={14} className="text-muted" aria-hidden="true" />
+                </div>
+                <p className="settings-hub-tile-desc">
+                  Plaid &amp; SnapTrade API credentials, auto-sync cadence, and institution links.
+                </p>
+              </Link>
+
+              <Link to={buildAccountsHref({ tab: 'import' })} className="settings-hub-tile">
+                <div className="settings-hub-tile-head">
+                  <span className="settings-hub-tile-title">
+                    <Upload size={15} className="text-secondary" />
+                    <span>Statement Import</span>
+                  </span>
+                  <ArrowRight size={14} className="text-muted" aria-hidden="true" />
+                </div>
+                <p className="settings-hub-tile-desc">
+                  Upload NBC CSV / OFX, NBDB brokerage CSV, or generic bank statements.
+                </p>
+              </Link>
+
+              <Link
+                to={buildAccountsHref({ section: 'rooms', hash: 'registered-rooms' })}
+                className="settings-hub-tile"
+              >
+                <div className="settings-hub-tile-head">
+                  <span className="settings-hub-tile-title">
+                    <TrendingUp size={15} className="text-secondary" />
+                    <span>Registered CRA Room</span>
+                  </span>
+                  <ArrowRight size={14} className="text-muted" aria-hidden="true" />
+                </div>
+                <p className="settings-hub-tile-desc">
+                  Annual TFSA, RRSP, and FHSA limits, carry-forward room, and auto/manual YTD tracking.
+                </p>
+              </Link>
+
+              <Link
+                to={buildTransactionsHref({ rules: true })}
+                className="settings-hub-tile"
+              >
+                <div className="settings-hub-tile-head">
+                  <span className="settings-hub-tile-title">
+                    <ArrowLeftRight size={15} className="text-secondary" />
+                    <span>Categorization Rules &amp; Views</span>
+                  </span>
+                  <ArrowRight size={14} className="text-muted" aria-hidden="true" />
+                </div>
+                <p className="settings-hub-tile-desc">
+                  Auto-categorization patterns, merchant overrides, transfer pairing, and saved ledger views.
+                </p>
+              </Link>
+
+              <Link to={buildBudgetHref({ tab: 'salary' })} className="settings-hub-tile">
+                <div className="settings-hub-tile-head">
+                  <span className="settings-hub-tile-title">
+                    <PieChart size={15} className="text-secondary" />
+                    <span>Budget Categories, Bills &amp; Salary</span>
+                  </span>
+                  <ArrowRight size={14} className="text-muted" aria-hidden="true" />
+                </div>
+                <p className="settings-hub-tile-desc">
+                  Paycheque deductions, employer RRSP match, category caps, and recurring bills.
+                </p>
+              </Link>
+
+              <Link to={buildStocksHref({ tab: 'plan' })} className="settings-hub-tile">
+                <div className="settings-hub-tile-head">
+                  <span className="settings-hub-tile-title">
+                    <LineChart size={15} className="text-secondary" />
+                    <span>Stock Alerts &amp; Watchlist</span>
+                  </span>
+                  <ArrowRight size={14} className="text-muted" aria-hidden="true" />
+                </div>
+                <p className="settings-hub-tile-desc">
+                  Target buy/sell price alerts, investment theses, and tracked ticker watchlist.
+                </p>
+              </Link>
             </div>
           </div>
         </section>
@@ -2581,7 +3464,7 @@ export function SettingsPage() {
           Restore <strong>{parsedBackup?.accounts.length ?? 0}</strong> accounts,{' '}
           <strong>{parsedBackup?.transactions.length ?? 0}</strong> transactions, and{' '}
           <strong>{parsedBackup?.holdings.length ?? 0}</strong> holdings into{' '}
-          <strong>{restoreTargetWs}</strong>?
+          <strong>{restoreTargetWs === 'live' ? 'My Real Data (Live)' : 'Demo Mode'}</strong>?
         </p>
       </Modal>
 

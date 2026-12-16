@@ -1,5 +1,6 @@
 import type {
   BudgetCategory,
+  BudgetSplitConfig,
   PayFrequency,
   RecurringCadence,
   SalaryProfile,
@@ -7,6 +8,43 @@ import type {
   TransactionBucket,
 } from '../types/finance';
 import type { BudgetBucketSummary, BudgetCategoryStatus } from '../types/api';
+
+export const DEFAULT_BUDGET_SPLIT: BudgetSplitConfig = {
+  needs: 50,
+  wants: 30,
+  savings: 20,
+};
+
+export function resolveBudgetSplit(
+  splitTargets?: Partial<BudgetSplitConfig> | null,
+): BudgetSplitConfig {
+  if (!splitTargets) return { ...DEFAULT_BUDGET_SPLIT };
+  const needs = Number(splitTargets.needs);
+  const wants = Number(splitTargets.wants);
+  const savings = Number(splitTargets.savings);
+  if (
+    [needs, wants, savings].every((n) => Number.isFinite(n) && n >= 0 && n <= 100) &&
+    Math.abs(needs + wants + savings - 100) < 0.05
+  ) {
+    return {
+      needs: Math.round(needs * 10) / 10,
+      wants: Math.round(wants * 10) / 10,
+      savings: Math.round(savings * 10) / 10,
+    };
+  }
+  return { ...DEFAULT_BUDGET_SPLIT };
+}
+
+export function getSplitTargetPct(
+  bucket: TransactionBucket,
+  splitTargets?: Partial<BudgetSplitConfig> | null,
+): number {
+  const split = resolveBudgetSplit(splitTargets);
+  if (bucket === 'needs') return split.needs;
+  if (bucket === 'wants') return split.wants;
+  if (bucket === 'savings') return split.savings;
+  return 0;
+}
 
 export interface SalarySummary {
   paychecksPerYear: number;
@@ -207,6 +245,7 @@ export function computeMonthlyBudgetSummary(
   categories: BudgetCategory[],
   monthYYYYMM: string,
   asOfDate?: string,
+  splitTargets?: BudgetSplitConfig,
 ): MonthlyBudgetSummary {
   const customRange = parseCustomRangePeriod(monthYYYYMM);
   const isYtd = !customRange && /^\d{4}-YTD$/i.test(monthYYYYMM);
@@ -376,24 +415,26 @@ export function computeMonthlyBudgetSummary(
       ? actualIncomeCad
       : needsSpentCad + wantsSpentCad + savingsBucketSpentCad;
 
+  const targets = resolveBudgetSplit(splitTargets);
+
   const bucketBreakdown: BudgetBucketSummary[] = [
     {
       bucket: 'needs',
-      targetPct: 50,
+      targetPct: targets.needs,
       actualPct: pctDenominator > 0 ? round4((needsSpentCad / pctDenominator) * 100) : 0,
       budgetedCad: budgetedByBucket.needs,
       spentCad: needsSpentCad,
     },
     {
       bucket: 'wants',
-      targetPct: 30,
+      targetPct: targets.wants,
       actualPct: pctDenominator > 0 ? round4((wantsSpentCad / pctDenominator) * 100) : 0,
       budgetedCad: budgetedByBucket.wants,
       spentCad: wantsSpentCad,
     },
     {
       bucket: 'savings',
-      targetPct: 20,
+      targetPct: targets.savings,
       actualPct: pctDenominator > 0 ? round4((savingsBucketSpentCad / pctDenominator) * 100) : 0,
       budgetedCad: budgetedByBucket.savings,
       spentCad: savingsBucketSpentCad,

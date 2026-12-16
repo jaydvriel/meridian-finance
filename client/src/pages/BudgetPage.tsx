@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
+  ArrowUpRight,
   Calculator,
   Check,
   ChevronDown,
@@ -9,6 +10,7 @@ import {
   Copy,
   Pencil,
   Plus,
+  RefreshCw,
   Search,
   Sparkles,
   Trash2,
@@ -67,25 +69,36 @@ import {
   formatSplitLabel,
   getBucketTargetPct,
   isValidBudgetSplit,
-  useBudgetSplit,
 } from '../utils/budgetSplit';
+import {
+  buildAccountsHref,
+  buildBankingHref,
+  buildBudgetHref,
+  buildInvestmentsHref,
+  buildPlannerHref,
+  buildTransactionHref,
+  buildTransactionsHref,
+} from '../utils/navigation';
 import './BudgetPage.css';
 
 const DEMO_DEFAULT_MONTH = '2026-12';
 const DEMO_AS_OF_DATE = '2026-12-11';
 
 const PROVINCES = [
-  { code: 'QC', name: 'Quebec (QC)' },
-  { code: 'ON', name: 'Ontario (ON)' },
-  { code: 'BC', name: 'British Columbia (BC)' },
   { code: 'AB', name: 'Alberta (AB)' },
+  { code: 'BC', name: 'British Columbia (BC)' },
   { code: 'MB', name: 'Manitoba (MB)' },
-  { code: 'SK', name: 'Saskatchewan (SK)' },
-  { code: 'NS', name: 'Nova Scotia (NS)' },
   { code: 'NB', name: 'New Brunswick (NB)' },
   { code: 'NL', name: 'Newfoundland & Labrador (NL)' },
+  { code: 'NS', name: 'Nova Scotia (NS)' },
+  { code: 'NT', name: 'Northwest Territories (NT)' },
+  { code: 'NU', name: 'Nunavut (NU)' },
+  { code: 'ON', name: 'Ontario (ON)' },
   { code: 'PE', name: 'Prince Edward Island (PE)' },
-];
+  { code: 'QC', name: 'Quebec (QC)' },
+  { code: 'SK', name: 'Saskatchewan (SK)' },
+  { code: 'YT', name: 'Yukon (YT)' },
+] as const;
 
 const CATEGORY_SWATCHES = [
   '#22825F',
@@ -107,9 +120,9 @@ const DEDUCTION_PRESETS: Array<{
   defaultAmount: number;
 }> = [
   { label: 'Federal Income Tax', kind: 'tax', defaultAmount: 412.5 },
-  { label: 'Quebec Provincial Tax', kind: 'tax', defaultAmount: 478.2 },
+  { label: 'Provincial Income Tax', kind: 'tax', defaultAmount: 478.2 },
   { label: 'QPP / CPP', kind: 'statutory', defaultAmount: 196.4 },
-  { label: 'EI (Assurance-emploi)', kind: 'statutory', defaultAmount: 45.2 },
+  { label: 'EI (Employment Insurance)', kind: 'statutory', defaultAmount: 45.2 },
   { label: 'QPIP (RQAP)', kind: 'statutory', defaultAmount: 17.04 },
   { label: 'Group Health & Dental', kind: 'benefit', defaultAmount: 42.5 },
 ];
@@ -127,6 +140,17 @@ function getTodayIso(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+function parseBudgetPeriodParam(raw: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^\d{4}-(0[1-9]|1[0-2])$/.test(trimmed)) return trimmed;
+  if (/^\d{4}$/.test(trimmed)) return trimmed;
+  if (/^\d{4}-YTD$/i.test(trimmed)) return `${trimmed.slice(0, 4)}-YTD`;
+  const rangeMatch = /^(\d{4}-\d{2}-\d{2})\.\.(\d{4}-\d{2}-\d{2})$/.exec(trimmed);
+  if (rangeMatch && rangeMatch[1]! <= rangeMatch[2]!) return trimmed;
+  return null;
 }
 
 function parseCustomRangePeriod(period: string): { from: string; to: string; days: number } | null {
@@ -526,13 +550,6 @@ function shiftMonthYYYYMM(ym: string, deltaMonths: number): string {
   return `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
-function parseBudgetTab(raw: string | null): BudgetTab {
-  if (raw === 'categories' || raw === 'bills' || raw === 'salary' || raw === 'overview') {
-    return raw;
-  }
-  return 'overview';
-}
-
 interface SalaryDraft {
   name: string;
   province: string;
@@ -583,6 +600,7 @@ interface GoalModalState {
   monthlyContribution: string;
   targetDate: string;
   linkedAccountId: string;
+  autoSyncBalance: boolean;
   priority: string;
 }
 
@@ -593,41 +611,28 @@ type DeleteTarget =
   | null;
 
 export function BudgetPage() {
-  const { workspace, refreshKey, notify } = useApp();
+  const {
+    workspace,
+    province: appProvince,
+    budgetSplit,
+    updateBudgetSplit,
+    refreshKey,
+    bumpRefresh,
+    notify,
+  } = useApp();
   const navigate = useNavigate();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const defaultMonth = workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM();
   const defaultAsOfDate = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
-  const [month, setMonth] = useState<string>(defaultMonth);
-  const [selectedDate, setSelectedDate] = useState<string>(defaultAsOfDate);
-  const prevWorkspaceRef = useRef(workspace);
 
-  useEffect(() => {
-    if (prevWorkspaceRef.current !== workspace) {
-      prevWorkspaceRef.current = workspace;
-      setMonth(workspace === 'demo' ? DEMO_DEFAULT_MONTH : getCurrentMonthYYYYMM());
-      setSelectedDate(workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso());
-    }
-  }, [workspace]);
-
-  const [overview, setOverview] = useState<BudgetOverviewResponse | null>(null);
-  const [accounts, setAccounts] = useState<DashboardAccountSummary[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
-  const [error, setError] = useState<string | null>(null);
-
-  // Category UI state
-  const [searchParams, setSearchParams] = useSearchParams();
-  const activeTab = parseBudgetTab(searchParams.get('tab'));
-  const setActiveTab = useCallback(
-    (tab: BudgetTab) => {
+  const patchSearchParams = useCallback(
+    (mutate: (params: URLSearchParams) => void) => {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
-          if (tab === 'overview') {
-            next.delete('tab');
-          } else {
-            next.set('tab', tab);
-          }
+          mutate(next);
           return next;
         },
         { replace: true },
@@ -635,15 +640,232 @@ export function BudgetPage() {
     },
     [setSearchParams],
   );
-  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all');
-  const [categorySearch, setCategorySearch] = useState<string>('');
-  const [categoryStatusFilter, setCategoryStatusFilter] = useState<CategoryStatusFilter>('all');
+
+  const rawTabParam = searchParams.get('tab');
+  const urlMonthParam = searchParams.get('month');
+  const urlBucketParam = searchParams.get('bucket');
+  const urlStatusParam = searchParams.get('status');
+  const urlSearchParam = searchParams.get('search') ?? '';
+  const urlCategoryIdParam = searchParams.get('categoryId');
+  const urlCategoryNameParam = searchParams.get('category');
+  const urlEditLimitParam = searchParams.get('editLimit') === '1';
+  const urlExcludeAuditParam = searchParams.get('excludeAudit') ?? '';
+  const urlBillIdParam = searchParams.get('billId');
+  const urlGoalIdParam = searchParams.get('goalId');
+  const urlSectionParam = searchParams.get('section');
+  const urlEditSplitParam = searchParams.get('editSplit') === '1';
+  const urlEditSalaryParam = searchParams.get('editSalary') === '1';
+
+  const activeTab: BudgetTab = useMemo(() => {
+    if (
+      rawTabParam === 'overview' ||
+      rawTabParam === 'categories' ||
+      rawTabParam === 'bills' ||
+      rawTabParam === 'salary'
+    ) {
+      return rawTabParam;
+    }
+    if (
+      urlBillIdParam ||
+      urlGoalIdParam ||
+      urlSectionParam === 'goals' ||
+      urlSectionParam === 'recurring'
+    ) {
+      return 'bills';
+    }
+    if (
+      urlCategoryIdParam ||
+      urlCategoryNameParam ||
+      urlBucketParam ||
+      urlStatusParam ||
+      urlSearchParam ||
+      urlExcludeAuditParam
+    ) {
+      return 'categories';
+    }
+    return 'overview';
+  }, [
+    rawTabParam,
+    urlBillIdParam,
+    urlGoalIdParam,
+    urlSectionParam,
+    urlCategoryIdParam,
+    urlCategoryNameParam,
+    urlBucketParam,
+    urlStatusParam,
+    urlSearchParam,
+    urlExcludeAuditParam,
+  ]);
+
+  const month = useMemo(
+    () => parseBudgetPeriodParam(urlMonthParam) ?? defaultMonth,
+    [urlMonthParam, defaultMonth],
+  );
+
+  const [selectedDate, setSelectedDate] = useState<string>(() =>
+    clampDateToMonth(defaultAsOfDate, month),
+  );
+  const prevWorkspaceRef = useRef(workspace);
+
+  useEffect(() => {
+    setSelectedDate((prev) => clampDateToMonth(prev, month));
+  }, [month]);
+
+  useEffect(() => {
+    if (prevWorkspaceRef.current !== workspace) {
+      prevWorkspaceRef.current = workspace;
+      const nextDefaultAsOf = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
+      setSelectedDate(nextDefaultAsOf);
+      patchSearchParams((next) => {
+        next.delete('month');
+        next.delete('categoryId');
+        next.delete('category');
+        next.delete('editLimit');
+        next.delete('billId');
+        next.delete('goalId');
+      });
+    }
+  }, [workspace, patchSearchParams]);
+
+  const setActiveTab = useCallback(
+    (tab: BudgetTab) => {
+      patchSearchParams((next) => {
+        if (tab === 'overview') {
+          next.delete('tab');
+        } else {
+          next.set('tab', tab);
+        }
+        next.delete('section');
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const handleSelectMonth = useCallback(
+    (nextPeriod: string) => {
+      const normalized = parseBudgetPeriodParam(nextPeriod) ?? defaultMonth;
+      setSelectedDate((prev) => clampDateToMonth(prev, normalized));
+      patchSearchParams((next) => {
+        if (normalized === defaultMonth) {
+          next.delete('month');
+        } else {
+          next.set('month', normalized);
+        }
+      });
+    },
+    [defaultMonth, patchSearchParams],
+  );
+
+  const categoryFilter: CategoryFilter =
+    urlBucketParam === 'needs' || urlBucketParam === 'wants' || urlBucketParam === 'savings'
+      ? urlBucketParam
+      : 'all';
+  const categoryStatusFilter: CategoryStatusFilter =
+    urlStatusParam === 'over' || urlStatusParam === 'watch' ? urlStatusParam : 'all';
+  const categorySearch = urlSearchParam;
+
+  const setCategoryFilter = useCallback(
+    (bucket: CategoryFilter) => {
+      patchSearchParams((next) => {
+        if (bucket === 'all') {
+          next.delete('bucket');
+        } else {
+          next.set('bucket', bucket);
+        }
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const setCategoryStatusFilter = useCallback(
+    (status: CategoryStatusFilter) => {
+      patchSearchParams((next) => {
+        if (status === 'all') {
+          next.delete('status');
+        } else {
+          next.set('status', status);
+        }
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const setCategorySearch = useCallback(
+    (q: string) => {
+      patchSearchParams((next) => {
+        if (q.trim() === '' && q === '') {
+          next.delete('search');
+        } else {
+          next.set('search', q);
+        }
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const excludedAuditSet = useMemo(() => {
+    const set = new Set<'remove' | 'review'>();
+    for (const part of urlExcludeAuditParam.split(',')) {
+      const clean = part.trim().toLowerCase();
+      if (clean === 'remove' || clean === 'review') {
+        set.add(clean);
+      }
+    }
+    return set;
+  }, [urlExcludeAuditParam]);
+
+  const excludeRemove = excludedAuditSet.has('remove');
+  const excludeReview = excludedAuditSet.has('review');
+
+  const excludeAuditParam = useMemo(() => {
+    const parts: string[] = [];
+    if (excludeRemove) parts.push('remove');
+    if (excludeReview) parts.push('review');
+    return parts.join(',');
+  }, [excludeRemove, excludeReview]);
+
+  const toggleExcludeAudit = useCallback(
+    (tag: 'remove' | 'review') => {
+      patchSearchParams((next) => {
+        const current = new Set(
+          (next.get('excludeAudit') ?? '')
+            .split(',')
+            .map((s) => s.trim().toLowerCase())
+            .filter((s): s is 'remove' | 'review' => s === 'remove' || s === 'review'),
+        );
+        if (current.has(tag)) {
+          current.delete(tag);
+        } else {
+          current.add(tag);
+        }
+        const ordered = (['remove', 'review'] as const).filter((t) => current.has(t));
+        if (ordered.length === 0) {
+          next.delete('excludeAudit');
+        } else {
+          next.set('excludeAudit', ordered.join(','));
+        }
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const resetExcludeAudit = useCallback(() => {
+    patchSearchParams((next) => {
+      next.delete('excludeAudit');
+    });
+  }, [patchSearchParams]);
+
+  const [overview, setOverview] = useState<BudgetOverviewResponse | null>(null);
+  const [accounts, setAccounts] = useState<DashboardAccountSummary[]>([]);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
   const [copyingLimits, setCopyingLimits] = useState<boolean>(false);
   const [inlineLimitId, setInlineLimitId] = useState<string | null>(null);
   const [inlineLimitValue, setInlineLimitValue] = useState<string>('');
   const [savingInlineId, setSavingInlineId] = useState<string | null>(null);
-  const [budgetSplit, setBudgetSplit] = useBudgetSplit(workspace);
   const [editingSplit, setEditingSplit] = useState(false);
+  const [savingSplit, setSavingSplit] = useState(false);
   const [splitDraft, setSplitDraft] = useState<{ needs: string; wants: string; savings: string }>({
     needs: String(budgetSplit.needs),
     wants: String(budgetSplit.wants),
@@ -687,7 +909,7 @@ export function BudgetPage() {
   });
   const [savingRecurring, setSavingRecurring] = useState<boolean>(false);
 
-  // Goal Modal
+  // Goal Modal & Sync state
   const [goalModal, setGoalModal] = useState<GoalModalState>({
     open: false,
     editingId: null,
@@ -697,9 +919,12 @@ export function BudgetPage() {
     monthlyContribution: '250',
     targetDate: '',
     linkedAccountId: '',
+    autoSyncBalance: false,
     priority: '1',
   });
   const [savingGoal, setSavingGoal] = useState<boolean>(false);
+  const [syncingGoalId, setSyncingGoalId] = useState<string | null>(null);
+  const [togglingGoalAutoSyncId, setTogglingGoalAutoSyncId] = useState<string | null>(null);
 
   // Delete confirmation modal
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
@@ -715,18 +940,10 @@ export function BudgetPage() {
   >({});
 
   // Audit preview toggles ("What if I hadn't spent Remove / Review?")
-  const [excludeRemove, setExcludeRemove] = useState(false);
-  const [excludeReview, setExcludeReview] = useState(false);
   const [auditTxMap, setAuditTxMap] = useState<
     Record<string, { loading: boolean; error: string | null; items: Transaction[] }>
   >({});
   const [hoveredAuditKey, setHoveredAuditKey] = useState<string | null>(null);
-  const excludeAuditParam = useMemo(() => {
-    const parts: string[] = [];
-    if (excludeRemove) parts.push('remove');
-    if (excludeReview) parts.push('review');
-    return parts.join(',');
-  }, [excludeRemove, excludeReview]);
 
   const budgetSeqRef = useRef(0);
   const loadBudgetData = useCallback(
@@ -764,6 +981,104 @@ export function BudgetPage() {
     setCategoryTxMap({});
     setAuditTxMap({});
   }, [refreshKey, workspace]);
+
+  // Parent-category -> child subcategory names lookup for rollup queries & Transactions links
+  const childCategoryNamesById = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!overview) return map;
+    for (const cat of overview.categories) {
+      if (cat.parentId) {
+        const list = map.get(cat.parentId) ?? [];
+        list.push(cat.name);
+        map.set(cat.parentId, list);
+      }
+    }
+    return map;
+  }, [overview]);
+
+  const buildCategoryTransactionsHref = useCallback(
+    (catOrName: string | { id: string; name: string }, period: string): string => {
+      const { from, to } = getBudgetPeriodBounds(period, defaultAsOfDate);
+      if (typeof catOrName === 'string') {
+        const matched = overview?.categories.find(
+          (c) => c.name.toLowerCase() === catOrName.toLowerCase(),
+        );
+        const childNames = matched ? (childCategoryNamesById.get(matched.id) ?? []) : [];
+        return buildTransactionsHref({
+          ...(childNames.length > 0
+            ? { categories: [matched!.name, ...childNames] }
+            : { category: matched?.name ?? catOrName }),
+          from,
+          to,
+          includeTransfers: false,
+        });
+      }
+      const childNames = childCategoryNamesById.get(catOrName.id) ?? [];
+      return buildTransactionsHref({
+        ...(childNames.length > 0
+          ? { categories: [catOrName.name, ...childNames] }
+          : { category: catOrName.name }),
+        from,
+        to,
+        includeTransfers: false,
+      });
+    },
+    [childCategoryNamesById, defaultAsOfDate, overview],
+  );
+
+  const flashScrollRafRef = useRef<number>(0);
+  const flashScrollTimerRef = useRef<number>(0);
+
+  useEffect(
+    () => () => {
+      if (flashScrollRafRef.current) {
+        window.cancelAnimationFrame(flashScrollRafRef.current);
+      }
+      if (flashScrollTimerRef.current) {
+        window.clearTimeout(flashScrollTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const flashAndScrollElement = useCallback(
+    (elementId: string, block: ScrollLogicalPosition = 'center') => {
+      if (typeof document === 'undefined') return;
+      if (flashScrollRafRef.current) {
+        window.cancelAnimationFrame(flashScrollRafRef.current);
+        flashScrollRafRef.current = 0;
+      }
+      if (flashScrollTimerRef.current) {
+        window.clearTimeout(flashScrollTimerRef.current);
+        flashScrollTimerRef.current = 0;
+      }
+
+      let attempts = 0;
+      const tryLocate = () => {
+        const el = document.getElementById(elementId);
+        if (el) {
+          flashScrollRafRef.current = 0;
+          el.scrollIntoView({ behavior: 'smooth', block });
+          el.classList.remove('highlight-flash');
+          void el.offsetWidth;
+          el.classList.add('highlight-flash');
+          flashScrollTimerRef.current = window.setTimeout(() => {
+            el.classList.remove('highlight-flash');
+            flashScrollTimerRef.current = 0;
+          }, 2100);
+          return;
+        }
+        attempts += 1;
+        if (attempts < 8) {
+          flashScrollRafRef.current = window.requestAnimationFrame(tryLocate);
+        } else {
+          flashScrollRafRef.current = 0;
+        }
+      };
+      flashScrollRafRef.current = window.requestAnimationFrame(tryLocate);
+    },
+    [],
+  );
 
   const fetchAuditTransactions = useCallback(
     async (tag: 'remove' | 'review', targetPeriod: string) => {
@@ -837,17 +1152,21 @@ export function BudgetPage() {
             <div className="audit-hover-empty">No {tag} transactions in this period.</div>
           ) : (
             entry.items.map((tx) => (
-              <div key={tx.id} className="audit-hover-row">
+              <Link
+                key={tx.id}
+                to={buildTransactionHref(tx)}
+                className="audit-hover-row audit-hover-row--interactive"
+              >
                 <div className="audit-hover-row-main">
                   <span className="audit-hover-name">
-                    {tx.merchant || tx.description || 'Untitled'}
+                    {tx.displayMerchant || tx.merchant || tx.description || 'Untitled'}
                   </span>
                   <span className="audit-hover-category">{tx.category || 'Uncategorized'}</span>
                 </div>
                 <span className="audit-hover-amount tabular-nums">
                   <MoneyText amount={Math.abs(tx.amountCad)} />
                 </span>
-              </div>
+              </Link>
             ))
           )}
         </div>
@@ -859,6 +1178,8 @@ export function BudgetPage() {
     async (cat: { id: string; name: string }, targetPeriod: string) => {
       const cacheKey = `${targetPeriod}:${cat.id}`;
       const { from, to } = getBudgetPeriodBounds(targetPeriod, defaultAsOfDate);
+      const childNames = childCategoryNamesById.get(cat.id) ?? [];
+      const treeNames = [cat.name, ...childNames];
 
       setCategoryTxMap((prev) => ({
         ...prev,
@@ -867,7 +1188,7 @@ export function BudgetPage() {
 
       try {
         const res = await api.transactions.list({
-          category: cat.name,
+          ...(treeNames.length > 1 ? { categories: treeNames } : { category: cat.name }),
           from,
           to,
           includeTransfers: false,
@@ -890,21 +1211,34 @@ export function BudgetPage() {
         }));
       }
     },
-    [defaultAsOfDate],
+    [childCategoryNamesById, defaultAsOfDate],
   );
+
+  const lastManualExpandIdRef = useRef<string | null>(null);
 
   const toggleCategoryExpand = useCallback(
     (cat: { id: string; name: string }) => {
-      setExpandedCategoryId((prev) => {
-        if (prev === cat.id) return null;
+      const isCollapsing = expandedCategoryId === cat.id;
+      const nextId = isCollapsing ? null : cat.id;
+      lastManualExpandIdRef.current = nextId;
+      setExpandedCategoryId(nextId);
+      if (nextId) {
         const cacheKey = `${month}:${cat.id}`;
         if (!categoryTxMap[cacheKey]) {
           void fetchCategoryExpenses(cat, month);
         }
-        return cat.id;
+      }
+      patchSearchParams((next) => {
+        next.delete('category');
+        next.delete('editLimit');
+        if (nextId) {
+          next.set('categoryId', nextId);
+        } else {
+          next.delete('categoryId');
+        }
       });
     },
-    [categoryTxMap, fetchCategoryExpenses, month],
+    [categoryTxMap, expandedCategoryId, fetchCategoryExpenses, month, patchSearchParams],
   );
 
   // Re-fetch currently expanded category when the selected month changes
@@ -1085,7 +1419,7 @@ export function BudgetPage() {
 
   const upcomingBills = useMemo(() => {
     if (!overview) return { items: [], total7d: 0, total30d: 0, overdueCount: 0 };
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = workspace === 'demo' ? DEMO_AS_OF_DATE : getTodayIso();
     const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
     const items = overview.recurringItems
       .filter((r) => r.active && !r.isIncome)
@@ -1114,7 +1448,7 @@ export function BudgetPage() {
       total30d: round2(total30d),
       overdueCount,
     };
-  }, [overview]);
+  }, [overview, workspace]);
 
   // Split bar normalized widths
   const splitVisualPcts = useMemo(() => {
@@ -1135,7 +1469,7 @@ export function BudgetPage() {
   }, [overview]);
 
   // ---- Salary Editor handlers ----
-  const openSalaryModal = () => {
+  const openSalaryModal = useCallback(() => {
     if (salaryProfile) {
       const empDeds = salaryProfile.deductions
         .filter((d) => !d.isEmployerMatch && d.kind !== 'retirement_match')
@@ -1150,7 +1484,7 @@ export function BudgetPage() {
       const matchesAuto = Math.abs(calcNet - salaryProfile.netPerPay) < 0.05;
       setSalaryDraft({
         name: salaryProfile.name,
-        province: salaryProfile.province || 'QC',
+        province: salaryProfile.province || appProvince,
         payFrequency: salaryProfile.payFrequency,
         grossPerPay: String(salaryProfile.grossPerPay),
         employerMatchPerPay: String(salaryProfile.employerMatchPerPay),
@@ -1159,24 +1493,29 @@ export function BudgetPage() {
         deductions: empDeds,
       });
     } else {
+      const calc = calculatePayrollDeductions({
+        province: appProvince,
+        payFrequency: 'biweekly',
+        grossPerPay: 3000,
+      });
       setSalaryDraft({
         name: 'Primary Paycheque',
-        province: 'QC',
+        province: appProvince,
         payFrequency: 'biweekly',
         grossPerPay: '3000',
         employerMatchPerPay: '120',
         autoCalcNet: true,
-        manualNetPerPay: '2000',
-        deductions: [
-          { id: 'ded-fed-tax', label: 'Federal Income Tax', kind: 'tax', amount: '350' },
-          { id: 'ded-prov-tax', label: 'Quebec Provincial Tax', kind: 'tax', amount: '410' },
-          { id: 'ded-qpp', label: 'QPP / CPP', kind: 'statutory', amount: '170' },
-          { id: 'ded-ei', label: 'EI (Assurance-emploi)', kind: 'statutory', amount: '40' },
-        ],
+        manualNetPerPay: calc.netPerPay.toFixed(2),
+        deductions: calc.deductions.map((d) => ({
+          id: d.id,
+          label: d.label,
+          kind: d.kind,
+          amount: d.amount.toFixed(2),
+        })),
       });
     }
     setSalaryModalOpen(true);
-  };
+  }, [appProvince, salaryProfile]);
 
   const salaryDraftPreview = useMemo(() => {
     if (!salaryDraft) return null;
@@ -1306,7 +1645,7 @@ export function BudgetPage() {
     );
   };
 
-  const handleSaveSalary = async (e: React.FormEvent) => {
+  const handleSaveSalary = async (e: FormEvent) => {
     e.preventDefault();
     if (!salaryDraft || !salaryDraftPreview) return;
     if (!salaryDraft.name.trim()) {
@@ -1328,6 +1667,7 @@ export function BudgetPage() {
       setSalaryModalOpen(false);
       notify('Salary & paycheque profile saved.', 'success');
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to save salary profile', 'error');
     } finally {
@@ -1368,6 +1708,7 @@ export function BudgetPage() {
       }
       setInlineLimitId(null);
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to update category limit', 'error');
     } finally {
@@ -1386,6 +1727,7 @@ export function BudgetPage() {
         'success',
       );
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to copy last month limits', 'error');
     } finally {
@@ -1430,7 +1772,7 @@ export function BudgetPage() {
     });
   };
 
-  const handleSaveCategory = async (e: React.FormEvent) => {
+  const handleSaveCategory = async (e: FormEvent) => {
     e.preventDefault();
     const trimmed = categoryModal.name.trim();
     const limitNum = Number(categoryModal.monthlyLimit);
@@ -1461,6 +1803,7 @@ export function BudgetPage() {
       }
       setCategoryModal((prev) => ({ ...prev, open: false }));
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to save category', 'error');
     } finally {
@@ -1485,6 +1828,7 @@ export function BudgetPage() {
         );
       }
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Auto-detect failed', 'error');
     } finally {
@@ -1500,6 +1844,7 @@ export function BudgetPage() {
         'info',
       );
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to update recurring item', 'error');
     }
@@ -1540,7 +1885,7 @@ export function BudgetPage() {
     });
   };
 
-  const handleSaveRecurring = async (e: React.FormEvent) => {
+  const handleSaveRecurring = async (e: FormEvent) => {
     e.preventDefault();
     const amountNum = Number(recurringModal.amount);
     if (!recurringModal.name.trim()) {
@@ -1579,6 +1924,7 @@ export function BudgetPage() {
       }
       setRecurringModal((prev) => ({ ...prev, open: false }));
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to save recurring item', 'error');
     } finally {
@@ -1597,6 +1943,7 @@ export function BudgetPage() {
       monthlyContribution: '300',
       targetDate: '',
       linkedAccountId: '',
+      autoSyncBalance: false,
       priority: String((overview?.savingsGoals.length ?? 0) + 1),
     });
   };
@@ -1611,11 +1958,12 @@ export function BudgetPage() {
       monthlyContribution: String(goal.monthlyContribution),
       targetDate: goal.targetDate ?? '',
       linkedAccountId: goal.linkedAccountId ?? '',
+      autoSyncBalance: Boolean(goal.autoSyncBalance && goal.linkedAccountId),
       priority: String(goal.priority),
     });
   };
 
-  const handleSaveGoal = async (e: React.FormEvent) => {
+  const handleSaveGoal = async (e: FormEvent) => {
     e.preventDefault();
     const targetNum = Number(goalModal.targetAmount);
     const currentNum = Number(goalModal.currentAmount);
@@ -1644,6 +1992,7 @@ export function BudgetPage() {
         monthlyContribution: round2(monthlyNum),
         targetDate: goalModal.targetDate.trim() ? goalModal.targetDate.trim() : null,
         linkedAccountId: goalModal.linkedAccountId || null,
+        autoSyncBalance: Boolean(goalModal.linkedAccountId && goalModal.autoSyncBalance),
         priority: priorityNum,
       };
       if (goalModal.editingId) {
@@ -1655,10 +2004,50 @@ export function BudgetPage() {
       }
       setGoalModal((prev) => ({ ...prev, open: false }));
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to save goal', 'error');
     } finally {
       setSavingGoal(false);
+    }
+  };
+
+  const handleToggleGoalAutoSync = async (goal: SavingsGoal) => {
+    if (!goal.linkedAccountId) return;
+    setTogglingGoalAutoSyncId(goal.id);
+    try {
+      const nextAuto = !goal.autoSyncBalance;
+      await api.budget.updateGoal(goal.id, { autoSyncBalance: nextAuto });
+      notify(
+        nextAuto
+          ? `Enabled auto-sync for "${goal.name}".`
+          : `Switched "${goal.name}" to manual balance.`,
+        'info',
+      );
+      await loadBudgetData(month);
+      bumpRefresh();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to update goal sync', 'error');
+    } finally {
+      setTogglingGoalAutoSyncId(null);
+    }
+  };
+
+  const handleSyncGoalBalance = async (goal: SavingsGoal) => {
+    if (!goal.linkedAccountId) return;
+    setSyncingGoalId(goal.id);
+    try {
+      const res = await api.budget.syncGoalBalance(goal.id);
+      notify(
+        `Synced "${res.goal.name}" to linked account balance ($${res.goal.currentAmount.toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}).`,
+        'success',
+      );
+      await loadBudgetData(month);
+      bumpRefresh();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Unable to sync goal balance', 'error');
+    } finally {
+      setSyncingGoalId(null);
     }
   };
 
@@ -1679,12 +2068,135 @@ export function BudgetPage() {
       }
       setDeleteTarget(null);
       await loadBudgetData(month);
+      bumpRefresh();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Delete failed', 'error');
     } finally {
       setDeleting(false);
     }
   };
+
+  // ---- Deep-link URL reactions (categoryId, category, editLimit, billId, goalId, section, editSplit, editSalary) ----
+  const handledCatDeepLinkRef = useRef<string>('');
+  useEffect(() => {
+    if (!overview) return;
+    if (!urlCategoryIdParam && !urlCategoryNameParam) {
+      handledCatDeepLinkRef.current = '';
+      return;
+    }
+    const targetCat = urlCategoryIdParam
+      ? overview.categories.find((c) => c.id === urlCategoryIdParam)
+      : overview.categories.find(
+          (c) => c.name.toLowerCase() === (urlCategoryNameParam ?? '').toLowerCase(),
+        );
+    if (!targetCat) return;
+
+    const deepKey = `${location.key}|${activeTab}|${month}|${targetCat.id}|${urlEditLimitParam ? '1' : '0'}`;
+    if (handledCatDeepLinkRef.current === deepKey) return;
+    handledCatDeepLinkRef.current = deepKey;
+
+    if (lastManualExpandIdRef.current === targetCat.id && !urlEditLimitParam) {
+      lastManualExpandIdRef.current = null;
+      return;
+    }
+
+    setExpandedCategoryId(targetCat.id);
+    const cacheKey = `${month}:${targetCat.id}`;
+    if (!categoryTxMap[cacheKey]) {
+      void fetchCategoryExpenses(targetCat, month);
+    }
+
+    if (urlEditLimitParam) {
+      setInlineLimitId(targetCat.id);
+      setInlineLimitValue(String(targetCat.monthlyLimit));
+      patchSearchParams((next) => {
+        next.delete('editLimit');
+      });
+    }
+
+    if (activeTab === 'categories') {
+      flashAndScrollElement(`budget-cat-${targetCat.id}`, 'center');
+    }
+  }, [
+    overview,
+    activeTab,
+    month,
+    location.key,
+    urlCategoryIdParam,
+    urlCategoryNameParam,
+    urlEditLimitParam,
+    categoryTxMap,
+    fetchCategoryExpenses,
+    patchSearchParams,
+    flashAndScrollElement,
+  ]);
+
+  const handledBillGoalDeepLinkRef = useRef<string>('');
+  useEffect(() => {
+    if (!overview || activeTab !== 'bills') return;
+    if (!urlBillIdParam && !urlGoalIdParam) {
+      handledBillGoalDeepLinkRef.current = '';
+      return;
+    }
+    const deepKey = `${location.key}|${urlBillIdParam ?? ''}|${urlGoalIdParam ?? ''}`;
+    if (handledBillGoalDeepLinkRef.current === deepKey) return;
+
+    if (urlBillIdParam && overview.recurringItems.some((r) => r.id === urlBillIdParam)) {
+      handledBillGoalDeepLinkRef.current = deepKey;
+      flashAndScrollElement(`budget-bill-${urlBillIdParam}`, 'center');
+      return;
+    }
+    if (urlGoalIdParam && overview.savingsGoals.some((g) => g.id === urlGoalIdParam)) {
+      handledBillGoalDeepLinkRef.current = deepKey;
+      flashAndScrollElement(`budget-goal-${urlGoalIdParam}`, 'center');
+    }
+  }, [overview, activeTab, location.key, urlBillIdParam, urlGoalIdParam, flashAndScrollElement]);
+
+  const handledSectionDeepLinkRef = useRef<string>('');
+  useEffect(() => {
+    if (!overview || !urlSectionParam) {
+      if (!urlSectionParam) handledSectionDeepLinkRef.current = '';
+      return;
+    }
+    const sectionTargetMap: Record<string, string> = {
+      split: 'budget-section-split',
+      upcoming: 'budget-section-upcoming',
+      trend: 'budget-section-trend',
+      goals: 'budget-section-goals',
+      recurring: 'budget-section-recurring',
+    };
+    const elementId = sectionTargetMap[urlSectionParam];
+    if (!elementId) return;
+    const deepKey = `${location.key}|${activeTab}|${urlSectionParam}`;
+    if (handledSectionDeepLinkRef.current === deepKey) return;
+    handledSectionDeepLinkRef.current = deepKey;
+    flashAndScrollElement(elementId, 'start');
+  }, [overview, activeTab, location.key, urlSectionParam, flashAndScrollElement]);
+
+  useEffect(() => {
+    if (!overview || !urlEditSplitParam) return;
+    setSplitDraft({
+      needs: String(budgetSplit.needs),
+      wants: String(budgetSplit.wants),
+      savings: String(budgetSplit.savings),
+    });
+    setEditingSplit(true);
+    patchSearchParams((next) => {
+      if (next.get('tab') && next.get('tab') !== 'overview') {
+        next.delete('tab');
+      }
+      next.delete('editSplit');
+    });
+    flashAndScrollElement('budget-section-split', 'center');
+  }, [overview, urlEditSplitParam, budgetSplit, patchSearchParams, flashAndScrollElement]);
+
+  useEffect(() => {
+    if (!overview || !urlEditSalaryParam) return;
+    openSalaryModal();
+    patchSearchParams((next) => {
+      next.delete('editSalary');
+    });
+  }, [overview, urlEditSalaryParam, openSalaryModal, patchSearchParams]);
 
   const categoryNamesList = useMemo(() => {
     const names = new Set<string>();
@@ -1696,6 +2208,12 @@ export function BudgetPage() {
     return Array.from(names).sort((a, b) => a.localeCompare(b));
   }, [overview]);
 
+  const periodBounds = useMemo(
+    () => getBudgetPeriodBounds(month, defaultAsOfDate),
+    [month, defaultAsOfDate],
+  );
+  const splitCompactLabel = formatSplitLabel(budgetSplit).replace(/ \/ /g, '/');
+
   return (
     <div className="stack-lg">
       {/* Page Header + Period Selector */}
@@ -1705,11 +2223,7 @@ export function BudgetPage() {
             <button
               type="button"
               className="btn btn-secondary btn-sm btn-icon"
-              onClick={() => {
-                const nextPeriod = shiftBudgetPeriod(month, -1);
-                setMonth(nextPeriod);
-                setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
-              }}
+              onClick={() => handleSelectMonth(shiftBudgetPeriod(month, -1))}
               aria-label={
                 parseCustomRangePeriod(month)
                   ? 'Previous period'
@@ -1731,20 +2245,13 @@ export function BudgetPage() {
               value={month}
               currentYear={Number(defaultAsOfDate.slice(0, 4)) || undefined}
               currentMonth={defaultMonth}
-              onSelectPeriod={(nextPeriod) => {
-                setMonth(nextPeriod);
-                setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
-              }}
+              onSelectPeriod={handleSelectMonth}
               ariaLabel="Select budget month, year, range, or YTD"
             />
             <button
               type="button"
               className="btn btn-secondary btn-sm btn-icon"
-              onClick={() => {
-                const nextPeriod = shiftBudgetPeriod(month, 1);
-                setMonth(nextPeriod);
-                setSelectedDate((prev) => clampDateToMonth(prev, nextPeriod));
-              }}
+              onClick={() => handleSelectMonth(shiftBudgetPeriod(month, 1))}
               aria-label={
                 parseCustomRangePeriod(month)
                   ? 'Next period'
@@ -1769,7 +2276,7 @@ export function BudgetPage() {
               type="button"
               className="btn btn-ghost btn-sm"
               onClick={() => {
-                setMonth(defaultMonth);
+                handleSelectMonth(defaultMonth);
                 setSelectedDate(defaultAsOfDate);
               }}
             >
@@ -1786,7 +2293,7 @@ export function BudgetPage() {
             <h1 className="page-title">Budget</h1>
           </div>
           <p className="page-subtitle">
-            Paycheque deductions, {formatSplitLabel(budgetSplit).replace(/ \/ /g, '/')} allocation, category pacing for{' '}
+            Paycheque deductions, {splitCompactLabel} allocation, category pacing for{' '}
             <span className="font-mono">{formatBudgetPeriodLabel(month)}</span>
             , recurring bills, and savings goals.
           </p>
@@ -1866,6 +2373,7 @@ export function BudgetPage() {
             const expectedTrackPct = Math.min(100, Math.max(0, monthPacing.elapsedPct));
             const tagAnchorPct = Math.min(88, Math.max(12, expectedTrackPct));
             const remainingBudget = round2(totalBudgeted - totalSpent);
+            const hasAnyOverCategory = overview.categories.some((c) => c.remainingCad < 0);
 
             const periodDayLabel = customRange
               ? `Custom range · ${customRange.days} ${customRange.days === 1 ? 'day' : 'days'}`
@@ -1880,6 +2388,8 @@ export function BudgetPage() {
                     : isYearly
                       ? `Upcoming year ${month}`
                       : `${formatDate(month, 'long')} upcoming`;
+
+            const monthOpt = month !== defaultMonth ? month : undefined;
 
             return (
               <section className="budget-pace-hero" aria-label="Budget pacing at a glance">
@@ -1898,7 +2408,15 @@ export function BudgetPage() {
                       </span>
                     </div>
                   </div>
-                  <span className={`budget-pace-pill ${toneClass}`}>
+                  <Link
+                    to={buildBudgetHref({
+                      tab: 'categories',
+                      month: monthOpt,
+                      ...(isOverPace ? { status: 'over' } : {}),
+                    })}
+                    className={`budget-pace-pill is-clickable ${toneClass}`}
+                    title={isOverPace ? 'View over-budget categories' : 'View category budgets'}
+                  >
                     {isOverPace ? (
                       <>
                         <MoneyText amount={Math.abs(paceDelta)} /> over pace
@@ -1908,7 +2426,8 @@ export function BudgetPage() {
                         <MoneyText amount={Math.abs(paceDelta)} /> under pace
                       </>
                     )}
-                  </span>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </Link>
                 </div>
 
                 <div className="budget-pace-slider-wrap">
@@ -1958,30 +2477,63 @@ export function BudgetPage() {
                 </div>
 
                 <div className="budget-pace-metrics">
-                  <div className="budget-pace-metric">
-                    <span className="budget-pace-metric-label">Actual Spent</span>
+                  <Link
+                    to={buildTransactionsHref({
+                      from: periodBounds.from,
+                      to: periodBounds.to,
+                      includeTransfers: false,
+                    })}
+                    className="budget-pace-metric is-clickable"
+                    title="Inspect transactions in this period"
+                  >
+                    <span className="budget-pace-metric-top">
+                      <span className="budget-pace-metric-label">Actual Spent</span>
+                      <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
+                    </span>
                     <span className="budget-pace-metric-val">
                       <MoneyText amount={totalSpent} />
                     </span>
-                  </div>
-                  <div className="budget-pace-metric">
-                    <span className="budget-pace-metric-label">
-                      {monthPacing.state === 'current'
-                        ? `Expected (Day ${monthPacing.dayOfMonth})`
-                        : 'Budget Target'}
+                  </Link>
+                  <Link
+                    to={buildBudgetHref({ tab: 'categories', month: monthOpt })}
+                    className="budget-pace-metric is-clickable"
+                    title="Edit category budget limits"
+                  >
+                    <span className="budget-pace-metric-top">
+                      <span className="budget-pace-metric-label">
+                        {monthPacing.state === 'current'
+                          ? `Expected (Day ${monthPacing.dayOfMonth})`
+                          : 'Budget Target'}
+                      </span>
+                      <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
                     </span>
                     <span className="budget-pace-metric-val">
                       <MoneyText amount={expectedSpend} />
                     </span>
-                  </div>
-                  <div className="budget-pace-metric">
-                    <span className="budget-pace-metric-label">
-                      {remainingBudget >= 0 ? 'Remaining' : 'Over Budget'}
+                  </Link>
+                  <Link
+                    to={buildBudgetHref({
+                      tab: 'categories',
+                      month: monthOpt,
+                      ...(remainingBudget < 0 || hasAnyOverCategory ? { status: 'over' } : {}),
+                    })}
+                    className="budget-pace-metric is-clickable"
+                    title={
+                      remainingBudget < 0 || hasAnyOverCategory
+                        ? 'Review over-limit categories'
+                        : 'View category remaining room'
+                    }
+                  >
+                    <span className="budget-pace-metric-top">
+                      <span className="budget-pace-metric-label">
+                        {remainingBudget >= 0 ? 'Remaining' : 'Over Budget'}
+                      </span>
+                      <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
                     </span>
                     <span className="budget-pace-metric-val">
                       <MoneyText amount={Math.abs(remainingBudget)} />
                     </span>
-                  </div>
+                  </Link>
                 </div>
               </section>
             );
@@ -1995,6 +2547,7 @@ export function BudgetPage() {
             const salaryMultiplier = getPeriodLimitMultiplier(month, defaultAsOfDate);
             const expectedNetForPeriod = round2(salarySummary.monthlyNetCad * salaryMultiplier);
             const expectedGrossForPeriod = round2(salarySummary.monthlyGrossCad * salaryMultiplier);
+            const monthOpt = month !== defaultMonth ? month : undefined;
 
             return (
               <div className="kpi-grid">
@@ -2009,6 +2562,12 @@ export function BudgetPage() {
                           : 'Monthly Net Salary'
                   }
                   amount={expectedNetForPeriod}
+                  to={
+                    salaryProfile
+                      ? buildBudgetHref({ tab: 'salary', month: monthOpt })
+                      : undefined
+                  }
+                  onClick={!salaryProfile ? openSalaryModal : undefined}
                   subtitle={
                     salaryProfile ? (
                       <span>
@@ -2033,6 +2592,12 @@ export function BudgetPage() {
                           : 'Actual Month Income'
                   }
                   amount={actualIncome}
+                  to={buildTransactionsHref({
+                    bucket: 'income',
+                    from: periodBounds.from,
+                    to: periodBounds.to,
+                    includeTransfers: false,
+                  })}
                   subtitle={
                     expectedNetForPeriod > 0 ? (
                       <span>
@@ -2047,6 +2612,11 @@ export function BudgetPage() {
                 <KpiCard
                   label="Budget vs Spent"
                   amount={totalSpent}
+                  to={buildBudgetHref({
+                    tab: 'categories',
+                    month: monthOpt,
+                    ...(budgetUtilizationPct > 100 ? { status: 'over' } : {}),
+                  })}
                   delta={formatPct(budgetUtilizationPct, false, 1)}
                   deltaTone={
                     budgetUtilizationPct > 100
@@ -2066,11 +2636,12 @@ export function BudgetPage() {
                 <KpiCard
                   label="Net Savings & Rate"
                   value={<MoneyText amount={netSavings} signed colorize />}
+                  to={buildPlannerHref()}
                   delta={actualIncome > 0 ? formatPct(savingsRatePct, false, 1) : '—'}
                   deltaTone={
                     actualIncome <= 0
                       ? 'neutral'
-                      : savingsRatePct >= 20
+                      : savingsRatePct >= budgetSplit.savings
                         ? 'positive'
                         : savingsRatePct >= 0
                           ? 'warning'
@@ -2095,19 +2666,19 @@ export function BudgetPage() {
 
           {(() => {
             const audit = overview.auditSummary;
-            const buildAuditNavUrl = (tag: 'remove' | 'review' | 'okay') => {
-              const params = new URLSearchParams({ auditTag: tag });
-              const { from, to } = getBudgetPeriodBounds(month, defaultAsOfDate);
-              params.set('from', from);
-              params.set('to', to);
-              return `/transactions?${params.toString()}`;
-            };
+            const buildAuditNavUrl = (tag: 'remove' | 'review' | 'okay') =>
+              buildTransactionsHref({
+                auditTag: tag,
+                from: periodBounds.from,
+                to: periodBounds.to,
+              });
 
             const removeCad = audit?.removeCad ?? 0;
             const removeCount = audit?.removeCount ?? 0;
             const reviewCad = audit?.reviewCad ?? 0;
             const reviewCount = audit?.reviewCount ?? 0;
             const projectedAfterCuts = Math.max(0, round2(totalSpent - removeCad));
+            const monthOpt = month !== defaultMonth ? month : undefined;
 
             return (
               <section className="card" aria-label="Next-Month Cuts audit summary">
@@ -2126,9 +2697,46 @@ export function BudgetPage() {
                             .
                           </>
                         ) : (
-                          'Tag expenses as Remove or Review in Transactions to track next-month cuts here.'
+                          <>
+                            Tag expenses as Remove or Review in{' '}
+                            <Link
+                              to={buildTransactionsHref({
+                                from: periodBounds.from,
+                                to: periodBounds.to,
+                              })}
+                              className="budget-inline-link"
+                              style={{ fontWeight: 600 }}
+                            >
+                              Transactions
+                            </Link>{' '}
+                            to track next-month cuts here.
+                          </>
                         )}
                       </span>
+                      {removeCount > 0 || reviewCount > 0 ? (
+                        <div className="budget-cuts-actions">
+                          <Link
+                            to={buildBudgetHref({
+                              tab: 'categories',
+                              month: monthOpt,
+                              excludeAudit: removeCount > 0 ? 'remove' : 'review',
+                            })}
+                            className="btn btn-ghost btn-sm"
+                            style={{ height: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                          >
+                            Preview in Categories →
+                          </Link>
+                          {removeCad > 0 ? (
+                            <Link
+                              to={buildPlannerHref({ extraSavings: Math.round(removeCad) })}
+                              className="btn btn-ghost btn-sm"
+                              style={{ height: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                            >
+                              Model in Planner →
+                            </Link>
+                          ) : null}
+                        </div>
+                      ) : null}
                     </div>
 
                     <div className="budget-cuts-chips">
@@ -2149,10 +2757,9 @@ export function BudgetPage() {
                           setHoveredAuditKey((prev) => (prev === 'cuts:remove' ? null : prev))
                         }
                       >
-                        <button
-                          type="button"
+                        <Link
+                          to={buildAuditNavUrl('remove')}
                           className="budget-cut-chip budget-cut-chip--remove"
-                          onClick={() => navigate(buildAuditNavUrl('remove'))}
                         >
                           <span className="budget-cut-dot" aria-hidden="true" />
                           <span className="budget-cut-label">Remove</span>
@@ -2160,7 +2767,7 @@ export function BudgetPage() {
                             <MoneyText amount={removeCad} />
                           </span>
                           <span className="budget-cut-count tabular-nums">{removeCount}</span>
-                        </button>
+                        </Link>
                         {hoveredAuditKey === 'cuts:remove' && removeCount > 0
                           ? renderAuditHoverPopover('remove', removeCad, removeCount, 'right')
                           : null}
@@ -2183,10 +2790,9 @@ export function BudgetPage() {
                           setHoveredAuditKey((prev) => (prev === 'cuts:review' ? null : prev))
                         }
                       >
-                        <button
-                          type="button"
+                        <Link
+                          to={buildAuditNavUrl('review')}
                           className="budget-cut-chip budget-cut-chip--review"
-                          onClick={() => navigate(buildAuditNavUrl('review'))}
                         >
                           <span className="budget-cut-dot" aria-hidden="true" />
                           <span className="budget-cut-label">Review</span>
@@ -2194,7 +2800,7 @@ export function BudgetPage() {
                             <MoneyText amount={reviewCad} />
                           </span>
                           <span className="budget-cut-count tabular-nums">{reviewCount}</span>
-                        </button>
+                        </Link>
                         {hoveredAuditKey === 'cuts:review' && reviewCount > 0
                           ? renderAuditHoverPopover('review', reviewCad, reviewCount, 'right')
                           : null}
@@ -2215,22 +2821,45 @@ export function BudgetPage() {
               salarySummary.monthlyNetCad,
               {
                 onQuickEditCategory: (cat) => {
+                  setExpandedCategoryId(cat.id);
+                  const cacheKey = `${month}:${cat.id}`;
+                  if (!categoryTxMap[cacheKey]) {
+                    void fetchCategoryExpenses(cat, month);
+                  }
                   setInlineLimitId(cat.id);
                   setInlineLimitValue(String(cat.monthlyLimit));
+                  patchSearchParams((next) => {
+                    next.set('tab', 'categories');
+                    next.delete('bucket');
+                    next.delete('status');
+                    next.delete('search');
+                    next.set('categoryId', cat.id);
+                    next.delete('editLimit');
+                  });
+                  flashAndScrollElement(`budget-cat-${cat.id}`, 'center');
                 },
                 onViewCategoryTransactions: (categoryName) => {
-                  const params = new URLSearchParams({ category: categoryName });
-                  const { from, to } = getBudgetPeriodBounds(month, defaultAsOfDate);
-                  params.set('from', from);
-                  params.set('to', to);
-                  navigate(`/transactions?${params.toString()}`);
+                  navigate(buildCategoryTransactionsHref(categoryName, month));
                 },
                 onOpenGoalModal: (goalId) => {
                   const found = overview.savingsGoals.find((g) => g.id === goalId);
                   if (found) openEditGoalModal(found);
                 },
                 onOpenSalaryModal: openSalaryModal,
+                onFilterBucket: (bucket) => {
+                  patchSearchParams((next) => {
+                    next.set('tab', 'categories');
+                    next.set('bucket', bucket);
+                  });
+                },
+                onOpenBill: (billId) => {
+                  patchSearchParams((next) => {
+                    next.set('tab', 'bills');
+                    next.set('billId', billId);
+                  });
+                },
               },
+              { budgetSplit },
             )}
           />
 
@@ -2249,6 +2878,7 @@ export function BudgetPage() {
               splitDraft.wants.trim() !== '' &&
               splitDraft.savings.trim() !== '' &&
               isValidBudgetSplit({ needs: draftNeeds, wants: draftWants, savings: draftSavings });
+            const monthOpt = month !== defaultMonth ? month : undefined;
 
             const openSplitEditor = () => {
               setSplitDraft({
@@ -2259,22 +2889,31 @@ export function BudgetPage() {
               setEditingSplit(true);
             };
 
-            const saveSplitEditor = () => {
-              if (!draftValid) return;
-              setBudgetSplit({
+            const saveSplitEditor = async () => {
+              if (!draftValid || savingSplit) return;
+              const nextSplit = {
                 needs: Math.round(draftNeeds * 10) / 10,
                 wants: Math.round(draftWants * 10) / 10,
                 savings: Math.round(draftSavings * 10) / 10,
-              });
-              setEditingSplit(false);
-              notify(
-                `Updated allocation target to ${Math.round(draftNeeds * 10) / 10} / ${Math.round(draftWants * 10) / 10} / ${Math.round(draftSavings * 10) / 10}.`,
-                'success',
-              );
+              };
+              setSavingSplit(true);
+              try {
+                await updateBudgetSplit(nextSplit);
+                setEditingSplit(false);
+                notify(
+                  `Updated allocation target to ${nextSplit.needs} / ${nextSplit.wants} / ${nextSplit.savings}.`,
+                  'success',
+                );
+                await loadBudgetData(month);
+              } catch {
+                // updateBudgetSplit notifies on error
+              } finally {
+                setSavingSplit(false);
+              }
             };
 
             return (
-              <section className="card" aria-labelledby="split-heading">
+              <section id="budget-section-split" className="card" aria-labelledby="split-heading">
                 <div className="card-header">
                   <div>
                     <h2 id="split-heading" className="card-title title-with-info">
@@ -2331,7 +2970,7 @@ export function BudgetPage() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && draftValid) {
                                 e.preventDefault();
-                                saveSplitEditor();
+                                void saveSplitEditor();
                               } else if (e.key === 'Escape') {
                                 setEditingSplit(false);
                               }
@@ -2354,7 +2993,7 @@ export function BudgetPage() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && draftValid) {
                                 e.preventDefault();
-                                saveSplitEditor();
+                                void saveSplitEditor();
                               } else if (e.key === 'Escape') {
                                 setEditingSplit(false);
                               }
@@ -2377,7 +3016,7 @@ export function BudgetPage() {
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' && draftValid) {
                                 e.preventDefault();
-                                saveSplitEditor();
+                                void saveSplitEditor();
                               } else if (e.key === 'Escape') {
                                 setEditingSplit(false);
                               }
@@ -2409,16 +3048,17 @@ export function BudgetPage() {
                           type="button"
                           className="btn btn-ghost btn-sm"
                           onClick={() => setEditingSplit(false)}
+                          disabled={savingSplit}
                         >
                           Cancel
                         </button>
                         <button
                           type="button"
                           className="btn btn-primary btn-sm"
-                          disabled={!draftValid}
-                          onClick={saveSplitEditor}
+                          disabled={!draftValid || savingSplit}
+                          onClick={() => void saveSplitEditor()}
                         >
-                          Save Split
+                          {savingSplit ? 'Saving…' : 'Save Split'}
                         </button>
                       </div>
                     </div>
@@ -2430,20 +3070,38 @@ export function BudgetPage() {
                       <div className="split-bar" aria-label={`Actual ${splitLabel} split bar`}>
                         {splitVisualPcts.hasData ? (
                           <>
-                            <div
-                              className="split-segment split-segment--needs"
+                            <Link
+                              to={buildBudgetHref({
+                                tab: 'categories',
+                                month: monthOpt,
+                                bucket: 'needs',
+                              })}
+                              className="split-segment split-segment--needs split-segment--interactive"
                               style={{ width: `${splitVisualPcts.needsW}%` }}
-                              title={`Needs: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'needs')?.actualPct ?? 0, false, 1)}`}
+                              title={`Needs: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'needs')?.actualPct ?? 0, false, 1)} — Click to view Needs categories`}
+                              aria-label="Filter Needs categories"
                             />
-                            <div
-                              className="split-segment split-segment--wants"
+                            <Link
+                              to={buildBudgetHref({
+                                tab: 'categories',
+                                month: monthOpt,
+                                bucket: 'wants',
+                              })}
+                              className="split-segment split-segment--wants split-segment--interactive"
                               style={{ width: `${splitVisualPcts.wantsW}%` }}
-                              title={`Wants: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'wants')?.actualPct ?? 0, false, 1)}`}
+                              title={`Wants: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'wants')?.actualPct ?? 0, false, 1)} — Click to view Wants categories`}
+                              aria-label="Filter Wants categories"
                             />
-                            <div
-                              className="split-segment split-segment--savings"
+                            <Link
+                              to={buildBudgetHref({
+                                tab: 'categories',
+                                month: monthOpt,
+                                bucket: 'savings',
+                              })}
+                              className="split-segment split-segment--savings split-segment--interactive"
                               style={{ width: `${splitVisualPcts.savingsW}%` }}
-                              title={`Savings: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'savings')?.actualPct ?? 0, false, 1)}`}
+                              title={`Savings: ${formatPct(overview.bucketBreakdown.find((b) => b.bucket === 'savings')?.actualPct ?? 0, false, 1)} — Click to view Savings categories`}
+                              aria-label="Filter Savings categories"
                             />
                           </>
                         ) : null}
@@ -2487,16 +3145,52 @@ export function BudgetPage() {
                           : Math.abs(delta) <= 8
                             ? 'warning'
                             : 'negative';
+                      const bucketHref = buildBudgetHref({
+                        tab: 'categories',
+                        month: monthOpt,
+                        bucket: b.bucket,
+                      });
+                      const bucketTxHref = buildTransactionsHref({
+                        bucket: b.bucket,
+                        from: periodBounds.from,
+                        to: periodBounds.to,
+                        includeTransfers: false,
+                      });
 
                       return (
-                        <div key={b.bucket} className="split-bucket-box">
+                        <div
+                          key={b.bucket}
+                          className="split-bucket-box is-clickable"
+                          role="button"
+                          tabIndex={0}
+                          onClick={() => navigate(bucketHref)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              navigate(bucketHref);
+                            }
+                          }}
+                          aria-label={`View ${getBucketLabel(b.bucket)} categories`}
+                        >
                           <div className="row-between">
                             <StatusBadge
                               tone={getBucketTone(b.bucket)}
                               label={getBucketLabel(b.bucket)}
                               dot
                             />
-                            <span className="micro-label">Target {targetPct}%</span>
+                            <span className="split-bucket-head-right">
+                              <span className="micro-label">Target {targetPct}%</span>
+                              <Link
+                                to={bucketTxHref}
+                                className="inline-jump-link"
+                                onClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                title={`View ${getBucketLabel(b.bucket)} transactions`}
+                                aria-label={`View ${getBucketLabel(b.bucket)} transactions`}
+                              >
+                                <ArrowUpRight size={12} aria-hidden="true" />
+                              </Link>
+                            </span>
                           </div>
 
                           <div className="row-between">
@@ -2536,7 +3230,11 @@ export function BudgetPage() {
 
           {/* Upcoming Bills (Next 30 Days) */}
           {upcomingBills.items.length > 0 ? (
-            <section className="card upcoming-bills-card" aria-labelledby="upcoming-bills-heading">
+            <section
+              id="budget-section-upcoming"
+              className="card upcoming-bills-card"
+              aria-labelledby="upcoming-bills-heading"
+            >
               <div className="card-header">
                 <div>
                   <h2 id="upcoming-bills-heading" className="card-title">
@@ -2551,6 +3249,11 @@ export function BudgetPage() {
                     <StatusBadge
                       tone="negative"
                       label={`${upcomingBills.overdueCount} overdue`}
+                      to={buildBudgetHref({
+                        tab: 'bills',
+                        month: month !== defaultMonth ? month : undefined,
+                      })}
+                      title="Review overdue recurring bills"
                     />
                   ) : null}
                   <span>
@@ -2559,6 +3262,15 @@ export function BudgetPage() {
                   <span>
                     Next 30d: <strong><MoneyText amount={upcomingBills.total30d} /></strong>
                   </span>
+                  <Link
+                    to={buildBudgetHref({
+                      tab: 'bills',
+                      month: month !== defaultMonth ? month : undefined,
+                    })}
+                    className="btn btn-ghost btn-sm"
+                  >
+                    Manage Bills →
+                  </Link>
                 </div>
               </div>
               <div className="card-body">
@@ -2571,18 +3283,46 @@ export function BudgetPage() {
                       : bill.daysUntil === 0
                         ? 'Due today'
                         : `In ${bill.daysUntil}d`;
+                    const billHref = buildBudgetHref({
+                      tab: 'bills',
+                      month: month !== defaultMonth ? month : undefined,
+                      billId: bill.id,
+                    });
                     return (
                       <div
                         key={bill.id}
-                        className={`upcoming-bill-chip${isOverdue ? ' is-overdue' : isSoon ? ' is-soon' : ''}`}
+                        className={`upcoming-bill-chip is-clickable${isOverdue ? ' is-overdue' : isSoon ? ' is-soon' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => navigate(billHref)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            navigate(billHref);
+                          }
+                        }}
                       >
                         <div className="upcoming-bill-main">
                           <span className="upcoming-bill-name" title={bill.name}>
                             {bill.name}
                           </span>
-                          <span className="upcoming-bill-meta">
-                            {formatDate(bill.nextDueDate, 'medium')} · {bill.category}
-                          </span>
+                          <div className="upcoming-bill-meta-row">
+                            <span className="upcoming-bill-meta">
+                              {formatDate(bill.nextDueDate, 'medium')} · {bill.category}
+                            </span>
+                            <Link
+                              to={buildTransactionsHref({
+                                search: bill.merchant || bill.name,
+                                includeTransfers: false,
+                              })}
+                              className="inline-jump-link"
+                              onClick={(e) => e.stopPropagation()}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              title={`Search transactions for ${bill.merchant || bill.name}`}
+                            >
+                              Tx <ArrowUpRight size={11} aria-hidden="true" />
+                            </Link>
+                          </div>
                         </div>
                         <div className="upcoming-bill-right">
                           <span className="upcoming-bill-amount tabular-nums">
@@ -2601,7 +3341,12 @@ export function BudgetPage() {
             </section>
           ) : null}
 
-          <BudgetSixMonthChart data={overview.sixMonthTrend ?? []} />
+          <BudgetSixMonthChart
+            id="budget-section-trend"
+            data={overview.sixMonthTrend ?? []}
+            activeMonth={isSingleMonthPeriod(month) ? month : undefined}
+            onSelectMonth={handleSelectMonth}
+          />
           </>
           ) : null}
 
@@ -2676,7 +3421,7 @@ export function BudgetPage() {
                       type="button"
                       className={`budget-preview-pill is-remove${excludeRemove ? ' is-active' : ''}`}
                       aria-pressed={excludeRemove}
-                      onClick={() => setExcludeRemove((prev) => !prev)}
+                      onClick={() => toggleExcludeAudit('remove')}
                       disabled={!excludeRemove && (overview.auditSummary?.removeCount ?? 0) === 0}
                     >
                       <span>Remove</span>
@@ -2719,7 +3464,7 @@ export function BudgetPage() {
                       type="button"
                       className={`budget-preview-pill is-review${excludeReview ? ' is-active' : ''}`}
                       aria-pressed={excludeReview}
-                      onClick={() => setExcludeReview((prev) => !prev)}
+                      onClick={() => toggleExcludeAudit('review')}
                       disabled={!excludeReview && (overview.auditSummary?.reviewCount ?? 0) === 0}
                     >
                       <span>Review</span>
@@ -2753,10 +3498,7 @@ export function BudgetPage() {
                       type="button"
                       className="btn btn-ghost btn-sm"
                       style={{ height: 26, padding: '0 8px' }}
-                      onClick={() => {
-                        setExcludeRemove(false);
-                        setExcludeReview(false);
-                      }}
+                      onClick={resetExcludeAudit}
                     >
                       Reset
                     </button>
@@ -2861,10 +3603,12 @@ export function BudgetPage() {
                     const paceDeltaCad = showPacingTick ? round2(cat.spentCad - expectedPaceCad) : 0;
 
                     const isSubcategory = Boolean(cat.parentId);
+                    const catTxHref = buildCategoryTransactionsHref(cat, month);
 
                     return (
                       <div
                         key={cat.id}
+                        id={`budget-cat-${cat.id}`}
                         className={`budget-cat-row${isSubcategory ? ' budget-cat-row--sub' : ''}${isExpanded ? ' is-expanded' : ''}${statusDisplay.isNoLimit ? ' is-no-limit' : ''}`}
                       >
                         <div className="budget-cat-top">
@@ -2977,7 +3721,12 @@ export function BudgetPage() {
                             )}
 
                             <span className="budget-status-slot">
-                              <StatusBadge tone={statusDisplay.tone} label={statusDisplay.label} />
+                              <StatusBadge
+                                tone={statusDisplay.tone}
+                                label={statusDisplay.label}
+                                to={catTxHref}
+                                title={`View ${cat.name} transactions`}
+                              />
                             </span>
 
                             <div className="row-sm" style={{ gap: 2 }}>
@@ -3016,7 +3765,20 @@ export function BudgetPage() {
                           </div>
                         </div>
 
-                        <div className="budget-progress-wrap">
+                        <div
+                          className="budget-progress-wrap is-clickable"
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleCategoryExpand(cat)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleCategoryExpand(cat);
+                            }
+                          }}
+                          title={isExpanded ? 'Hide monthly expenses' : 'Show monthly expenses'}
+                        >
                           <div className="progress-track budget-progress-track">
                             <div
                               className="progress-fill budget-progress-fill"
@@ -3039,7 +3801,19 @@ export function BudgetPage() {
                           ) : null}
                         </div>
 
-                        <div className="budget-cat-meta">
+                        <div
+                          className="budget-cat-meta is-clickable"
+                          role="button"
+                          tabIndex={0}
+                          aria-expanded={isExpanded}
+                          onClick={() => toggleCategoryExpand(cat)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              toggleCategoryExpand(cat);
+                            }
+                          }}
+                        >
                           <span className="budget-cat-meta-left tabular-nums">
                             {cat.monthlyLimit > 0
                               ? `${formatPct(cat.utilizationPct, false, 0)} utilized`
@@ -3089,18 +3863,13 @@ export function BudgetPage() {
                                   ? ` (${catTxEntry.totalCount})`
                                   : ''}
                               </span>
-                              <button
-                                type="button"
+                              <Link
+                                to={catTxHref}
                                 className="btn btn-ghost btn-sm"
                                 style={{ height: 26, fontSize: '0.75rem', padding: '0 8px' }}
-                                onClick={() => {
-                                  const { from, to } = getBudgetPeriodBounds(month, defaultAsOfDate);
-                                  const params = new URLSearchParams({ category: cat.name, from, to });
-                                  navigate(`/transactions?${params.toString()}`);
-                                }}
                               >
                                 View in Transactions →
-                              </button>
+                              </Link>
                             </div>
 
                             {!catTxEntry || catTxEntry.loading ? (
@@ -3120,16 +3889,31 @@ export function BudgetPage() {
                                   const isExcluded =
                                     (excludeRemove && tx.auditTag === 'remove') ||
                                     (excludeReview && tx.auditTag === 'review');
+                                  const txHref = buildTransactionHref(tx);
                                   return (
                                     <div
                                       key={tx.id}
-                                      className={`budget-cat-expense-row${isExcluded ? ' is-excluded' : ''}`}
+                                      className={`budget-cat-expense-row is-clickable${isExcluded ? ' is-excluded' : ''}`}
+                                      role="link"
+                                      tabIndex={0}
+                                      onClick={() => navigate(txHref)}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter' || e.key === ' ') {
+                                          e.preventDefault();
+                                          navigate(txHref);
+                                        }
+                                      }}
                                     >
                                       <div className="budget-cat-expense-main">
                                         <div className="budget-cat-expense-title-row">
-                                          <span className="budget-cat-expense-merchant">
-                                            {tx.merchant || tx.description}
-                                          </span>
+                                          <Link
+                                            to={txHref}
+                                            className="budget-cat-expense-merchant budget-inline-link"
+                                            onClick={(e) => e.stopPropagation()}
+                                            onKeyDown={(e) => e.stopPropagation()}
+                                          >
+                                            {tx.displayMerchant || tx.merchant || tx.description}
+                                          </Link>
                                           {tx.auditTag === 'remove' ? (
                                             <StatusBadge tone="negative" label="Remove" />
                                           ) : tx.auditTag === 'review' ? (
@@ -3140,7 +3924,19 @@ export function BudgetPage() {
                                         </div>
                                         <span className="budget-cat-expense-meta">
                                           {formatDate(tx.date, 'medium')}
-                                          {acct ? ` · ${acct.name}` : ''}
+                                          {acct ? (
+                                            <>
+                                              {' · '}
+                                              <Link
+                                                to={buildTransactionsHref({ accountId: acct.id })}
+                                                className="budget-inline-link"
+                                                onClick={(e) => e.stopPropagation()}
+                                                onKeyDown={(e) => e.stopPropagation()}
+                                              >
+                                                {acct.name}
+                                              </Link>
+                                            </>
+                                          ) : null}
                                           {tx.pending ? ' · Pending' : ''}
                                           {isExcluded ? ' · Excluded in preview' : ''}
                                         </span>
@@ -3172,9 +3968,17 @@ export function BudgetPage() {
                       : `${getBucketLabel(categoryFilter)} Subtotal`}
                   </span>
                   <div className="row row-wrap">
-                    <span className="text-secondary">
+                    <Link
+                      to={buildTransactionsHref({
+                        from: periodBounds.from,
+                        to: periodBounds.to,
+                        includeTransfers: false,
+                        ...(categoryFilter !== 'all' ? { bucket: categoryFilter } : {}),
+                      })}
+                      className="budget-inline-link text-secondary"
+                    >
                       Spent: <MoneyText amount={filteredCategoryTotals.spent} />
-                    </span>
+                    </Link>
                     <span className="text-secondary">
                       Budgeted: <MoneyText amount={filteredCategoryTotals.budgeted} />
                     </span>
@@ -3192,7 +3996,7 @@ export function BudgetPage() {
           {/* Recurring Bills & Subscriptions */}
           {activeTab === 'bills' ? (
           <>
-          <section className="card" aria-labelledby="recurring-heading">
+          <section id="budget-section-recurring" className="card" aria-labelledby="recurring-heading">
             <div className="card-header">
               <div>
                 <h2 id="recurring-heading" className="card-title">
@@ -3267,24 +4071,66 @@ export function BudgetPage() {
                   <tbody>
                     {overview.recurringItems.map((item) => {
                       const linkedAccount = item.accountId ? accountsById[item.accountId] : null;
+                      const accountHref = linkedAccount
+                        ? linkedAccount.accountClass === 'banking' ||
+                          linkedAccount.accountClass === 'credit'
+                          ? buildBankingHref({ accountId: linkedAccount.id })
+                          : buildTransactionsHref({ accountId: linkedAccount.id })
+                        : null;
+                      const monthOpt = month !== defaultMonth ? month : undefined;
                       return (
                         <tr
                           key={item.id}
+                          id={`budget-bill-${item.id}`}
                           className={item.active ? '' : 'recurring-row-inactive'}
                         >
                           <td>
                             <div className="stack-xs">
-                              <span style={{ fontWeight: 600 }}>{item.name}</span>
+                              <Link
+                                to={buildTransactionsHref({
+                                  search: item.merchant || item.name,
+                                  includeTransfers: false,
+                                })}
+                                className="budget-inline-link"
+                                style={{ fontWeight: 600 }}
+                              >
+                                {item.name}
+                              </Link>
                               <span className="text-muted" style={{ fontSize: '0.75rem' }}>
-                                {item.merchant}
-                                {linkedAccount ? ` · ${linkedAccount.name}` : ''}
+                                <Link
+                                  to={buildTransactionsHref({
+                                    search: item.merchant || item.name,
+                                    includeTransfers: false,
+                                  })}
+                                  className="budget-inline-link"
+                                >
+                                  {item.merchant}
+                                </Link>
+                                {linkedAccount && accountHref ? (
+                                  <>
+                                    {' · '}
+                                    <Link to={accountHref} className="budget-inline-link">
+                                      {linkedAccount.name}
+                                    </Link>
+                                  </>
+                                ) : null}
                                 {item.autoDetected ? ' · Auto-detected' : ''}
                               </span>
                             </div>
                           </td>
                           <td>
                             <div className="row-sm">
-                              <span style={{ fontSize: '0.8125rem' }}>{item.category}</span>
+                              <Link
+                                to={buildBudgetHref({
+                                  tab: 'categories',
+                                  month: monthOpt,
+                                  search: item.category,
+                                })}
+                                className="budget-inline-link"
+                                style={{ fontSize: '0.8125rem' }}
+                              >
+                                {item.category}
+                              </Link>
                               <StatusBadge
                                 tone={item.isIncome ? 'positive' : getBucketTone(item.bucket)}
                                 label={item.isIncome ? 'Income' : getBucketLabel(item.bucket)}
@@ -3354,7 +4200,7 @@ export function BudgetPage() {
           </section>
 
           {/* Savings Goals */}
-          <section className="card" aria-labelledby="goals-heading">
+          <section id="budget-section-goals" className="card" aria-labelledby="goals-heading">
             <div className="card-header">
               <div>
                 <h2 id="goals-heading" className="card-title">
@@ -3408,18 +4254,36 @@ export function BudgetPage() {
                     const linkedAcc = goal.linkedAccountId
                       ? accountsById[goal.linkedAccountId]
                       : null;
+                    const linkedAccHref = linkedAcc
+                      ? linkedAcc.accountClass === 'investment'
+                        ? buildInvestmentsHref({ accountId: linkedAcc.id })
+                        : linkedAcc.accountClass === 'banking' ||
+                            linkedAcc.accountClass === 'credit'
+                          ? buildBankingHref({ accountId: linkedAcc.id })
+                          : buildAccountsHref({ accountId: linkedAcc.id })
+                      : undefined;
 
                     return (
-                      <article key={goal.id} className="goal-card">
+                      <article key={goal.id} id={`budget-goal-${goal.id}`} className="goal-card">
                         <div className="stack-sm">
                           <div className="goal-card-header">
                             <div className="stack-xs">
                               <h3 className="goal-card-title">{goal.name}</h3>
                               <div className="row-sm row-wrap">
                                 {linkedAcc ? (
-                                  <StatusBadge tone="neutral" label={linkedAcc.name} />
+                                  <StatusBadge
+                                    tone="neutral"
+                                    label={linkedAcc.name}
+                                    to={linkedAccHref}
+                                    title={`Open ${linkedAcc.name}`}
+                                  />
                                 ) : (
-                                  <StatusBadge tone="neutral" label="Unlinked" />
+                                  <StatusBadge
+                                    tone="neutral"
+                                    label="Unlinked"
+                                    onClick={() => openEditGoalModal(goal)}
+                                    title="Link an account to this goal"
+                                  />
                                 )}
                               </div>
                             </div>
@@ -3486,6 +4350,42 @@ export function BudgetPage() {
                             <MoneyText amount={remaining} /> left
                           </div>
                         ) : null}
+
+                        {goal.linkedAccountId ? (
+                          <>
+                            {goal.linkedAccountBalanceCad !== null &&
+                            goal.linkedAccountBalanceCad !== undefined ? (
+                              <div className="goal-linked-balance tabular-nums">
+                                <span>Linked account balance</span>
+                                <strong className="text-primary">
+                                  <MoneyText amount={goal.linkedAccountBalanceCad} />
+                                </strong>
+                              </div>
+                            ) : null}
+                            <div className="goal-sync-controls">
+                              <label className="goal-autosync-toggle">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(goal.autoSyncBalance)}
+                                  disabled={togglingGoalAutoSyncId === goal.id}
+                                  onChange={() => void handleToggleGoalAutoSync(goal)}
+                                />
+                                <span>Auto-sync balance</span>
+                              </label>
+                              <button
+                                type="button"
+                                className="btn btn-ghost btn-sm"
+                                style={{ height: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                                disabled={syncingGoalId === goal.id}
+                                onClick={() => void handleSyncGoalBalance(goal)}
+                                title="Sync current amount from linked account balance"
+                              >
+                                <RefreshCw size={12} />
+                                <span>{syncingGoalId === goal.id ? 'Syncing…' : 'Sync now'}</span>
+                              </button>
+                            </div>
+                          </>
+                        ) : null}
                       </article>
                     );
                   })}
@@ -3527,7 +4427,7 @@ export function BudgetPage() {
                 <EmptyState
                   compact
                   title="No salary profile configured yet"
-                  description="Add your gross paycheque, Canadian/Quebec tax and statutory deductions, and employer RRSP match to calculate monthly take-home equivalents."
+                  description="Add your gross paycheque, Canadian tax and statutory deductions, and employer RRSP match to calculate monthly take-home equivalents."
                   action={
                     <button
                       type="button"
@@ -3544,7 +4444,19 @@ export function BudgetPage() {
                   {/* Left: Per-pay vs Monthly Equivalency + Composition Bar */}
                   <div className="stack-md">
                     <div className="salary-metrics-grid">
-                      <div className="salary-metric-tile">
+                      <div
+                        className="salary-metric-tile is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={openSalaryModal}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openSalaryModal();
+                          }
+                        }}
+                        title="Click to edit paycheque"
+                      >
                         <span className="salary-metric-label">Gross Paycheque</span>
                         <span className="salary-metric-primary">
                           <MoneyText amount={salaryProfile.grossPerPay} />
@@ -3554,7 +4466,19 @@ export function BudgetPage() {
                         </span>
                       </div>
 
-                      <div className="salary-metric-tile salary-metric-tile--highlight">
+                      <div
+                        className="salary-metric-tile salary-metric-tile--highlight is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={openSalaryModal}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openSalaryModal();
+                          }
+                        }}
+                        title="Click to edit paycheque"
+                      >
                         <span className="salary-metric-label">Net Take-Home</span>
                         <span className="salary-metric-primary text-positive">
                           <MoneyText amount={salaryProfile.netPerPay} />
@@ -3563,9 +4487,44 @@ export function BudgetPage() {
                           <MoneyText amount={salarySummary.monthlyNetCad} /> / mo (×{' '}
                           {salarySummary.paychecksPerYear}/12)
                         </span>
+                        <div className="salary-metric-links">
+                          <Link
+                            to={buildTransactionsHref({
+                              bucket: 'income',
+                              from: periodBounds.from,
+                              to: periodBounds.to,
+                              includeTransfers: false,
+                            })}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            Income tx <ArrowUpRight size={11} aria-hidden="true" />
+                          </Link>
+                          <Link
+                            to={buildPlannerHref()}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            Planner <ArrowUpRight size={11} aria-hidden="true" />
+                          </Link>
+                        </div>
                       </div>
 
-                      <div className="salary-metric-tile">
+                      <div
+                        className="salary-metric-tile is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={openSalaryModal}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openSalaryModal();
+                          }
+                        }}
+                        title="Click to edit deductions"
+                      >
                         <span className="salary-metric-label">Total Deductions</span>
                         <span className="salary-metric-primary">
                           <MoneyText
@@ -3578,7 +4537,19 @@ export function BudgetPage() {
                         </span>
                       </div>
 
-                      <div className="salary-metric-tile">
+                      <div
+                        className="salary-metric-tile is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={openSalaryModal}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openSalaryModal();
+                          }
+                        }}
+                        title="Click to edit employer RRSP match"
+                      >
                         <span className="salary-metric-label">Employer RRSP Match</span>
                         <span className="salary-metric-primary text-benchmark">
                           <MoneyText amount={salaryProfile.employerMatchPerPay} />
@@ -3586,6 +4557,20 @@ export function BudgetPage() {
                         <span className="salary-metric-sub">
                           <MoneyText amount={salarySummary.monthlyEmployerMatchCad} /> / mo added
                         </span>
+                        <div className="salary-metric-links">
+                          <Link
+                            to={buildAccountsHref({
+                              section: 'rooms',
+                              room: 'rrsp',
+                              hash: 'registered-rooms',
+                            })}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                          >
+                            RRSP Room <ArrowUpRight size={11} aria-hidden="true" />
+                          </Link>
+                        </div>
                       </div>
                     </div>
 
@@ -3596,7 +4581,19 @@ export function BudgetPage() {
                           {formatPct(salaryBreakdownSegments.netPct, false, 1)} take-home
                         </span>
                       </div>
-                      <div className="salary-stack-bar" aria-label="Paycheque distribution">
+                      <div
+                        className="salary-stack-bar is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        aria-label="Paycheque distribution — click to edit paycheque"
+                        onClick={openSalaryModal}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            openSalaryModal();
+                          }
+                        }}
+                      >
                         <div
                           className="salary-stack-segment salary-stack-segment--net"
                           style={{ width: `${salaryBreakdownSegments.netPct}%` }}
@@ -3629,7 +4626,7 @@ export function BudgetPage() {
                         </span>
                         <span className="salary-legend-item">
                           <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--warning)' }} />
-                          QPP / EI / QPIP
+                          QPP / CPP / EI
                         </span>
                         <span className="salary-legend-item">
                           <span className="salary-legend-swatch" style={{ backgroundColor: 'var(--chart-4)' }} />
@@ -3664,7 +4661,19 @@ export function BudgetPage() {
                             );
                             const isMatch = ded.isEmployerMatch || ded.kind === 'retirement_match';
                             return (
-                              <tr key={ded.id}>
+                              <tr
+                                key={ded.id}
+                                className="is-clickable"
+                                tabIndex={0}
+                                onClick={openSalaryModal}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    openSalaryModal();
+                                  }
+                                }}
+                                title="Click to edit paycheque deductions"
+                              >
                                 <td>
                                   <span style={{ fontWeight: 500 }}>{ded.label}</span>
                                 </td>
@@ -3701,7 +4710,7 @@ export function BudgetPage() {
         open={salaryModalOpen}
         onClose={() => setSalaryModalOpen(false)}
         title="Salary & Paycheque Studio"
-        subtitle="Adjust pay frequency, gross paycheque, Canadian/Quebec deductions, and employer RRSP match."
+        subtitle="Adjust pay frequency, gross paycheque, Canadian/provincial deductions, and employer RRSP match."
         size="lg"
         footer={
           <>
@@ -3850,7 +4859,7 @@ export function BudgetPage() {
                 <div>
                   <span className="field-label">Paycheque Deductions (Tax, QPP/CPP, EI, QPIP, Benefits)</span>
                   <div className="field-hint">
-                    Click Auto-Calculate Taxes to estimate 2026 CRA &amp; Revenu Québec deductions while keeping Benefits rows.
+                    Click Auto-Calculate Taxes to estimate 2026 CRA &amp; {salaryDraft.province} provincial/territorial deductions while keeping Benefits rows.
                   </div>
                 </div>
                 <div className="row-sm">
@@ -3920,7 +4929,7 @@ export function BudgetPage() {
                       }}
                     >
                       <option value="tax">Income Tax</option>
-                      <option value="statutory">Statutory (QPP/EI)</option>
+                      <option value="statutory">Statutory (QPP/CPP/EI)</option>
                       <option value="benefit">Benefits</option>
                       <option value="other">Other</option>
                     </select>
@@ -4018,7 +5027,7 @@ export function BudgetPage() {
         subtitle={
           categoryModal.parentId
             ? 'Nest this subcategory under a main category. Its spending rolls up automatically.'
-            : 'Assign the category to a 50/30/20 bucket and set your monthly target limit.'
+            : `Assign the category to a ${splitCompactLabel} bucket and set your monthly target limit.`
         }
         size="sm"
         footer={
@@ -4103,7 +5112,7 @@ export function BudgetPage() {
           <div className="grid-2">
             <div className="field">
               <label htmlFor="cat-bucket" className="field-label">
-                50/30/20 Bucket
+                {splitCompactLabel} Bucket
               </label>
               <select
                 id="cat-bucket"
@@ -4116,9 +5125,9 @@ export function BudgetPage() {
                   })
                 }
               >
-                <option value="needs">Needs (50%)</option>
-                <option value="wants">Wants (30%)</option>
-                <option value="savings">Savings (20%)</option>
+                <option value="needs">Needs ({budgetSplit.needs}%)</option>
+                <option value="wants">Wants ({budgetSplit.wants}%)</option>
+                <option value="savings">Savings ({budgetSplit.savings}%)</option>
               </select>
             </div>
 
@@ -4447,9 +5456,19 @@ export function BudgetPage() {
                 id="goal-account"
                 className="select"
                 value={goalModal.linkedAccountId}
-                onChange={(e) =>
-                  setGoalModal({ ...goalModal, linkedAccountId: e.target.value })
-                }
+                onChange={(e) => {
+                  const nextAccId = e.target.value;
+                  const nextAcc = nextAccId ? accountsById[nextAccId] : null;
+                  setGoalModal({
+                    ...goalModal,
+                    linkedAccountId: nextAccId,
+                    autoSyncBalance: nextAccId ? goalModal.autoSyncBalance : false,
+                    currentAmount:
+                      nextAccId && goalModal.autoSyncBalance && nextAcc
+                        ? String(Math.max(0, round2(nextAcc.totalValueCad)))
+                        : goalModal.currentAmount,
+                  });
+                }}
               >
                 <option value="">No linked account</option>
                 {accounts.map((acc) => (
@@ -4460,6 +5479,33 @@ export function BudgetPage() {
               </select>
             </div>
           </div>
+
+          {goalModal.linkedAccountId ? (
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={goalModal.autoSyncBalance}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  const linkedAcc = accountsById[goalModal.linkedAccountId];
+                  setGoalModal({
+                    ...goalModal,
+                    autoSyncBalance: checked,
+                    currentAmount:
+                      checked && linkedAcc
+                        ? String(Math.max(0, round2(linkedAcc.totalValueCad)))
+                        : goalModal.currentAmount,
+                  });
+                }}
+              />
+              <span>
+                Auto-sync Current Amount with linked account balance
+                {accountsById[goalModal.linkedAccountId]
+                  ? ` ($${Math.max(0, round2(accountsById[goalModal.linkedAccountId]!.totalValueCad)).toLocaleString('en-CA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} CAD)`
+                  : ''}
+              </span>
+            </label>
+          ) : null}
 
           <div className="grid-3">
             <div className="field">
@@ -4475,6 +5521,7 @@ export function BudgetPage() {
                   min="0"
                   className="input tabular-nums"
                   value={goalModal.currentAmount}
+                  disabled={Boolean(goalModal.linkedAccountId && goalModal.autoSyncBalance)}
                   onChange={(e) =>
                     setGoalModal({ ...goalModal, currentAmount: e.target.value })
                   }

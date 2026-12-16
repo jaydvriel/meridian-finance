@@ -72,7 +72,7 @@
   transition: background-color var(--transition-fast);
 }
 
-.recommendation-row:hover {
+.recommendation-row--interactive:hover {
   background-color: var(--bg-hover);
 }
 
@@ -141,11 +141,23 @@
   align-items: center;
   gap: 8px;
   flex-shrink: 0;
+  flex-wrap: wrap;
 }
 
 .recommendation-action,
+.recommendation-secondary-action,
 .recommendation-expand-btn {
   flex-shrink: 0;
+  text-decoration: none;
+}
+
+.recommendation-secondary-action {
+  color: var(--text-secondary);
+}
+
+.recommendation-secondary-action:hover {
+  color: var(--text-primary);
+  background-color: var(--bg-subtle);
 }
 
 .recommendation-expanded-panel {
@@ -246,8 +258,12 @@
     margin-left: auto;
   }
 
-  .recommendation-action {
+  .recommendation-secondary-action {
     order: 3;
+  }
+
+  .recommendation-action {
+    order: 4;
     flex: 1 0 100%;
     width: 100%;
     justify-content: center;

@@ -3,17 +3,22 @@ import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
+import { getAuthenticatedUser } from '../middleware/pinAuth.js';
+import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { mapTransactionRow } from './transactions.js';
-import { round2 } from './accounts.js';
-import { getLocalIsoDate, HttpError, resolveWorkspace } from './system.js';
+import { loadWorkspaceAccountsAndSummary, round2 } from './accounts.js';
+import { getLocalIsoDate, HttpError, readSetting, resolveWorkspace } from './system.js';
 import {
   computeMonthlyBudgetSummary,
   computeSalarySummary,
+  DEFAULT_BUDGET_SPLIT,
   detectRecurringTransactions,
 } from '@shared/analytics/budget';
 import type {
   BudgetCategory,
+  BudgetSplitConfig,
   PayFrequency,
+  ProvinceCode,
   RecurringCadence,
   RecurringItem,
   SalaryDeduction,
@@ -26,8 +31,72 @@ import type {
   AutoDetectRecurringResponse,
   BudgetOverviewResponse,
   BudgetSixMonthTrendPoint,
+  BudgetSplitResponse,
   CopyMonthLimitsResponse,
 } from '@shared/types/api';
+
+const PROVINCE_CODES = [
+  'AB',
+  'BC',
+  'MB',
+  'NB',
+  'NL',
+  'NS',
+  'NT',
+  'NU',
+  'ON',
+  'PE',
+  'QC',
+  'SK',
+  'YT',
+] as const satisfies readonly ProvinceCode[];
+
+const VALID_PROVINCE_SET = new Set<string>(PROVINCE_CODES);
+
+export function normalizeProvinceCode(raw: unknown): ProvinceCode | null {
+  if (typeof raw !== 'string') return null;
+  const upper = raw.trim().toUpperCase();
+  return VALID_PROVINCE_SET.has(upper) ? (upper as ProvinceCode) : null;
+}
+
+export function resolveWorkspaceProvince(
+  db: DatabaseSync,
+  workspace: Workspace,
+  userId?: string | null,
+  salaryProvinceFallback?: string | null,
+): ProvinceCode {
+  const wsPref = normalizeProvinceCode(readSetting(db, `province:${workspace}`));
+  if (wsPref) {
+    return wsPref;
+  }
+
+  let userProvince: ProvinceCode | null = null;
+  if (workspace !== 'demo' && userId) {
+    const row = normalizeRow<{ province: string | null }>(
+      db.prepare(`SELECT province FROM users WHERE id = ?`).get(userId) as
+        | Record<string, unknown>
+        | undefined,
+    );
+    userProvince = normalizeProvinceCode(row?.province);
+    if (userProvince && userProvince !== 'QC') {
+      return userProvince;
+    }
+  }
+
+  if (workspace !== 'demo') {
+    const globalPref = normalizeProvinceCode(readSetting(db, 'province'));
+    if (globalPref) {
+      return globalPref;
+    }
+  }
+
+  const salaryPref = normalizeProvinceCode(salaryProvinceFallback);
+  if (salaryPref) {
+    return salaryPref;
+  }
+
+  return userProvince ?? 'QC';
+}
 
 function mapSalaryProfileRow(row: Record<string, unknown>): SalaryProfile {
   let deductions: SalaryDeduction[] = [];
@@ -45,7 +114,7 @@ function mapSalaryProfileRow(row: Record<string, unknown>): SalaryProfile {
     netPerPay: Number(row.net_per_pay),
     deductions,
     employerMatchPerPay: Number(row.employer_match_per_pay),
-    province: String(row.province),
+    province: normalizeProvinceCode(row.province) ?? 'QC',
     updatedAt: String(row.updated_at),
   };
 }
@@ -86,7 +155,10 @@ function mapRecurringItemRow(row: Record<string, unknown>): RecurringItem {
   };
 }
 
-function mapSavingsGoalRow(row: Record<string, unknown>): SavingsGoal {
+function mapSavingsGoalRow(
+  row: Record<string, unknown>,
+  linkedAccountBalanceCad: number | null = null,
+): SavingsGoal {
   return {
     id: String(row.id),
     workspace: row.workspace as Workspace,
@@ -96,9 +168,69 @@ function mapSavingsGoalRow(row: Record<string, unknown>): SavingsGoal {
     monthlyContribution: Number(row.monthly_contribution),
     targetDate: row.target_date ? String(row.target_date) : null,
     linkedAccountId: row.linked_account_id ? String(row.linked_account_id) : null,
+    autoSyncBalance: Boolean(row.auto_sync_balance),
+    linkedAccountBalanceCad,
     priority: Number(row.priority),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
+  };
+}
+
+function loadAccountBalancesCadById(
+  db: DatabaseSync,
+  workspace: Workspace,
+  fxRate: number,
+): Map<string, number> {
+  const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
+  const balances = new Map<string, number>();
+  for (const acc of accountsSummary) {
+    balances.set(acc.id, round2(acc.totalValueCad));
+  }
+  return balances;
+}
+
+function loadWorkspaceBudgetSplit(
+  db: DatabaseSync,
+  workspace: Workspace,
+): { split: BudgetSplitConfig; isDefault: boolean; updatedAt: string | null } {
+  const row = normalizeRow<{ value: string; updated_at: string }>(
+    db
+      .prepare(`SELECT value, updated_at FROM app_settings WHERE key = ?`)
+      .get(`budget_split:${workspace}`) as Record<string, unknown> | undefined,
+  );
+  if (!row?.value) {
+    return {
+      split: { ...DEFAULT_BUDGET_SPLIT },
+      isDefault: true,
+      updatedAt: null,
+    };
+  }
+  try {
+    const parsed = JSON.parse(row.value) as Partial<BudgetSplitConfig>;
+    const needs = Number(parsed.needs);
+    const wants = Number(parsed.wants);
+    const savings = Number(parsed.savings);
+    if (
+      [needs, wants, savings].every((n) => Number.isFinite(n) && n >= 0 && n <= 100) &&
+      Math.abs(needs + wants + savings - 100) < 0.05
+    ) {
+      return {
+        split: {
+          needs: round2(needs),
+          wants: round2(wants),
+          savings: round2(savings),
+        },
+        isDefault: false,
+        updatedAt: row.updated_at ? String(row.updated_at) : null,
+      };
+    }
+  } catch {
+    // Fall back to default 50/30/20 split
+  }
+  return {
+    split: { ...DEFAULT_BUDGET_SPLIT },
+    isDefault: true,
+    updatedAt: null,
   };
 }
 
@@ -193,6 +325,24 @@ const bucketSchema = z.enum(['needs', 'wants', 'savings', 'income', 'transfer'])
 const cadenceSchema = z.enum(['weekly', 'biweekly', 'monthly', 'quarterly', 'annual']);
 const isoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date must be YYYY-MM-DD');
 
+const provinceCodeSchema = z
+  .string()
+  .trim()
+  .refine((val) => VALID_PROVINCE_SET.has(val.toUpperCase()), {
+    message: 'Province must be a valid Canadian province or territory code',
+  })
+  .transform((val) => val.toUpperCase() as ProvinceCode);
+
+const budgetSplitSchema = z
+  .object({
+    needs: z.number().finite().min(0).max(100),
+    wants: z.number().finite().min(0).max(100),
+    savings: z.number().finite().min(0).max(100),
+  })
+  .refine((val) => Math.abs(val.needs + val.wants + val.savings - 100) <= 0.01, {
+    message: 'Budget split percentages (needs + wants + savings) must sum to 100',
+  });
+
 const upsertSalarySchema = z.object({
   name: z.string().trim().min(1).max(120),
   payFrequency: z.enum(['weekly', 'biweekly', 'semimonthly', 'monthly']),
@@ -208,7 +358,7 @@ const upsertSalarySchema = z.object({
     }),
   ),
   employerMatchPerPay: z.number().finite().min(0).optional(),
-  province: z.string().trim().min(2).max(20).optional().default('QC'),
+  province: provinceCodeSchema.optional(),
 });
 
 const createCategorySchema = z.object({
@@ -244,6 +394,8 @@ const createGoalSchema = z.object({
   monthlyContribution: z.number().finite().min(0).optional().default(0),
   targetDate: isoDateSchema.nullable().optional(),
   linkedAccountId: z.string().min(1).nullable().optional(),
+  autoSyncBalance: z.boolean().optional(),
+  auto_sync_balance: z.boolean().optional(),
   priority: z.number().int().min(1).max(1000).optional().default(1),
 });
 
@@ -349,6 +501,8 @@ export function createBudgetRouter(db: DatabaseSync): Router {
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
     const requestedMonth = typeof req.query.month === 'string' ? req.query.month : undefined;
     const { month, asOfDate } = resolveBudgetMonthAndAsOf(db, workspace, requestedMonth);
 
@@ -433,11 +587,14 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         ? transactions.filter((tx) => !tx.auditTag || !excludedAuditTags.has(tx.auditTag))
         : transactions;
 
+    const { split: budgetSplit } = loadWorkspaceBudgetSplit(db, workspace);
+
     const budgetSummary = computeMonthlyBudgetSummary(
       effectiveTransactions,
       effectiveCategories,
       month,
       asOfDate,
+      budgetSplit,
     );
 
     // Determine anchor month for MoM deltas and 6-month trend
@@ -455,6 +612,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       applyMonthOverrides(baseCategories, prevMonth, overridesByMonth),
       prevMonth,
       asOfDate,
+      budgetSplit,
     );
     const prevSpentByCatId = new Map<string, number>();
     for (const prevCat of prevMonthSummary.categories) {
@@ -482,6 +640,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         trendCats,
         trendYm,
         asOfDate,
+        budgetSplit,
       );
       sixMonthTrend.push({
         month: trendYm,
@@ -505,11 +664,36 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         .reduce((sum, r) => sum + recurringToMonthlyCad(r), 0),
     );
 
-    const savingsGoals = normalizeRows<Record<string, unknown>>(
+    const accountBalances = loadAccountBalancesCadById(db, workspace, fxRate);
+    const rawGoalRows = normalizeRows<Record<string, unknown>>(
       db
         .prepare(`SELECT * FROM savings_goals WHERE workspace = ? ORDER BY priority ASC, created_at ASC`)
         .all(workspace) as Record<string, unknown>[],
-    ).map(mapSavingsGoalRow);
+    );
+    const updateGoalAmountStmt = db.prepare(
+      `UPDATE savings_goals SET current_amount = ?, updated_at = ? WHERE id = ? AND workspace = ?`,
+    );
+    const syncNowIso = new Date().toISOString();
+    const savingsGoals: SavingsGoal[] = rawGoalRows.map((row) => {
+      const linkedAccountId = row.linked_account_id ? String(row.linked_account_id) : null;
+      const linkedBalance =
+        linkedAccountId && accountBalances.has(linkedAccountId)
+          ? accountBalances.get(linkedAccountId)!
+          : null;
+      const goal = mapSavingsGoalRow(row, linkedBalance);
+      if (goal.autoSyncBalance && goal.linkedAccountId && linkedBalance !== null) {
+        const syncedAmount = Math.max(0, round2(linkedBalance));
+        if (Math.abs(syncedAmount - goal.currentAmount) > 0.005) {
+          updateGoalAmountStmt.run(syncedAmount, syncNowIso, goal.id, workspace);
+          return {
+            ...goal,
+            currentAmount: syncedAmount,
+            updatedAt: syncNowIso,
+          };
+        }
+      }
+      return goal;
+    });
 
     const periodPrefix = isYearPeriod || isYtdPeriod ? `${month.slice(0, 4)}-` : month;
     const auditSummary = transactions
@@ -560,8 +744,38 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     res.json(response);
   });
 
+  router.get('/split', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { split, isDefault, updatedAt } = loadWorkspaceBudgetSplit(db, workspace);
+    const response: BudgetSplitResponse = { split, isDefault, updatedAt };
+    res.json(response);
+  });
+
+  router.put('/split', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const parsed = budgetSplitSchema.parse(req.body);
+    const split: BudgetSplitConfig = {
+      needs: round2(parsed.needs),
+      wants: round2(parsed.wants),
+      savings: round2(parsed.savings),
+    };
+    const nowIso = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(`budget_split:${workspace}`, JSON.stringify(split), nowIso);
+    const response: BudgetSplitResponse = {
+      split,
+      isDefault: false,
+      updatedAt: nowIso,
+    };
+    res.json(response);
+  });
+
   router.put('/salary', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
     const body = upsertSalarySchema.parse(req.body);
     const nowIso = new Date().toISOString();
 
@@ -571,11 +785,18 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     const employerMatchPerPay =
       body.employerMatchPerPay !== undefined ? body.employerMatchPerPay : round2(employerMatchSum);
 
-    const existing = normalizeRow<{ id: string }>(
+    const existing = normalizeRow<{ id: string; province: string }>(
       db
-        .prepare(`SELECT id FROM salary_profiles WHERE workspace = ? ORDER BY updated_at DESC LIMIT 1`)
+        .prepare(
+          `SELECT id, province FROM salary_profiles WHERE workspace = ? ORDER BY updated_at DESC LIMIT 1`,
+        )
         .get(workspace) as Record<string, unknown> | undefined,
     );
+
+    const resolvedProvince =
+      body.province ??
+      (existing ? normalizeProvinceCode(existing.province) : null) ??
+      resolveWorkspaceProvince(db, workspace, user?.id);
 
     const id = existing?.id ?? crypto.randomUUID();
     if (existing) {
@@ -597,7 +818,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         body.netPerPay,
         JSON.stringify(body.deductions),
         employerMatchPerPay,
-        body.province,
+        resolvedProvince,
         nowIso,
         id,
         workspace,
@@ -617,7 +838,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         body.netPerPay,
         JSON.stringify(body.deductions),
         employerMatchPerPay,
-        body.province,
+        resolvedProvince,
         nowIso,
       );
     }
@@ -748,21 +969,39 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     }
 
     const nowIso = new Date().toISOString();
-    db.prepare(
-      `UPDATE budget_categories
-       SET name = ?, bucket = ?, parent_id = ?, monthly_limit = ?, color = ?, sort_order = ?, updated_at = ?
-       WHERE id = ? AND workspace = ?`,
-    ).run(
-      body.name ?? existing.name,
-      body.bucket ?? existing.bucket,
-      nextParentId,
-      body.monthlyLimit ?? existing.monthlyLimit,
-      body.color ?? existing.color,
-      body.sortOrder ?? existing.sortOrder,
-      nowIso,
-      id,
-      workspace,
-    );
+    const nextName = body.name ?? existing.name;
+
+    runInTransaction(db, () => {
+      db.prepare(
+        `UPDATE budget_categories
+         SET name = ?, bucket = ?, parent_id = ?, monthly_limit = ?, color = ?, sort_order = ?, updated_at = ?
+         WHERE id = ? AND workspace = ?`,
+      ).run(
+        nextName,
+        body.bucket ?? existing.bucket,
+        nextParentId,
+        body.monthlyLimit ?? existing.monthlyLimit,
+        body.color ?? existing.color,
+        body.sortOrder ?? existing.sortOrder,
+        nowIso,
+        id,
+        workspace,
+      );
+
+      if (body.name !== undefined && body.name !== existing.name) {
+        db.prepare(
+          `UPDATE transactions
+           SET category = ?, updated_at = ?
+           WHERE workspace = ? AND LOWER(category) = LOWER(?)`,
+        ).run(nextName, nowIso, workspace, existing.name);
+
+        db.prepare(
+          `UPDATE recurring_items
+           SET category = ?, updated_at = ?
+           WHERE workspace = ? AND LOWER(category) = LOWER(?)`,
+        ).run(nextName, nowIso, workspace, existing.name);
+      }
+    });
 
     const category = mapBudgetCategoryRow(
       normalizeRow(
@@ -778,16 +1017,62 @@ export function createBudgetRouter(db: DatabaseSync): Router {
   router.delete('/categories/:id', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const { id } = req.params;
-    db.prepare(`DELETE FROM budget_categories WHERE parent_id = ? AND workspace = ?`).run(
-      id,
-      workspace,
-    );
-    const result = db
-      .prepare(`DELETE FROM budget_categories WHERE id = ? AND workspace = ?`)
-      .run(id, workspace);
-    if (result.changes === 0) {
-      throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Budget category not found');
-    }
+
+    runInTransaction(db, () => {
+      const targetRow = normalizeRow<{ id: string; name: string }>(
+        db
+          .prepare(`SELECT id, name FROM budget_categories WHERE id = ? AND workspace = ?`)
+          .get(id, workspace) as Record<string, unknown> | undefined,
+      );
+      if (!targetRow) {
+        throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Budget category not found');
+      }
+
+      const namesToUncategorize = new Set<string>([String(targetRow.name)]);
+      const queue: string[] = [String(targetRow.id)];
+      while (queue.length > 0) {
+        const currentParentId = queue.shift()!;
+        const childRows = normalizeRows<{ id: string; name: string }>(
+          db
+            .prepare(`SELECT id, name FROM budget_categories WHERE parent_id = ? AND workspace = ?`)
+            .all(currentParentId, workspace) as Record<string, unknown>[],
+        );
+        for (const child of childRows) {
+          namesToUncategorize.add(String(child.name));
+          queue.push(String(child.id));
+        }
+      }
+
+      db.prepare(`DELETE FROM budget_categories WHERE parent_id = ? AND workspace = ?`).run(
+        id,
+        workspace,
+      );
+      const result = db
+        .prepare(`DELETE FROM budget_categories WHERE id = ? AND workspace = ?`)
+        .run(id, workspace);
+      if (result.changes === 0) {
+        throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Budget category not found');
+      }
+
+      const nowIso = new Date().toISOString();
+      const updateTxStmt = db.prepare(
+        `UPDATE transactions
+         SET category = 'Uncategorized', updated_at = ?
+         WHERE workspace = ? AND LOWER(category) = LOWER(?)`,
+      );
+      const updateRecStmt = db.prepare(
+        `UPDATE recurring_items
+         SET category = 'Uncategorized', updated_at = ?
+         WHERE workspace = ? AND LOWER(category) = LOWER(?)`,
+      );
+
+      for (const catName of namesToUncategorize) {
+        if (catName.trim().toLowerCase() === 'uncategorized') continue;
+        updateTxStmt.run(nowIso, workspace, catName);
+        updateRecStmt.run(nowIso, workspace, catName);
+      }
+    });
+
     res.json({ ok: true, id });
   });
 
@@ -1069,16 +1354,23 @@ export function createBudgetRouter(db: DatabaseSync): Router {
 
   router.post('/goals', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
     const body = createGoalSchema.parse(req.body);
+    const accountBalances = loadAccountBalancesCadById(db, workspace, fxRate);
 
-    if (body.linkedAccountId) {
-      const acc = db
-        .prepare(`SELECT id FROM accounts WHERE id = ? AND workspace = ?`)
-        .get(body.linkedAccountId, workspace);
-      if (!acc) {
-        throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Linked account not found');
-      }
+    if (body.linkedAccountId && !accountBalances.has(body.linkedAccountId)) {
+      throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Linked account not found');
     }
+
+    const autoSyncBalance = Boolean(body.autoSyncBalance ?? body.auto_sync_balance ?? false);
+    const linkedBalance = body.linkedAccountId
+      ? (accountBalances.get(body.linkedAccountId) ?? null)
+      : null;
+    const currentAmount =
+      autoSyncBalance && body.linkedAccountId && linkedBalance !== null
+        ? Math.max(0, round2(linkedBalance))
+        : body.currentAmount;
 
     const id = crypto.randomUUID();
     const nowIso = new Date().toISOString();
@@ -1086,17 +1378,18 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     db.prepare(
       `INSERT INTO savings_goals (
          id, workspace, name, target_amount, current_amount, monthly_contribution,
-         target_date, linked_account_id, priority, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         target_date, linked_account_id, auto_sync_balance, priority, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       workspace,
       body.name,
       body.targetAmount,
-      body.currentAmount,
+      currentAmount,
       body.monthlyContribution,
       body.targetDate ?? null,
       body.linkedAccountId ?? null,
+      autoSyncBalance ? 1 : 0,
       body.priority,
       nowIso,
       nowIso,
@@ -1106,12 +1399,15 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       normalizeRow(
         db.prepare(`SELECT * FROM savings_goals WHERE id = ?`).get(id) as Record<string, unknown>,
       )!,
+      linkedBalance,
     );
     res.status(201).json({ goal });
   });
 
   router.patch('/goals/:id', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
     const { id } = req.params;
     const body = updateGoalSchema.parse(req.body);
 
@@ -1125,14 +1421,24 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     }
     const existing = mapSavingsGoalRow(existingRow);
 
-    if (body.linkedAccountId) {
-      const acc = db
-        .prepare(`SELECT id FROM accounts WHERE id = ? AND workspace = ?`)
-        .get(body.linkedAccountId, workspace);
-      if (!acc) {
-        throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Linked account not found');
-      }
+    const accountBalances = loadAccountBalancesCadById(db, workspace, fxRate);
+    if (body.linkedAccountId && !accountBalances.has(body.linkedAccountId)) {
+      throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Linked account not found');
     }
+
+    const nextLinkedAccountId =
+      body.linkedAccountId !== undefined ? body.linkedAccountId : existing.linkedAccountId;
+    const linkedBalance =
+      nextLinkedAccountId && accountBalances.has(nextLinkedAccountId)
+        ? accountBalances.get(nextLinkedAccountId)!
+        : null;
+    const autoSyncInput = body.autoSyncBalance ?? body.auto_sync_balance;
+    const nextAutoSync =
+      autoSyncInput !== undefined ? Boolean(autoSyncInput) : Boolean(existing.autoSyncBalance);
+    const nextCurrentAmount =
+      nextAutoSync && nextLinkedAccountId && linkedBalance !== null
+        ? Math.max(0, round2(linkedBalance))
+        : (body.currentAmount ?? existing.currentAmount);
 
     const nowIso = new Date().toISOString();
     db.prepare(
@@ -1143,16 +1449,18 @@ export function createBudgetRouter(db: DatabaseSync): Router {
            monthly_contribution = ?,
            target_date = ?,
            linked_account_id = ?,
+           auto_sync_balance = ?,
            priority = ?,
            updated_at = ?
        WHERE id = ? AND workspace = ?`,
     ).run(
       body.name ?? existing.name,
       body.targetAmount ?? existing.targetAmount,
-      body.currentAmount ?? existing.currentAmount,
+      nextCurrentAmount,
       body.monthlyContribution ?? existing.monthlyContribution,
       body.targetDate !== undefined ? body.targetDate : existing.targetDate,
-      body.linkedAccountId !== undefined ? body.linkedAccountId : existing.linkedAccountId,
+      nextLinkedAccountId,
+      nextAutoSync ? 1 : 0,
       body.priority ?? existing.priority,
       nowIso,
       id,
@@ -1163,6 +1471,48 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       normalizeRow(
         db.prepare(`SELECT * FROM savings_goals WHERE id = ?`).get(id) as Record<string, unknown>,
       )!,
+      linkedBalance,
+    );
+    res.json({ goal });
+  });
+
+  router.post('/goals/:id/sync-balance', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const { id } = req.params;
+
+    const existingRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM savings_goals WHERE id = ? AND workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!existingRow) {
+      throw new HttpError(404, 'GOAL_NOT_FOUND', 'Savings goal not found');
+    }
+    const existing = mapSavingsGoalRow(existingRow);
+    if (!existing.linkedAccountId) {
+      throw new HttpError(400, 'NO_LINKED_ACCOUNT', 'Savings goal has no linked account');
+    }
+
+    const accountBalances = loadAccountBalancesCadById(db, workspace, fxRate);
+    if (!accountBalances.has(existing.linkedAccountId)) {
+      throw new HttpError(404, 'ACCOUNT_NOT_FOUND', 'Linked account not found');
+    }
+
+    const linkedBalance = accountBalances.get(existing.linkedAccountId)!;
+    const syncedAmount = Math.max(0, round2(linkedBalance));
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE savings_goals SET current_amount = ?, updated_at = ? WHERE id = ? AND workspace = ?`,
+    ).run(syncedAmount, nowIso, id, workspace);
+
+    const goal = mapSavingsGoalRow(
+      normalizeRow(
+        db.prepare(`SELECT * FROM savings_goals WHERE id = ?`).get(id) as Record<string, unknown>,
+      )!,
+      linkedBalance,
     );
     res.json({ goal });
   });

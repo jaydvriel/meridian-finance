@@ -2,7 +2,12 @@ import crypto from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRow, normalizeRows, runInTransaction } from '../db/connection.js';
 import { decryptSecret, encryptSecret } from '../security/vault.js';
-import { ConnectorError, getStoredApiCredentials } from './plaidService.js';
+import {
+  ConnectorError,
+  countPendingReviewForAccounts,
+  getStoredApiCredentials,
+  resolveFxOverrideForWorkspace,
+} from './plaidService.js';
 import { getEffectiveFxRate } from './marketDataService.js';
 import { classifySecurity } from './securityClassifier.js';
 import type {
@@ -794,11 +799,14 @@ function mapSnapTradeActivityType(
 }
 
 function mapConnectionRow(db: DatabaseSync, row: ConnectionRow): ConnectionItem {
-  const countRow = normalizeRow<{ cnt: number }>(
-    db.prepare(`SELECT COUNT(*) AS cnt FROM accounts WHERE connection_id = ?`).get(row.id) as
-      | Record<string, unknown>
-      | undefined,
+  const accountRows = normalizeRows<{ id: string }>(
+    db
+      .prepare(
+        `SELECT id FROM accounts WHERE workspace = ? AND connection_id = ? ORDER BY created_at ASC, id ASC`,
+      )
+      .all(row.workspace, row.id) as Record<string, unknown>[],
   );
+  const accountIds = accountRows.map((a) => a.id);
   return {
     id: row.id,
     workspace: row.workspace,
@@ -808,7 +816,8 @@ function mapConnectionRow(db: DatabaseSync, row: ConnectionRow): ConnectionItem 
     status: row.status,
     lastSyncAt: row.last_sync_at,
     lastError: row.last_error,
-    accountCount: Number(countRow?.cnt ?? 0),
+    accountCount: accountIds.length,
+    accountIds,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -830,6 +839,7 @@ function extractBalancesArray(raw: unknown): SnapTradeBalancePayload[] {
 export async function syncSnapTradeAccount(
   db: DatabaseSync,
   workspace: Workspace,
+  opts?: { fxOverride?: number | null },
 ): Promise<ConnectionSyncResponse> {
   const { clientId, consumerKey } = getSnapTradeCredentialsOrThrow(db);
   const storedAuth = getStoredSnapTradeAuth(db, workspace, clientId);
@@ -1088,6 +1098,10 @@ export async function syncSnapTradeAccount(
   let holdingsSynced = 0;
   let activitiesSynced = 0;
   let connectionId = '';
+  const syncedAccountIds: string[] = [];
+
+  const effectiveFxOverride = resolveFxOverrideForWorkspace(db, workspace, opts?.fxOverride);
+  const fxRate = getEffectiveFxRate(db, effectiveFxOverride).rate;
 
   runInTransaction(db, () => {
     const resolveAccountInstitution = (a: SnapTradeAccountPayload): string | undefined =>
@@ -1124,8 +1138,6 @@ export async function syncSnapTradeAccount(
     }
 
     const extToInternalAcc = new Map<string, { id: string; currency: Currency }>();
-
-    const fxRate = getEffectiveFxRate(db).rate;
 
     for (const { acct, balances, netValue, positions, positionsFetched } of perAccountDetails) {
       const { accountClass, subtype } = inferAccountClassAndSubtype(acct);
@@ -1251,6 +1263,7 @@ export async function syncSnapTradeAccount(
       }
 
       extToInternalAcc.set(acct.id, { id: internalAccId, currency });
+      syncedAccountIds.push(internalAccId);
       accountsSynced += 1;
 
       const syncedSymbols = new Set<string>();
@@ -1452,5 +1465,8 @@ export async function syncSnapTradeAccount(
     transactionsSynced: 0,
     holdingsSynced,
     activitiesSynced,
+    syncedAccountIds,
+    pendingReviewCount: countPendingReviewForAccounts(db, workspace, syncedAccountIds),
+    dateRange: null,
   };
 }

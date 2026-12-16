@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { createPortal } from 'react-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeftRight,
+  ArrowUpRight,
   Copy,
   Download,
   Keyboard,
   ListChecks,
   Pencil,
+  PieChart,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -15,6 +19,7 @@ import {
   Tag,
   Trash2,
   Undo2,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -70,11 +75,23 @@ import {
 } from '../components/TransactionReview';
 import { useApp } from '../context/AppContext';
 import { formatDate, formatNumber, getBucketLabel } from '../utils/format';
+import {
+  buildAccountsHref,
+  buildBankingHref,
+  buildBudgetHref,
+  buildInvestmentsHref,
+  buildPlannerHref,
+  buildSettingsHref,
+  buildTransactionHref,
+  getMonthRangeForDate,
+} from '../utils/navigation';
 import { buildTransactionRecommendations } from '../utils/recommendations';
 import './TransactionsPage.css';
 
 type BucketFilter = 'all' | TransactionBucket;
 type AuditFilter = 'all' | TransactionAuditTag | 'untagged';
+type DirectionFilter = '' | 'inflow' | 'outflow';
+type ReviewStateFilter = '' | 'pending' | 'done';
 
 const BUILT_IN_VIEWS: SavedTransactionView[] = [
   {
@@ -95,11 +112,15 @@ function normalizeViewFilters(f: SavedTransactionView['filters']): Record<string
     to: viewStr(f.to),
     accountId: viewStr(f.accountId),
     category: viewStr(f.category),
+    categories: viewStr(f.categories),
     bucket: viewStr(f.bucket),
     auditTag: viewStr(f.auditTag),
+    direction: viewStr(f.direction),
     search: viewStr(f.search).trim(),
     includeTransfers: f.includeTransfers !== false,
     reviewState: viewStr(f.reviewState),
+    pendingOnly: f.pendingOnly === true,
+    recurringOnly: f.recurringOnly === true,
   };
 }
 
@@ -121,6 +142,28 @@ const EMPTY_AUDIT_SUMMARY: AuditTagSummary = {
 
 function isValidAuditFilterParam(val: string | null): val is AuditFilter {
   return val === 'remove' || val === 'review' || val === 'okay' || val === 'untagged';
+}
+
+function isValidDirectionParam(val: string | null): val is Exclude<DirectionFilter, ''> {
+  return val === 'inflow' || val === 'outflow';
+}
+
+function isTruthyFlag(val: string | null): boolean {
+  return val === '1' || val === 'true';
+}
+
+function parseCategoriesParam(raw: string | null): string[] {
+  if (!raw) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const trimmed = part.trim();
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed);
+      out.push(trimmed);
+    }
+  }
+  return out;
 }
 
 function getAuditTagLabel(tag: TransactionAuditTag | null | undefined): string {
@@ -231,6 +274,138 @@ function isValidBucketParam(val: string | null): val is TransactionBucket {
   );
 }
 
+function getAccountDestinationHref(
+  account: DashboardAccountSummary | undefined,
+  accountId: string,
+): string {
+  if (account?.accountClass === 'banking' || account?.accountClass === 'credit') {
+    return buildBankingHref({ accountId });
+  }
+  if (account?.accountClass === 'investment') {
+    return buildInvestmentsHref({ accountId });
+  }
+  return buildAccountsHref({ tab: 'accounts', accountId });
+}
+
+interface ParsedTransactionsUrl {
+  search: string;
+  accountId: string;
+  category: string;
+  categories: string[];
+  bucket: BucketFilter;
+  auditTag: AuditFilter;
+  direction: DirectionFilter;
+  includeTransfers: boolean;
+  reviewState: ReviewStateFilter;
+  pendingOnly: boolean;
+  recurringOnly: boolean;
+  importBatchId: string;
+  txId: string;
+  from: string;
+  to: string;
+  view: string;
+  reviewOpen: boolean;
+  duplicatesOpen: boolean;
+  rulesOpen: boolean;
+  rulePattern: string;
+  categoriesModalOpen: boolean;
+  addModalOpen: boolean;
+}
+
+function parseTransactionsSearchParams(
+  sp: URLSearchParams,
+  defaultMonthRange: { from: string; to: string },
+): ParsedTransactionsUrl {
+  const search = sp.get('search') ?? sp.get('merchant') ?? '';
+  const accountId = (sp.get('accountId') ?? '').trim();
+  const rawCategory = (sp.get('category') ?? '').trim();
+  const parsedCategories = parseCategoriesParam(sp.get('categories'));
+  const categories = parsedCategories.length > 1 ? parsedCategories : [];
+  const category = rawCategory || (parsedCategories.length === 1 ? parsedCategories[0] : '');
+
+  const bucketRaw = sp.get('bucket');
+  const bucket: BucketFilter = isValidBucketParam(bucketRaw) ? bucketRaw : 'all';
+
+  const auditRaw = sp.get('auditTag');
+  const auditTag: AuditFilter = isValidAuditFilterParam(auditRaw) ? auditRaw : 'all';
+
+  const dirRaw = sp.get('direction') ?? sp.get('type');
+  const direction: DirectionFilter = isValidDirectionParam(dirRaw) ? dirRaw : '';
+
+  const incTransRaw = sp.get('includeTransfers');
+  const includeTransfers = !(incTransRaw === '0' || incTransRaw === 'false');
+
+  const reviewStateRaw = sp.get('reviewState');
+  const reviewState: ReviewStateFilter =
+    reviewStateRaw === 'pending' || reviewStateRaw === 'done'
+      ? reviewStateRaw
+      : isTruthyFlag(sp.get('reviewOnly'))
+        ? 'pending'
+        : '';
+
+  const pendingOnly = isTruthyFlag(sp.get('pending')) || isTruthyFlag(sp.get('pendingOnly'));
+  const recurringOnly =
+    isTruthyFlag(sp.get('recurring')) || isTruthyFlag(sp.get('recurringOnly'));
+  const importBatchId = (sp.get('importBatchId') ?? '').trim();
+  const txId = (sp.get('txId') ?? '').trim();
+  const view = (sp.get('view') ?? '').trim();
+
+  const hasExplicitRange =
+    sp.has('from') || sp.has('to') || sp.has('startDate') || sp.has('endDate');
+  const monthParam = (sp.get('month') ?? '').trim();
+  const monthRange = monthParam ? getMonthRangeForDate(monthParam) : null;
+  const hasEntityDeepLink = Boolean(
+    accountId ||
+      txId ||
+      search.trim() ||
+      importBatchId ||
+      reviewState === 'pending' ||
+      pendingOnly ||
+      recurringOnly,
+  );
+
+  let from: string;
+  let to: string;
+  if (hasExplicitRange) {
+    from = (sp.get('from') ?? sp.get('startDate') ?? '').trim();
+    to = (sp.get('to') ?? sp.get('endDate') ?? '').trim();
+  } else if (monthRange) {
+    from = monthRange.from;
+    to = monthRange.to;
+  } else if (hasEntityDeepLink) {
+    from = '';
+    to = '';
+  } else {
+    from = defaultMonthRange.from;
+    to = defaultMonthRange.to;
+  }
+
+  return {
+    search,
+    accountId,
+    category,
+    categories,
+    bucket,
+    auditTag,
+    direction,
+    includeTransfers,
+    reviewState,
+    pendingOnly,
+    recurringOnly,
+    importBatchId,
+    txId,
+    from,
+    to,
+    view,
+    reviewOpen: isTruthyFlag(sp.get('review')),
+    duplicatesOpen: isTruthyFlag(sp.get('duplicates')),
+    rulesOpen: isTruthyFlag(sp.get('rules')),
+    rulePattern: (sp.get('rulePattern') ?? '').trim(),
+    categoriesModalOpen: isTruthyFlag(sp.get('categoriesModal')),
+    addModalOpen: isTruthyFlag(sp.get('add')),
+  };
+}
+
 interface TxFormState {
   open: boolean;
   editingId: string | null;
@@ -261,44 +436,41 @@ interface RuleFormState {
 }
 
 export function TransactionsPage() {
-  const { workspace, refreshKey, notify } = useApp();
-  const [searchParams] = useSearchParams();
+  const { workspace, refreshKey, notify, bumpRefresh, budgetSplit } = useApp();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const defaultMonthRange = useMemo(() => getCurrentMonthRange(), []);
+  const initialUrlState = useMemo(
+    () => parseTransactionsSearchParams(searchParams, defaultMonthRange),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
   // Filters
-  const [searchInput, setSearchInput] = useState<string>(() => searchParams.get('search') ?? '');
-  const [debouncedSearch, setDebouncedSearch] = useState<string>(
-    () => searchParams.get('search') ?? '',
+  const [searchInput, setSearchInput] = useState<string>(initialUrlState.search);
+  const [debouncedSearch, setDebouncedSearch] = useState<string>(initialUrlState.search.trim());
+  const [accountFilter, setAccountFilter] = useState<string>(initialUrlState.accountId);
+  const [categoryFilter, setCategoryFilter] = useState<string>(initialUrlState.category);
+  const [categoriesFilter, setCategoriesFilter] = useState<string[]>(initialUrlState.categories);
+  const [bucketFilter, setBucketFilter] = useState<BucketFilter>(initialUrlState.bucket);
+  const [auditFilter, setAuditFilter] = useState<AuditFilter>(initialUrlState.auditTag);
+  const [directionFilter, setDirectionFilter] = useState<DirectionFilter>(initialUrlState.direction);
+  const [fromDate, setFromDate] = useState<string>(initialUrlState.from);
+  const [toDate, setToDate] = useState<string>(initialUrlState.to);
+  const [includeTransfers, setIncludeTransfers] = useState<boolean>(
+    initialUrlState.includeTransfers,
   );
-  const [accountFilter, setAccountFilter] = useState<string>(
-    () => searchParams.get('accountId') ?? '',
+  const [reviewStateFilter, setReviewStateFilter] = useState<ReviewStateFilter>(
+    initialUrlState.reviewState,
   );
-  const [categoryFilter, setCategoryFilter] = useState<string>(
-    () => searchParams.get('category') ?? '',
+  const [pendingOnly, setPendingOnly] = useState<boolean>(initialUrlState.pendingOnly);
+  const [recurringOnly, setRecurringOnly] = useState<boolean>(initialUrlState.recurringOnly);
+  const [importBatchIdFilter, setImportBatchIdFilter] = useState<string>(
+    initialUrlState.importBatchId,
   );
-  const [bucketFilter, setBucketFilter] = useState<BucketFilter>(() => {
-    const b = searchParams.get('bucket');
-    return isValidBucketParam(b) ? b : 'all';
-  });
-  const [auditFilter, setAuditFilter] = useState<AuditFilter>(() => {
-    const a = searchParams.get('auditTag');
-    return isValidAuditFilterParam(a) ? a : 'all';
-  });
-  const defaultMonthRange = useMemo(() => getCurrentMonthRange(), []);
-  const hasDateParams = searchParams.has('from') || searchParams.has('to');
-  const [fromDate, setFromDate] = useState<string>(() =>
-    hasDateParams ? (searchParams.get('from') ?? '') : defaultMonthRange.from,
+  const [targetTxId, setTargetTxId] = useState<string>(initialUrlState.txId);
+  const [highlightedTxId, setHighlightedTxId] = useState<string | null>(
+    () => initialUrlState.txId || null,
   );
-  const [toDate, setToDate] = useState<string>(() =>
-    hasDateParams ? (searchParams.get('to') ?? '') : defaultMonthRange.to,
-  );
-  const [includeTransfers, setIncludeTransfers] = useState<boolean>(() => {
-    const param = searchParams.get('includeTransfers');
-    if (param === '0' || param === 'false') return false;
-    return true;
-  });
-  const [reviewStateFilter, setReviewStateFilter] = useState<'' | 'pending'>('');
-  const targetTxId = searchParams.get('txId');
-  const [highlightedTxId, setHighlightedTxId] = useState<string | null>(() => targetTxId);
   const scrolledTxIdRef = useRef<string | null>(null);
 
   // Endless scroll
@@ -325,13 +497,19 @@ export function TransactionsPage() {
   const [bulkAuditTag, setBulkAuditTag] = useState<TransactionAuditTag | ''>('remove');
   const [savingBulk, setSavingBulk] = useState<boolean>(false);
 
-  // Inline row update state
+  // Inline row update state & Paired transfer popover
   const [updatingRowIds, setUpdatingRowIds] = useState<Set<string>>(new Set());
+  const [pairMenu, setPairMenu] = useState<{
+    tx: Transaction;
+    top: number;
+    left: number;
+  } | null>(null);
+  const pairMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Needs review queue
   const [reviewItems, setReviewItems] = useState<ReviewQueueItem[]>([]);
   const [pendingCount, setPendingCount] = useState<number>(0);
-  const [reviewOpen, setReviewOpen] = useState<boolean>(false);
+  const [reviewOpen, setReviewOpen] = useState<boolean>(initialUrlState.reviewOpen);
   const [reviewSelection, setReviewSelection] = useState<ReviewSelection>({
     txId: null,
     chip: null,
@@ -348,12 +526,13 @@ export function TransactionsPage() {
 
   // Duplicates
   const [dupPairs, setDupPairs] = useState<DuplicatePair[]>([]);
-  const [dupsOpen, setDupsOpen] = useState<boolean>(false);
+  const [dupsOpen, setDupsOpen] = useState<boolean>(initialUrlState.duplicatesOpen);
   const [dupBusyId, setDupBusyId] = useState<string | null>(null);
   const dupSeqRef = useRef(0);
 
   // Saved views
   const [savedViews, setSavedViews] = useState<SavedTransactionView[]>([]);
+  const [viewsLoaded, setViewsLoaded] = useState<boolean>(false);
   const viewsSeqRef = useRef(0);
 
   // Keyboard shortcuts
@@ -362,11 +541,11 @@ export function TransactionsPage() {
   const listRef = useRef<HTMLElement | null>(null);
 
   // Add / Edit Transaction Modal
-  const [txModal, setTxModal] = useState<TxFormState>({
-    open: false,
+  const [txModal, setTxModal] = useState<TxFormState>(() => ({
+    open: initialUrlState.addModalOpen,
     editingId: null,
-    accountId: '',
-    date: getTodayIso(),
+    accountId: initialUrlState.accountId,
+    date: workspace === 'demo' ? '2026-12-11' : getTodayIso(),
     direction: 'expense',
     amountAbs: '',
     currency: 'CAD',
@@ -379,8 +558,10 @@ export function TransactionsPage() {
     isRecurring: false,
     pending: false,
     notes: '',
-  });
+  }));
   const [savingTx, setSavingTx] = useState<boolean>(false);
+  const txModalEditingIdRef = useRef<string | null>(null);
+  txModalEditingIdRef.current = txModal.editingId;
 
   // Delete Transaction Modal
   const [deleteTxTarget, setDeleteTxTarget] = useState<Transaction | null>(null);
@@ -418,27 +599,24 @@ export function TransactionsPage() {
     setUndoStack((prev) => [...prev.slice(-24), entry]);
   }, []);
 
-  useEffect(() => {
-    setUndoStack([]);
-  }, [workspace]);
-
   // Auto-Categorization Rules Slide-over Panel
-  const [rulesOpen, setRulesOpen] = useState<boolean>(false);
-  const [ruleForm, setRuleForm] = useState<RuleFormState>({
-    pattern: '',
+  const [rulesOpen, setRulesOpen] = useState<boolean>(initialUrlState.rulesOpen);
+  const [ruleForm, setRuleForm] = useState<RuleFormState>(() => ({
+    pattern: initialUrlState.rulePattern,
     matchType: 'contains',
     category: 'Groceries',
     bucket: 'needs',
     merchantOverride: '',
     isTransfer: false,
     priority: '25',
-  });
+  }));
   const [savingRule, setSavingRule] = useState<boolean>(false);
   const [applyingRules, setApplyingRules] = useState<boolean>(false);
   const [deletingRuleId, setDeletingRuleId] = useState<string | null>(null);
+  const [togglingRuleId, setTogglingRuleId] = useState<string | null>(null);
 
   // Per-profile Categories Manager Modal
-  const [categoriesOpen, setCategoriesOpen] = useState<boolean>(false);
+  const [categoriesOpen, setCategoriesOpen] = useState<boolean>(initialUrlState.categoriesModalOpen);
   const [catFilter, setCatFilter] = useState<BucketFilter>('all');
   const [catEditingId, setCatEditingId] = useState<string | null>(null);
   const [catName, setCatName] = useState<string>('');
@@ -455,6 +633,11 @@ export function TransactionsPage() {
   const loadedCountRef = useRef(0);
   loadedCountRef.current = transactions.length;
 
+  const searchKey = searchParams.toString();
+  const lastWrittenSearchRef = useRef<string | null>(null);
+  const skipNextUrlWriteRef = useRef<boolean>(false);
+  const pendingUrlViewRef = useRef<string | null>(initialUrlState.view || null);
+
   // Debounce search input
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -463,11 +646,21 @@ export function TransactionsPage() {
     return () => window.clearTimeout(timer);
   }, [searchInput]);
 
-  // Reset selection when workspace changes
+  // Reset selection & transient per-workspace state only when workspace actually changes
   useEffect(() => {
     if (prevWorkspaceRef.current !== workspace) {
       prevWorkspaceRef.current = workspace;
+      nudgedRef.current = new Set();
+      setUndoStack([]);
+      setRulePrompt(null);
+      setReviewItems([]);
+      setReviewOpen(false);
       setAccountFilter('');
+      setTargetTxId('');
+      setImportBatchIdFilter('');
+      setHighlightedTxId(null);
+      setFocusedTxId(null);
+      setPairMenu(null);
       setSelectedIds(new Set());
     }
   }, [workspace]);
@@ -479,12 +672,17 @@ export function TransactionsPage() {
     debouncedSearch,
     accountFilter,
     categoryFilter,
+    categoriesFilter,
     bucketFilter,
     auditFilter,
+    directionFilter,
     fromDate,
     toDate,
     includeTransfers,
     reviewStateFilter,
+    pendingOnly,
+    recurringOnly,
+    importBatchIdFilter,
   ]);
 
   const refSeqRef = useRef(0);
@@ -543,6 +741,10 @@ export function TransactionsPage() {
       setSavedViews(res.views.filter((v) => !v.builtIn));
     } catch {
       // supplementary
+    } finally {
+      if (seq === viewsSeqRef.current) {
+        setViewsLoaded(true);
+      }
     }
   }, []);
 
@@ -558,9 +760,15 @@ export function TransactionsPage() {
         const res = await api.transactions.list({
           search: debouncedSearch || undefined,
           accountId: accountFilter || undefined,
-          category: categoryFilter || undefined,
+          category: categoriesFilter.length === 0 ? categoryFilter || undefined : undefined,
+          categories: categoriesFilter.length > 0 ? categoriesFilter : undefined,
           bucket: bucketFilter === 'all' ? undefined : bucketFilter,
           auditTag: auditFilter === 'all' ? undefined : auditFilter,
+          direction: directionFilter || undefined,
+          pendingOnly: pendingOnly ? true : undefined,
+          recurringOnly: recurringOnly ? true : undefined,
+          importBatchId: importBatchIdFilter || undefined,
+          txId: targetTxId || undefined,
           includeTransfers,
           ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
           from: fromDate || undefined,
@@ -589,13 +797,19 @@ export function TransactionsPage() {
       accountFilter,
       auditFilter,
       bucketFilter,
+      categoriesFilter,
       categoryFilter,
       debouncedSearch,
+      directionFilter,
       fromDate,
+      importBatchIdFilter,
       includeTransfers,
       loadDuplicates,
       loadReview,
+      pendingOnly,
+      recurringOnly,
       reviewStateFilter,
+      targetTxId,
       toDate,
     ],
   );
@@ -608,9 +822,14 @@ export function TransactionsPage() {
       const res = await api.transactions.list({
         search: debouncedSearch || undefined,
         accountId: accountFilter || undefined,
-        category: categoryFilter || undefined,
+        category: categoriesFilter.length === 0 ? categoryFilter || undefined : undefined,
+        categories: categoriesFilter.length > 0 ? categoriesFilter : undefined,
         bucket: bucketFilter === 'all' ? undefined : bucketFilter,
         auditTag: auditFilter === 'all' ? undefined : auditFilter,
+        direction: directionFilter || undefined,
+        pendingOnly: pendingOnly ? true : undefined,
+        recurringOnly: recurringOnly ? true : undefined,
+        importBatchId: importBatchIdFilter || undefined,
         includeTransfers,
         ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
         from: fromDate || undefined,
@@ -640,12 +859,17 @@ export function TransactionsPage() {
     accountFilter,
     auditFilter,
     bucketFilter,
+    categoriesFilter,
     categoryFilter,
     debouncedSearch,
+    directionFilter,
     fromDate,
+    importBatchIdFilter,
     includeTransfers,
     loading,
     loadingMore,
+    pendingOnly,
+    recurringOnly,
     reviewStateFilter,
     toDate,
     totalCount,
@@ -661,14 +885,6 @@ export function TransactionsPage() {
     void loadDuplicates();
     void loadViews();
   }, [loadReview, loadDuplicates, loadViews, refreshKey, workspace]);
-
-  // Reset per-workspace transient state
-  useEffect(() => {
-    nudgedRef.current = new Set();
-    setRulePrompt(null);
-    setReviewItems([]);
-    setReviewOpen(false);
-  }, [workspace]);
 
   useEffect(() => {
     void loadTransactions(transactions.length === 0 && loading, false);
@@ -694,9 +910,16 @@ export function TransactionsPage() {
   useEffect(() => {
     if (targetTxId) {
       setHighlightedTxId(targetTxId);
+      setFocusedTxId(targetTxId);
       scrolledTxIdRef.current = null;
     }
   }, [targetTxId]);
+
+  const jumpToTransactionRow = useCallback((txId: string) => {
+    setHighlightedTxId(txId);
+    setFocusedTxId(txId);
+    scrolledTxIdRef.current = null;
+  }, []);
 
   // Scroll to and highlight deep-linked transaction (desktop table or mobile card list)
   useEffect(() => {
@@ -746,6 +969,31 @@ export function TransactionsPage() {
     };
   }, [rulesOpen]);
 
+  // Close Paired transfer popover on Escape, outside click, or scroll
+  useEffect(() => {
+    if (!pairMenu) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (pairMenuRef.current && !pairMenuRef.current.contains(e.target as Node)) {
+        setPairMenu(null);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setPairMenu(null);
+      }
+    };
+    const onScroll = () => setPairMenu(null);
+    document.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [pairMenu]);
+
   const accountsById = useMemo(() => {
     const map: Record<string, DashboardAccountSummary> = {};
     for (const acc of accounts) {
@@ -753,6 +1001,22 @@ export function TransactionsPage() {
     }
     return map;
   }, [accounts]);
+
+  // Hydrate default account when Add modal is opened via ?add=1 before accounts finish loading
+  useEffect(() => {
+    if (!txModal.open || txModal.editingId || txModal.accountId || accounts.length === 0) return;
+    const defaultAcc =
+      (accountFilter ? accountsById[accountFilter] : undefined) ??
+      accounts.find((a) => !a.isHidden) ??
+      accounts[0];
+    if (defaultAcc) {
+      setTxModal((prev) => ({
+        ...prev,
+        accountId: defaultAcc.id,
+        currency: defaultAcc.currency,
+      }));
+    }
+  }, [txModal.open, txModal.editingId, txModal.accountId, accounts, accountFilter, accountsById]);
 
   const visibleAccounts = useMemo(
     () => accounts.filter((acc) => !acc.isHidden),
@@ -849,15 +1113,36 @@ export function TransactionsPage() {
     return budgetCategories.filter((c) => c.bucket === catFilter);
   }, [budgetCategories, catFilter]);
 
+  const activeMonth = useMemo(() => {
+    if (fromDate && toDate && fromDate.slice(0, 7) === toDate.slice(0, 7)) {
+      return fromDate.slice(0, 7);
+    }
+    if (
+      fromDate &&
+      toDate &&
+      /^\d{4}-01-01$/.test(fromDate) &&
+      toDate === `${fromDate.slice(0, 4)}-12-31`
+    ) {
+      return fromDate.slice(0, 4);
+    }
+    return (toDate || fromDate || defaultMonthRange.from).slice(0, 7);
+  }, [fromDate, toDate, defaultMonthRange.from]);
+
   const netCashFlowCad = Math.round((totalInflowCad - totalOutflowCad + Number.EPSILON) * 100) / 100;
 
   const hasActiveFilters =
     Boolean(searchInput.trim()) ||
     Boolean(accountFilter) ||
     Boolean(categoryFilter) ||
+    categoriesFilter.length > 0 ||
     bucketFilter !== 'all' ||
     auditFilter !== 'all' ||
+    directionFilter !== '' ||
     reviewStateFilter !== '' ||
+    pendingOnly ||
+    recurringOnly ||
+    Boolean(importBatchIdFilter) ||
+    Boolean(targetTxId) ||
     fromDate !== defaultMonthRange.from ||
     toDate !== defaultMonthRange.to ||
     !includeTransfers;
@@ -867,9 +1152,16 @@ export function TransactionsPage() {
     setDebouncedSearch('');
     setAccountFilter('');
     setCategoryFilter('');
+    setCategoriesFilter([]);
     setBucketFilter('all');
     setAuditFilter('all');
+    setDirectionFilter('');
     setReviewStateFilter('');
+    setPendingOnly(false);
+    setRecurringOnly(false);
+    setImportBatchIdFilter('');
+    setTargetTxId('');
+    setHighlightedTxId(null);
     setFromDate(defaultMonthRange.from);
     setToDate(defaultMonthRange.to);
     setIncludeTransfers(true);
@@ -954,6 +1246,7 @@ export function TransactionsPage() {
       });
       notify(`Updated "${tx.merchant || tx.description}" to ${nextCategory}.`, 'success');
       void offerRule(txDisplayName(tx), nextCategory, nextBucket);
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to update category', 'error');
@@ -983,6 +1276,7 @@ export function TransactionsPage() {
           : `Cleared audit tag on "${tx.merchant || tx.description}".`,
         'success',
       );
+      bumpRefresh();
       await loadTransactions(false, true);
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to update audit tag', 'error');
@@ -1016,6 +1310,7 @@ export function TransactionsPage() {
         'success',
       );
       setSelectedIds(new Set());
+      bumpRefresh();
       await loadTransactions(false, true);
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to bulk update audit tags', 'error');
@@ -1061,6 +1356,7 @@ export function TransactionsPage() {
           : `Unmarked transfer flag on "${tx.merchant || tx.description}".`,
         'info',
       );
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to toggle transfer status', 'error');
@@ -1119,6 +1415,7 @@ export function TransactionsPage() {
         'success',
       );
       if (bulkMerchantName) void offerRule(bulkMerchantName, bulkCategory.trim(), bulkBucket);
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Bulk categorize failed', 'error');
@@ -1128,29 +1425,37 @@ export function TransactionsPage() {
   };
 
   // Add / Edit Transaction Modal handlers
+  const openCreateTxModalForAccount = useCallback(
+    (preferredAccountId?: string) => {
+      const targetAccId = preferredAccountId || accountFilter;
+      const defaultAcc =
+        (targetAccId ? accountsById[targetAccId] : undefined) ??
+        accounts.find((a) => !a.isHidden) ??
+        accounts[0];
+      setTxModal({
+        open: true,
+        editingId: null,
+        accountId: defaultAcc?.id ?? '',
+        date: workspace === 'demo' ? '2026-12-11' : getTodayIso(),
+        direction: 'expense',
+        amountAbs: '',
+        currency: defaultAcc?.currency ?? 'CAD',
+        merchant: '',
+        description: '',
+        category: 'Groceries',
+        bucket: 'needs',
+        auditTag: null,
+        isTransfer: false,
+        isRecurring: false,
+        pending: false,
+        notes: '',
+      });
+    },
+    [accountFilter, accounts, accountsById, workspace],
+  );
+
   const openCreateTxModal = () => {
-    const defaultAcc =
-      (accountFilter ? accountsById[accountFilter] : undefined) ??
-      accounts.find((a) => !a.isHidden) ??
-      accounts[0];
-    setTxModal({
-      open: true,
-      editingId: null,
-      accountId: defaultAcc?.id ?? '',
-      date: workspace === 'demo' ? '2026-12-11' : getTodayIso(),
-      direction: 'expense',
-      amountAbs: '',
-      currency: defaultAcc?.currency ?? 'CAD',
-      merchant: '',
-      description: '',
-      category: 'Groceries',
-      bucket: 'needs',
-      auditTag: null,
-      isTransfer: false,
-      isRecurring: false,
-      pending: false,
-      notes: '',
-    });
+    openCreateTxModalForAccount();
   };
 
   const openEditTxModal = (tx: Transaction) => {
@@ -1253,6 +1558,7 @@ export function TransactionsPage() {
         notify('Transaction added to ledger.', 'success');
       }
       setTxModal((prev) => ({ ...prev, open: false }));
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to save transaction', 'error');
@@ -1294,6 +1600,7 @@ export function TransactionsPage() {
       });
       setDeleteTxTarget(null);
       notify('Transaction deleted.', 'success');
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to delete transaction', 'error');
@@ -1355,6 +1662,7 @@ export function TransactionsPage() {
       notify(`Transaction split into ${splits.length} entries.`, 'success');
       setSplitTxTarget(null);
       setSplitLines([]);
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to split transaction', 'error');
@@ -1377,13 +1685,14 @@ export function TransactionsPage() {
       }
       setUndoStack((prev) => prev.slice(0, -1));
       notify(`Undid: ${entry.label}`, 'info');
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Unable to undo last action', 'error');
     } finally {
       setUndoing(false);
     }
-  }, [loadTransactions, notify, undoStack, undoing]);
+  }, [bumpRefresh, loadTransactions, notify, undoStack, undoing]);
 
   // Auto-Categorization Rules handlers
   const handleCreateRule = async (e: React.FormEvent) => {
@@ -1424,6 +1733,7 @@ export function TransactionsPage() {
         pattern: '',
         merchantOverride: '',
       }));
+      bumpRefresh();
       notify(`Added rule for "${pattern}".`, 'success');
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to create rule', 'error');
@@ -1432,11 +1742,48 @@ export function TransactionsPage() {
     }
   };
 
+  const handleToggleRule = async (rule: CategorizationRule) => {
+    setTogglingRuleId(rule.id);
+    let createdId: string | null = null;
+    try {
+      const res = await api.transactions.createRule({
+        pattern: rule.pattern,
+        matchType: rule.matchType,
+        category: rule.category,
+        bucket: rule.bucket,
+        merchantOverride: rule.merchantOverride,
+        isTransfer: rule.isTransfer,
+        priority: rule.priority,
+        enabled: !rule.enabled,
+      });
+      createdId = res.rule.id;
+      await api.transactions.deleteRule(rule.id);
+      setRules((prev) =>
+        [...prev.filter((r) => r.id !== rule.id), res.rule].sort(
+          (a, b) => a.priority - b.priority || a.pattern.localeCompare(b.pattern),
+        ),
+      );
+      bumpRefresh();
+      notify(
+        `Rule "${rule.pattern}" ${res.rule.enabled ? 'enabled' : 'paused'}.`,
+        'info',
+      );
+    } catch (err) {
+      if (createdId) {
+        await api.transactions.deleteRule(createdId).catch(() => {});
+      }
+      notify(err instanceof ApiError ? err.message : 'Failed to toggle rule', 'error');
+    } finally {
+      setTogglingRuleId(null);
+    }
+  };
+
   const handleDeleteRule = async (rule: CategorizationRule) => {
     setDeletingRuleId(rule.id);
     try {
       await api.transactions.deleteRule(rule.id);
       setRules((prev) => prev.filter((r) => r.id !== rule.id));
+      bumpRefresh();
       notify(`Removed rule "${rule.pattern}".`, 'info');
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to delete rule', 'error');
@@ -1453,6 +1800,7 @@ export function TransactionsPage() {
         `Applied rules & transfer pairing: ${res.updatedCount} transaction${res.updatedCount === 1 ? '' : 's'} updated.`,
         res.updatedCount > 0 ? 'success' : 'info',
       );
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to apply rules', 'error');
@@ -1462,13 +1810,13 @@ export function TransactionsPage() {
   };
 
   // Per-profile category repertoire handlers
-  const resetCategoryForm = () => {
+  const resetCategoryForm = useCallback(() => {
     setCatEditingId(null);
     setCatName('');
     setCatBucket('wants');
     setCatMonthlyLimit('0');
     setCatColor(CATEGORY_SWATCHES[0]);
-  };
+  }, []);
 
   const openEditCategory = (cat: BudgetCategory) => {
     setCatEditingId(cat.id);
@@ -1508,6 +1856,7 @@ export function TransactionsPage() {
         notify(`Added category "${trimmed}" to your profile.`, 'success');
       }
       resetCategoryForm();
+      bumpRefresh();
       await loadReferenceData();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to save category', 'error');
@@ -1522,6 +1871,7 @@ export function TransactionsPage() {
       await api.budget.deleteCategory(cat.id);
       if (catEditingId === cat.id) resetCategoryForm();
       notify(`Removed category "${cat.name}" from your profile.`, 'success');
+      bumpRefresh();
       await loadReferenceData();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to delete category', 'error');
@@ -1620,6 +1970,7 @@ export function TransactionsPage() {
         'success',
       );
       setRulePrompt(null);
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to create rule', 'error');
@@ -1681,9 +2032,39 @@ export function TransactionsPage() {
       setPendingCount(res.pendingCount);
       notify(`"${txDisplayName(tx)}" categorized as ${category}.`, 'success');
       void offerRule(txDisplayName(tx), category, bucket);
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to accept suggestion', 'error');
+    } finally {
+      setReviewBusy(false);
+    }
+  };
+
+  const handleMarkReviewTransfer = async () => {
+    if (!reviewCurrent || reviewBusy) return;
+    const tx = reviewCurrent.transaction;
+    const nextBucket: TransactionBucket = tx.bucket === 'savings' ? 'savings' : 'transfer';
+    setReviewBusy(true);
+    try {
+      await api.transactions.update(tx.id, { isTransfer: true, bucket: nextBucket });
+      pushUndo({
+        kind: 'update_many',
+        label: `Mark "${txDisplayName(tx)}" as transfer`,
+        snapshots: [
+          {
+            id: tx.id,
+            patch: { category: tx.category, bucket: tx.bucket, isTransfer: tx.isTransfer },
+          },
+        ],
+      });
+      setReviewItems((prev) => prev.filter((i) => i.transaction.id !== tx.id));
+      setPendingCount((c) => Math.max(0, c - 1));
+      notify(`Marked "${txDisplayName(tx)}" as internal transfer.`, 'info');
+      bumpRefresh();
+      await loadTransactions();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to mark as transfer', 'error');
     } finally {
       setReviewBusy(false);
     }
@@ -1698,6 +2079,7 @@ export function TransactionsPage() {
       ]);
       setDupPairs((prev) => prev.filter((p) => p.id !== pair.id));
       notify('Marked both transactions as not duplicates.', 'success');
+      bumpRefresh();
       await loadTransactions();
     } catch (err) {
       notify(err instanceof ApiError ? err.message : 'Failed to dismiss duplicate', 'error');
@@ -1714,19 +2096,27 @@ export function TransactionsPage() {
         to: toDate,
         accountId: accountFilter,
         category: categoryFilter,
+        categories: categoriesFilter.length > 0 ? categoriesFilter.join(',') : '',
         bucket: bucketFilter === 'all' ? '' : bucketFilter,
         auditTag: auditFilter === 'all' ? '' : auditFilter,
+        direction: directionFilter,
         search: searchInput,
         includeTransfers,
         reviewState: reviewStateFilter,
+        pendingOnly,
+        recurringOnly,
       }),
     [
       accountFilter,
       auditFilter,
       bucketFilter,
+      categoriesFilter,
       categoryFilter,
+      directionFilter,
       fromDate,
       includeTransfers,
+      pendingOnly,
+      recurringOnly,
       reviewStateFilter,
       searchInput,
       toDate,
@@ -1740,22 +2130,211 @@ export function TransactionsPage() {
     return allViews.find((v) => JSON.stringify(normalizeViewFilters(v.filters)) === cur)?.id ?? null;
   }, [allViews, currentViewFilters]);
 
-  const applyView = (view: SavedTransactionView) => {
-    const f = view.filters;
-    const bucket = viewStr(f.bucket);
-    const audit = viewStr(f.auditTag);
-    const search = viewStr(f.search);
-    setFromDate(typeof f.from === 'string' ? f.from : defaultMonthRange.from);
-    setToDate(typeof f.to === 'string' ? f.to : defaultMonthRange.to);
-    setAccountFilter(viewStr(f.accountId));
-    setCategoryFilter(viewStr(f.category));
-    setBucketFilter(isValidBucketParam(bucket) ? bucket : 'all');
-    setAuditFilter(isValidAuditFilterParam(audit) ? audit : 'all');
-    setSearchInput(search);
-    setDebouncedSearch(search.trim());
-    setIncludeTransfers(f.includeTransfers !== false);
-    setReviewStateFilter(viewStr(f.reviewState) === 'pending' ? 'pending' : '');
-  };
+  const applyView = useCallback(
+    (view: SavedTransactionView) => {
+      const f = view.filters;
+      const bucket = viewStr(f.bucket);
+      const audit = viewStr(f.auditTag);
+      const dir = viewStr(f.direction);
+      const search = viewStr(f.search);
+      const cats = parseCategoriesParam(viewStr(f.categories));
+      setFromDate(typeof f.from === 'string' ? f.from : defaultMonthRange.from);
+      setToDate(typeof f.to === 'string' ? f.to : defaultMonthRange.to);
+      setAccountFilter(viewStr(f.accountId));
+      setCategoryFilter(cats.length <= 1 ? viewStr(f.category) || (cats[0] ?? '') : '');
+      setCategoriesFilter(cats.length > 1 ? cats : []);
+      setBucketFilter(isValidBucketParam(bucket) ? bucket : 'all');
+      setAuditFilter(isValidAuditFilterParam(audit) ? audit : 'all');
+      setDirectionFilter(isValidDirectionParam(dir) ? dir : '');
+      setSearchInput(search);
+      setDebouncedSearch(search.trim());
+      setIncludeTransfers(f.includeTransfers !== false);
+      const rs = viewStr(f.reviewState);
+      setReviewStateFilter(rs === 'pending' || rs === 'done' ? rs : '');
+      setPendingOnly(f.pendingOnly === true);
+      setRecurringOnly(f.recurringOnly === true);
+      setImportBatchIdFilter('');
+      setTargetTxId('');
+    },
+    [defaultMonthRange.from, defaultMonthRange.to],
+  );
+
+  const openCreateTxModalRef = useRef(openCreateTxModalForAccount);
+  openCreateTxModalRef.current = openCreateTxModalForAccount;
+
+  // Sync external URL changes (navigation / Back / Forward / alert click) -> React state
+  useEffect(() => {
+    if (lastWrittenSearchRef.current === searchKey) {
+      return;
+    }
+    lastWrittenSearchRef.current = null;
+    const parsed = parseTransactionsSearchParams(searchParams, defaultMonthRange);
+    skipNextUrlWriteRef.current = true;
+    setSearchInput(parsed.search);
+    setDebouncedSearch(parsed.search.trim());
+    setAccountFilter(parsed.accountId);
+    setCategoryFilter(parsed.category);
+    setCategoriesFilter(parsed.categories);
+    setBucketFilter(parsed.bucket);
+    setAuditFilter(parsed.auditTag);
+    setDirectionFilter(parsed.direction);
+    setIncludeTransfers(parsed.includeTransfers);
+    setReviewStateFilter(parsed.reviewState);
+    setPendingOnly(parsed.pendingOnly);
+    setRecurringOnly(parsed.recurringOnly);
+    setImportBatchIdFilter(parsed.importBatchId);
+    setTargetTxId(parsed.txId);
+    setFromDate(parsed.from);
+    setToDate(parsed.to);
+    setReviewOpen(parsed.reviewOpen);
+    if (parsed.reviewOpen) void loadReview();
+    setDupsOpen(parsed.duplicatesOpen);
+    setRulesOpen(parsed.rulesOpen);
+    if (parsed.rulePattern) {
+      setRuleForm((prev) => ({ ...prev, pattern: parsed.rulePattern }));
+    }
+    if (parsed.categoriesModalOpen) {
+      resetCategoryForm();
+      setCategoriesOpen(true);
+    } else {
+      setCategoriesOpen(false);
+    }
+    if (parsed.addModalOpen) {
+      openCreateTxModalRef.current(parsed.accountId);
+    } else if (!txModalEditingIdRef.current) {
+      setTxModal((prev) => (prev.open && !prev.editingId ? { ...prev, open: false } : prev));
+    }
+    pendingUrlViewRef.current = parsed.view || null;
+  }, [
+    defaultMonthRange,
+    loadReview,
+    resetCategoryForm,
+    searchKey,
+    searchParams,
+  ]);
+
+  // Apply ?view=<id> once saved views are available
+  useEffect(() => {
+    const viewId = pendingUrlViewRef.current;
+    if (!viewId) return;
+    const found = allViews.find((v) => v.id === viewId);
+    if (found) {
+      pendingUrlViewRef.current = null;
+      if (activeViewId !== viewId) {
+        applyView(found);
+      }
+      return;
+    }
+    if (viewsLoaded) {
+      pendingUrlViewRef.current = null;
+    }
+  }, [activeViewId, allViews, applyView, viewsLoaded]);
+
+  // Sync in-page filter/modal edits -> URL via replaceState (no noisy history entries)
+  useEffect(() => {
+    if (skipNextUrlWriteRef.current) {
+      skipNextUrlWriteRef.current = false;
+      return;
+    }
+    if (pendingUrlViewRef.current) {
+      return;
+    }
+
+    const params = new URLSearchParams();
+    if (debouncedSearch) params.set('search', debouncedSearch);
+    if (accountFilter) params.set('accountId', accountFilter);
+    if (categoriesFilter.length > 0) {
+      params.set('categories', categoriesFilter.join(','));
+    } else if (categoryFilter) {
+      params.set('category', categoryFilter);
+    }
+    if (bucketFilter !== 'all') params.set('bucket', bucketFilter);
+    if (auditFilter !== 'all') params.set('auditTag', auditFilter);
+    if (directionFilter) params.set('direction', directionFilter);
+    if (!includeTransfers) params.set('includeTransfers', '0');
+    if (reviewStateFilter) params.set('reviewState', reviewStateFilter);
+    if (pendingOnly) params.set('pending', '1');
+    if (recurringOnly) params.set('recurring', '1');
+    if (importBatchIdFilter) params.set('importBatchId', importBatchIdFilter);
+    if (targetTxId) params.set('txId', targetTxId);
+
+    const urlMonth = (searchParams.get('month') ?? '').trim();
+    const urlMonthRange = urlMonth ? getMonthRangeForDate(urlMonth) : null;
+    const hasEntityDeepLink = Boolean(
+      accountFilter ||
+        targetTxId ||
+        debouncedSearch ||
+        importBatchIdFilter ||
+        reviewStateFilter === 'pending' ||
+        pendingOnly ||
+        recurringOnly,
+    );
+
+    if (urlMonthRange && urlMonthRange.from === fromDate && urlMonthRange.to === toDate) {
+      params.set('month', urlMonth);
+    } else if (fromDate === defaultMonthRange.from && toDate === defaultMonthRange.to) {
+      if (hasEntityDeepLink) {
+        params.set('from', fromDate);
+        params.set('to', toDate);
+      }
+    } else if (fromDate === '' && toDate === '') {
+      if (!hasEntityDeepLink) {
+        params.set('from', '');
+        params.set('to', '');
+      }
+    } else {
+      if (fromDate) params.set('from', fromDate);
+      if (toDate) params.set('to', toDate);
+    }
+
+    if (activeViewId) params.set('view', activeViewId);
+    if (reviewOpen) params.set('review', '1');
+    if (dupsOpen) params.set('duplicates', '1');
+    if (rulesOpen) {
+      params.set('rules', '1');
+      const urlRulePat = (searchParams.get('rulePattern') ?? '').trim();
+      if (urlRulePat && ruleForm.pattern.trim() === urlRulePat) {
+        params.set('rulePattern', urlRulePat);
+      }
+    }
+    if (categoriesOpen) params.set('categoriesModal', '1');
+    if (txModal.open && !txModal.editingId) params.set('add', '1');
+
+    const nextStr = params.toString();
+    if (nextStr !== searchKey) {
+      lastWrittenSearchRef.current = nextStr;
+      setSearchParams(params, { replace: true });
+    }
+  }, [
+    accountFilter,
+    activeViewId,
+    auditFilter,
+    bucketFilter,
+    categoriesFilter,
+    categoriesOpen,
+    categoryFilter,
+    debouncedSearch,
+    defaultMonthRange.from,
+    defaultMonthRange.to,
+    directionFilter,
+    dupsOpen,
+    fromDate,
+    importBatchIdFilter,
+    includeTransfers,
+    pendingOnly,
+    recurringOnly,
+    reviewOpen,
+    reviewStateFilter,
+    ruleForm.pattern,
+    rulesOpen,
+    searchKey,
+    searchParams,
+    setSearchParams,
+    targetTxId,
+    toDate,
+    txModal.editingId,
+    txModal.open,
+  ]);
 
   const persistViews = async (nextUserViews: SavedTransactionView[]) => {
     const seq = ++viewsSeqRef.current;
@@ -1912,77 +2491,112 @@ export function TransactionsPage() {
     <div className="stack-lg">
       {/* Page Header */}
       <div className="page-floating-actions-bar page-floating-actions-bar--wide">
-        <div className="page-glass-pill">
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => void handleUndo()}
-            disabled={undoStack.length === 0 || undoing}
-            title={
-              undoStack.length > 0
-                ? `Undo: ${undoStack[undoStack.length - 1].label}`
-                : 'Nothing to undo'
-            }
-          >
-            <Undo2 size={14} />
-            <span>{undoing ? 'Undoing…' : 'Undo'}</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => {
-              resetCategoryForm();
-              setCategoriesOpen(true);
-            }}
-          >
-            <Tag size={14} />
-            <span>Categories ({budgetCategories.length})</span>
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={() => setRulesOpen(true)}
-          >
-            <SlidersHorizontal size={14} />
-            <span>Rules ({rules.length})</span>
-          </button>
-          <a
-            className="btn btn-secondary btn-sm"
-            href={api.transactions.exportCsvUrl({
-              search: debouncedSearch || undefined,
-              accountId: accountFilter || undefined,
-              category: categoryFilter || undefined,
-              bucket: bucketFilter === 'all' ? undefined : bucketFilter,
-              auditTag: auditFilter === 'all' ? undefined : auditFilter,
-              includeTransfers,
-              ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
-              from: fromDate || undefined,
-              to: toDate || undefined,
-            })}
-            download
-            title="Download filtered transactions as CSV"
-          >
-            <Download size={14} />
-            <span>Export CSV</span>
-          </a>
-          <button
-            type="button"
-            className="btn btn-secondary btn-sm"
-            onClick={openCreateTxModal}
-          >
-            <Plus size={14} />
-            <span>Add Transaction</span>
-          </button>
-          <DateRangePopover
-            variant="primary"
-            fromDate={fromDate}
-            toDate={toDate}
-            onChangeRange={(nextFrom, nextTo) => {
-              setFromDate(nextFrom);
-              setToDate(nextTo);
-            }}
-            ariaLabel="Filter by month or custom date range"
-          />
+        <div className="tx-floating-stack">
+          <div className="page-glass-pill">
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => void handleUndo()}
+              disabled={undoStack.length === 0 || undoing}
+              title={
+                undoStack.length > 0
+                  ? `Undo: ${undoStack[undoStack.length - 1].label}`
+                  : 'Nothing to undo'
+              }
+            >
+              <Undo2 size={14} />
+              <span>{undoing ? 'Undoing…' : 'Undo'}</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => {
+                resetCategoryForm();
+                setCategoriesOpen(true);
+              }}
+            >
+              <Tag size={14} />
+              <span>Categories ({budgetCategories.length})</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={() => setRulesOpen(true)}
+            >
+              <SlidersHorizontal size={14} />
+              <span>Rules ({rules.length})</span>
+            </button>
+            <a
+              className="btn btn-secondary btn-sm"
+              href={api.transactions.exportCsvUrl({
+                search: debouncedSearch || undefined,
+                accountId: accountFilter || undefined,
+                category: categoriesFilter.length === 0 ? categoryFilter || undefined : undefined,
+                categories: categoriesFilter.length > 0 ? categoriesFilter : undefined,
+                bucket: bucketFilter === 'all' ? undefined : bucketFilter,
+                auditTag: auditFilter === 'all' ? undefined : auditFilter,
+                direction: directionFilter || undefined,
+                pendingOnly: pendingOnly ? true : undefined,
+                recurringOnly: recurringOnly ? true : undefined,
+                importBatchId: importBatchIdFilter || undefined,
+                txId: targetTxId || undefined,
+                includeTransfers,
+                ...(reviewStateFilter ? { reviewState: reviewStateFilter } : {}),
+                from: fromDate || undefined,
+                to: toDate || undefined,
+              })}
+              download
+              title="Download filtered transactions as CSV"
+            >
+              <Download size={14} />
+              <span>Export CSV</span>
+            </a>
+            <button
+              type="button"
+              className="btn btn-secondary btn-sm"
+              onClick={openCreateTxModal}
+            >
+              <Plus size={14} />
+              <span>Add Transaction</span>
+            </button>
+            <DateRangePopover
+              variant="primary"
+              fromDate={fromDate}
+              toDate={toDate}
+              onChangeRange={(nextFrom, nextTo) => {
+                setFromDate(nextFrom);
+                setToDate(nextTo);
+              }}
+              ariaLabel="Filter by month or custom date range"
+            />
+          </div>
+
+          <div className="tx-glass-sublinks" aria-label="Related sections">
+            <Link
+              to={buildAccountsHref({ tab: 'import' })}
+              className="inline-jump-link tx-glass-jump-link"
+              title="Import CSV or OFX statement in Accounts & Sync"
+            >
+              <Upload size={11} />
+              <span>Import</span>
+            </Link>
+            <Link
+              to={buildAccountsHref({ tab: 'sync' })}
+              className="inline-jump-link tx-glass-jump-link"
+              title="Manage bank connections & auto-sync"
+            >
+              <RefreshCw size={11} />
+              <span>Sync</span>
+            </Link>
+            <Link
+              to={buildBudgetHref({ month: activeMonth })}
+              className="inline-jump-link tx-glass-jump-link"
+              title={`Open ${activeMonth} in Budget`}
+            >
+              <PieChart size={11} />
+              <span>Budget</span>
+            </Link>
+          </div>
         </div>
       </div>
 
@@ -2003,17 +2617,56 @@ export function TransactionsPage() {
         <KpiCard
           label="Total Inflows (CAD)"
           value={<MoneyText amount={totalInflowCad} colorize />}
-          subtitle={includeTransfers ? 'Includes transfers' : 'Transfers excluded'}
+          subtitle={
+            directionFilter === 'inflow'
+              ? 'Filtered: Inflows only (click to clear)'
+              : includeTransfers
+                ? 'Includes transfers'
+                : 'Transfers excluded'
+          }
+          className={directionFilter === 'inflow' ? 'tx-kpi-active' : undefined}
+          onClick={() => setDirectionFilter((prev) => (prev === 'inflow' ? '' : 'inflow'))}
+          title={
+            directionFilter === 'inflow'
+              ? 'Showing inflows only — click to clear direction filter'
+              : 'Filter ledger to inflows only'
+          }
         />
         <KpiCard
           label="Total Outflows (CAD)"
           value={<MoneyText amount={totalOutflowCad} />}
-          subtitle={includeTransfers ? 'Includes transfers' : 'Transfers excluded'}
+          subtitle={
+            directionFilter === 'outflow'
+              ? 'Filtered: Outflows only (click to clear)'
+              : includeTransfers
+                ? 'Includes transfers'
+                : 'Transfers excluded'
+          }
+          className={directionFilter === 'outflow' ? 'tx-kpi-active' : undefined}
+          onClick={() => setDirectionFilter((prev) => (prev === 'outflow' ? '' : 'outflow'))}
+          title={
+            directionFilter === 'outflow'
+              ? 'Showing outflows only — click to clear direction filter'
+              : 'Filter ledger to outflows only'
+          }
+          action={
+            <Link
+              to={buildBudgetHref({ month: activeMonth })}
+              className="inline-jump-link"
+              title="Open spending breakdown in Budget"
+              aria-label="Open Budget"
+            >
+              <span>Budget</span>
+              <ArrowUpRight size={11} />
+            </Link>
+          }
         />
         <KpiCard
           label="Net Cash Flow (CAD)"
           value={<MoneyText amount={netCashFlowCad} signed colorize />}
           subtitle="Filtered inflows − outflows"
+          to={buildBudgetHref({ month: activeMonth })}
+          title={`View ${activeMonth} cash flow & allocation in Budget`}
         />
         <KpiCard
           label="Transactions"
@@ -2023,6 +2676,13 @@ export function TransactionsPage() {
               ? `Showing ${startRow}–${endRow}`
               : 'No matching entries'
           }
+          onClick={() => {
+            if (hasActiveFilters) {
+              resetFilters();
+            }
+            listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          title={hasActiveFilters ? 'Reset all filters and jump to ledger' : 'Scroll to ledger'}
         />
       </div>
 
@@ -2037,6 +2697,7 @@ export function TransactionsPage() {
           {
             onFilterUncategorized: (cat) => {
               setCategoryFilter(cat);
+              setCategoriesFilter([]);
               setIncludeTransfers(false);
             },
             onApplyRules: () => {
@@ -2060,7 +2721,20 @@ export function TransactionsPage() {
               });
               setRulesOpen(true);
             },
+            onShowPendingOnly: () => {
+              setReviewStateFilter('pending');
+              setFromDate('');
+              setToDate('');
+              setIncludeTransfers(true);
+            },
+            onFilterMerchantWants: (merchant) => {
+              setSearchInput(merchant);
+              setDebouncedSearch(merchant.trim());
+              setBucketFilter('wants');
+              setIncludeTransfers(false);
+            },
           },
+          { pendingReviewCount: pendingCount, budgetSplit },
         ).map((rec) => {
           const txs = rec.relatedTransactions;
           if (!txs || txs.length === 0) return rec;
@@ -2071,20 +2745,40 @@ export function TransactionsPage() {
               <div className="recommendation-tx-list">
                 {txs.map((tx) => {
                   const rowBusy = updatingRowIds.has(tx.id);
-                  const accountName = accountsById[tx.accountId]?.name ?? 'Account';
+                  const account = accountsById[tx.accountId];
+                  const accountName = account?.name ?? tx.accountName ?? 'Account';
                   return (
                     <div key={tx.id} className="recommendation-tx-row">
                       <div className="recommendation-tx-meta">
                         <span className="recommendation-tx-date tabular-nums">
                           {formatDate(tx.date, 'short')}
                         </span>
-                        <span
-                          className="recommendation-tx-name"
-                          title={`${tx.merchant || tx.description}${tx.description && tx.merchant && tx.description !== tx.merchant ? `: ${tx.description}` : ''}`}
+                        <button
+                          type="button"
+                          className="tx-inline-link-btn recommendation-tx-name"
+                          onClick={() => jumpToTransactionRow(tx.id)}
+                          title={`Jump to "${txDisplayName(tx)}" in ledger${tx.description && tx.merchant && tx.description !== tx.merchant ? ` (${tx.description})` : ''}`}
                         >
-                          {tx.merchant || tx.description}
+                          {txDisplayName(tx)}
+                        </button>
+                        <span className="tx-badge-with-jump">
+                          <StatusBadge
+                            tone={accountFilter === tx.accountId ? 'positive' : 'neutral'}
+                            label={accountName}
+                            onClick={() =>
+                              setAccountFilter((prev) => (prev === tx.accountId ? '' : tx.accountId))
+                            }
+                            title={`Filter ledger by ${accountName}`}
+                          />
+                          <Link
+                            to={getAccountDestinationHref(account, tx.accountId)}
+                            className="inline-jump-link"
+                            title={`Open ${accountName}`}
+                            aria-label={`Open ${accountName}`}
+                          >
+                            <ArrowUpRight size={11} />
+                          </Link>
                         </span>
-                        <StatusBadge tone="neutral" label={accountName} />
                       </div>
 
                       <div className="recommendation-tx-controls">
@@ -2158,7 +2852,7 @@ export function TransactionsPage() {
               </span>
             </div>
           </div>
-          <div className="row-sm">
+          <div className="row-sm row-wrap">
             <button
               type="button"
               className="btn btn-ghost btn-icon btn-sm"
@@ -2167,6 +2861,22 @@ export function TransactionsPage() {
               onClick={() => setShortcutsOpen((v) => !v)}
             >
               <Keyboard size={15} />
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm ${reviewStateFilter === 'pending' ? 'btn-primary' : 'btn-secondary'}`}
+              onClick={() => {
+                if (reviewStateFilter === 'pending') {
+                  setReviewStateFilter('');
+                } else {
+                  setReviewStateFilter('pending');
+                  setFromDate('');
+                  setToDate('');
+                  setIncludeTransfers(true);
+                }
+              }}
+            >
+              {reviewStateFilter === 'pending' ? 'Showing pending in ledger' : 'Filter in ledger'}
             </button>
             <button type="button" className="btn btn-primary btn-sm" onClick={openReview}>
               Review now
@@ -2230,10 +2940,17 @@ export function TransactionsPage() {
             </label>
             <SearchableSelect
               id="tx-category-filter"
-              value={categoryFilter || 'All Categories'}
+              value={
+                categoriesFilter.length > 0
+                  ? `${categoriesFilter[0]} (+${categoriesFilter.length - 1})`
+                  : categoryFilter || 'All Categories'
+              }
               options={['All Categories', ...knownCategories]}
               optionMeta={categoryOptionMeta}
-              onChange={(next) => setCategoryFilter(next === 'All Categories' ? '' : next)}
+              onChange={(next) => {
+                setCategoriesFilter([]);
+                setCategoryFilter(next === 'All Categories' ? '' : next);
+              }}
               placeholder="All Categories"
               searchPlaceholder="Search categories…"
               ariaLabel="Filter by category"
@@ -2318,6 +3035,93 @@ export function TransactionsPage() {
             ) : null}
           </div>
         </div>
+
+        {categoriesFilter.length > 0 ||
+        directionFilter ||
+        reviewStateFilter ||
+        pendingOnly ||
+        recurringOnly ||
+        importBatchIdFilter ||
+        targetTxId ? (
+          <div className="tx-active-chips" aria-label="Active deep filters">
+            {categoriesFilter.length > 0 ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => setCategoriesFilter([])}
+                title="Clear multi-category filter"
+              >
+                <span>Categories: {categoriesFilter.join(', ')}</span>
+                <X size={12} />
+              </button>
+            ) : null}
+            {directionFilter ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => setDirectionFilter('')}
+              >
+                <span>{directionFilter === 'inflow' ? 'Inflows only' : 'Outflows only'}</span>
+                <X size={12} />
+              </button>
+            ) : null}
+            {reviewStateFilter ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => setReviewStateFilter('')}
+              >
+                <span>
+                  Review: {reviewStateFilter === 'pending' ? 'Needs review' : 'Reviewed'}
+                </span>
+                <X size={12} />
+              </button>
+            ) : null}
+            {pendingOnly ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => setPendingOnly(false)}
+              >
+                <span>Bank Pending</span>
+                <X size={12} />
+              </button>
+            ) : null}
+            {recurringOnly ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => setRecurringOnly(false)}
+              >
+                <span>Recurring only</span>
+                <X size={12} />
+              </button>
+            ) : null}
+            {importBatchIdFilter ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => setImportBatchIdFilter('')}
+              >
+                <span>Import batch</span>
+                <X size={12} />
+              </button>
+            ) : null}
+            {targetTxId ? (
+              <button
+                type="button"
+                className="tx-filter-chip"
+                onClick={() => {
+                  setTargetTxId('');
+                  setHighlightedTxId(null);
+                }}
+              >
+                <span>Pinned transaction</span>
+                <X size={12} />
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </section>
 
       {auditSummary.removeCount > 0 || auditSummary.reviewCount > 0 ? (
@@ -2364,15 +3168,35 @@ export function TransactionsPage() {
               </button>
             ) : null}
           </div>
-          {auditSummary.removeCad > 0 ? (
-            <span style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
-              Cutting all <strong>Remove</strong> items saves{' '}
-              <strong className="text-positive">
-                <MoneyText amount={auditSummary.removeCad} />
-              </strong>{' '}
-              in this period.
-            </span>
-          ) : null}
+          <div className="tx-audit-banner-actions">
+            {auditSummary.removeCad > 0 ? (
+              <span style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
+                Cutting all <strong>Remove</strong> items saves{' '}
+                <strong className="text-positive">
+                  <MoneyText amount={auditSummary.removeCad} />
+                </strong>{' '}
+                in this period.
+              </span>
+            ) : null}
+            <Link
+              to={buildBudgetHref({
+                month: activeMonth,
+                tab: 'categories',
+                excludeAudit: auditSummary.removeCount > 0 ? 'remove' : 'review',
+              })}
+              className="btn btn-secondary btn-sm"
+            >
+              Simulate in Budget →
+            </Link>
+            {auditSummary.removeCad > 0 ? (
+              <Link
+                to={buildPlannerHref({ extraSavings: Math.round(auditSummary.removeCad) })}
+                className="btn btn-secondary btn-sm"
+              >
+                Model in Planner →
+              </Link>
+            ) : null}
+          </div>
         </div>
       ) : null}
 
@@ -2530,11 +3354,19 @@ export function TransactionsPage() {
                 : 'Try broadening your date range, enabling Show Transfers, or clearing the search query.'
             }
             action={
-              hasActiveFilters ? (
+              accounts.length === 0 ? (
+                <Link
+                  to={buildAccountsHref({ tab: 'accounts', add: true })}
+                  className="btn btn-primary btn-sm"
+                >
+                  <Plus size={14} />
+                  <span>Add Account</span>
+                </Link>
+              ) : hasActiveFilters ? (
                 <button type="button" className="btn btn-secondary btn-sm" onClick={resetFilters}>
                   Clear All Filters
                 </button>
-              ) : accounts.length > 0 ? (
+              ) : (
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
@@ -2543,7 +3375,35 @@ export function TransactionsPage() {
                   <Plus size={14} />
                   <span>Add First Transaction</span>
                 </button>
-              ) : null
+              )
+            }
+            secondaryAction={
+              accounts.length === 0 ? (
+                <Link
+                  to={buildAccountsHref({ tab: 'import' })}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <Upload size={14} />
+                  <span>Import Statement</span>
+                </Link>
+              ) : hasActiveFilters ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  onClick={openCreateTxModal}
+                >
+                  <Plus size={14} />
+                  <span>Add Transaction</span>
+                </button>
+              ) : (
+                <Link
+                  to={buildAccountsHref({ tab: 'import' })}
+                  className="btn btn-secondary btn-sm"
+                >
+                  <Upload size={14} />
+                  <span>Import Statement</span>
+                </Link>
+              )
             }
           />
         ) : (
@@ -2606,6 +3466,7 @@ export function TransactionsPage() {
               <tbody>
                 {transactions.map((tx) => {
                   const account = accountsById[tx.accountId];
+                  const accountLabel = account ? account.name : (tx.accountName ?? 'Unknown account');
                   const isSelected = selectedIds.has(tx.id);
                   const isHighlighted = highlightedTxId === tx.id;
                   const isBusy = updatingRowIds.has(tx.id);
@@ -2614,17 +3475,26 @@ export function TransactionsPage() {
                     : [tx.category, ...knownCategories];
                   const rowClassName = [
                     isSelected ? 'tx-row-selected' : '',
-                    isHighlighted ? 'tx-row-highlighted' : '',
+                    isHighlighted ? 'tx-row-highlighted highlight-flash' : '',
                     focusedTxId === tx.id ? 'tx-row-focused' : '',
                   ]
                     .filter(Boolean)
                     .join(' ');
+                  const display = txDisplayName(tx);
+                  const original = txOriginalText(tx);
 
                   return (
                     <tr
                       key={tx.id}
                       data-tx-id={tx.id}
                       className={rowClassName || undefined}
+                      onClick={(e) => {
+                        setFocusedTxId(tx.id);
+                        const el = e.target as HTMLElement | null;
+                        if (el && !el.closest('input, select, textarea, button, a')) {
+                          listRef.current?.focus({ preventScroll: true });
+                        }
+                      }}
                     >
                       <td className="tx-checkbox-col">
                         <input
@@ -2640,29 +3510,87 @@ export function TransactionsPage() {
                         <div className="stack-xs">
                           <span>{formatDate(tx.date, 'medium')}</span>
                           {tx.pending ? (
-                            <span className="text-warning" style={{ fontSize: '0.7rem' }}>
+                            <button
+                              type="button"
+                              className={`tx-mini-pill is-warning${pendingOnly ? ' is-active' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingOnly((v) => !v);
+                              }}
+                              title={
+                                pendingOnly
+                                  ? 'Clear pending filter'
+                                  : 'Filter ledger to pending transactions'
+                              }
+                            >
                               Pending
-                            </span>
+                            </button>
                           ) : null}
                         </div>
                       </td>
 
                       <td>
                         <div className="tx-merchant-cell">
-                          <span className="tx-merchant-name" title={txOriginalText(tx)}>
-                            {txDisplayName(tx)}
+                          <div className="tx-merchant-title-row">
+                            <button
+                              type="button"
+                              className="tx-merchant-btn"
+                              title={`Filter ledger by "${display}"${original && original !== display ? ` (${original})` : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                if (debouncedSearch.toLowerCase() === display.toLowerCase()) {
+                                  setSearchInput('');
+                                  setDebouncedSearch('');
+                                } else {
+                                  setSearchInput(display);
+                                  setDebouncedSearch(display);
+                                }
+                              }}
+                            >
+                              {display}
+                            </button>
+                            {tx.isRecurring ? (
+                              <span className="tx-badge-with-jump">
+                                <StatusBadge
+                                  tone={recurringOnly ? 'positive' : 'benchmark'}
+                                  label="Recurring"
+                                  className="tx-compact-badge"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setRecurringOnly((v) => !v);
+                                  }}
+                                  title={
+                                    recurringOnly
+                                      ? 'Clear recurring filter'
+                                      : 'Filter to recurring transactions'
+                                  }
+                                />
+                                <Link
+                                  to={buildBudgetHref({ tab: 'bills' })}
+                                  className="inline-jump-link"
+                                  onClick={(e) => e.stopPropagation()}
+                                  title="Manage recurring bills in Budget"
+                                  aria-label="Manage recurring bills in Budget"
+                                >
+                                  <ArrowUpRight size={11} />
+                                </Link>
+                              </span>
+                            ) : null}
                             {tx.isPossibleDuplicate ? (
                               <button
                                 type="button"
                                 className="tx-dup-pill"
                                 title="Possible duplicate — click to review"
-                                onClick={() => setDupsOpen(true)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setDupsOpen(true);
+                                }}
                               >
                                 <Copy size={10} />
                                 <span>Possible duplicate</span>
                               </button>
                             ) : null}
-                          </span>
+                          </div>
                           {tx.description && tx.description !== tx.merchant ? (
                             <span className="tx-merchant-desc" title={tx.description}>
                               {tx.description}
@@ -2673,33 +3601,115 @@ export function TransactionsPage() {
                       </td>
 
                       <td>
-                        <StatusBadge
-                          tone="neutral"
-                          label={account ? account.name : 'Unknown account'}
-                        />
+                        <span className="tx-badge-with-jump">
+                          <StatusBadge
+                            tone={accountFilter === tx.accountId ? 'positive' : 'neutral'}
+                            label={accountLabel}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setAccountFilter((prev) =>
+                                prev === tx.accountId ? '' : tx.accountId,
+                              );
+                            }}
+                            title={
+                              accountFilter === tx.accountId
+                                ? 'Clear account filter'
+                                : `Filter ledger by ${accountLabel}`
+                            }
+                          />
+                          <Link
+                            to={getAccountDestinationHref(account, tx.accountId)}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            title={`Open ${accountLabel}`}
+                            aria-label={`Open ${accountLabel}`}
+                          >
+                            <ArrowUpRight size={11} />
+                          </Link>
+                        </span>
                       </td>
 
                       <td>
-                        <select
-                          className="select select-sm tx-inline-cat-select"
-                          value={tx.category}
-                          disabled={isBusy}
-                          aria-label={`Category for ${tx.merchant || tx.description}`}
-                          onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
-                        >
-                          {catOptions.map((cat) => (
-                            <option key={cat} value={cat}>
-                              {formatCategoryOptionLabel(cat)}
-                            </option>
-                          ))}
-                        </select>
+                        <div className="tx-inline-cat-wrap">
+                          <select
+                            className="select select-sm tx-inline-cat-select"
+                            value={tx.category}
+                            disabled={isBusy}
+                            aria-label={`Category for ${tx.merchant || tx.description}`}
+                            onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
+                          >
+                            {catOptions.map((cat) => (
+                              <option key={cat} value={cat}>
+                                {formatCategoryOptionLabel(cat)}
+                              </option>
+                            ))}
+                          </select>
+                          <Link
+                            to={buildBudgetHref({
+                              tab: 'categories',
+                              category: tx.category,
+                              month: tx.date.slice(0, 7),
+                            })}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            title={`Open "${tx.category}" in Budget`}
+                            aria-label={`Open ${tx.category} in Budget`}
+                          >
+                            <ArrowUpRight size={11} />
+                          </Link>
+                        </div>
                       </td>
 
                       <td>
-                        <StatusBadge
-                          tone={getBucketTone(tx.bucket)}
-                          label={getBucketLabel(tx.bucket)}
-                        />
+                        <span className="tx-badge-with-jump">
+                          <StatusBadge
+                            tone={getBucketTone(tx.bucket)}
+                            label={getBucketLabel(tx.bucket)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setBucketFilter((prev) => {
+                                const next = prev === tx.bucket ? 'all' : tx.bucket;
+                                if (next === 'transfer') setIncludeTransfers(true);
+                                return next;
+                              });
+                            }}
+                            title={
+                              bucketFilter === tx.bucket
+                                ? 'Clear bucket filter'
+                                : `Filter ledger by ${getBucketLabel(tx.bucket)}`
+                            }
+                          />
+                          {tx.bucket === 'needs' ||
+                          tx.bucket === 'wants' ||
+                          tx.bucket === 'savings' ? (
+                            <Link
+                              to={buildBudgetHref({
+                                tab: 'categories',
+                                bucket: tx.bucket,
+                                month: tx.date.slice(0, 7),
+                              })}
+                              className="inline-jump-link"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Open ${getBucketLabel(tx.bucket)} in Budget`}
+                              aria-label={`Open ${getBucketLabel(tx.bucket)} in Budget`}
+                            >
+                              <ArrowUpRight size={11} />
+                            </Link>
+                          ) : tx.bucket === 'income' ? (
+                            <Link
+                              to={buildBudgetHref({
+                                tab: 'salary',
+                                month: tx.date.slice(0, 7),
+                              })}
+                              className="inline-jump-link"
+                              onClick={(e) => e.stopPropagation()}
+                              title="Open Salary Studio in Budget"
+                              aria-label="Open Salary Studio in Budget"
+                            >
+                              <ArrowUpRight size={11} />
+                            </Link>
+                          ) : null}
+                        </span>
                       </td>
 
                       <td>
@@ -2727,12 +3737,39 @@ export function TransactionsPage() {
                         <button
                           type="button"
                           className={`tx-transfer-pill ${tx.isTransfer ? 'is-transfer' : ''}`}
-                          onClick={() => void handleToggleTransfer(tx)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (!tx.transferPairId) {
+                              void handleToggleTransfer(tx);
+                              return;
+                            }
+                            if (pairMenu?.tx.id === tx.id) {
+                              setPairMenu(null);
+                              return;
+                            }
+                            const rect = e.currentTarget.getBoundingClientRect();
+                            const menuWidth = 212;
+                            const menuHeight = 86;
+                            const left = Math.max(
+                              12,
+                              Math.min(rect.left, window.innerWidth - menuWidth - 12),
+                            );
+                            const spaceBelow = window.innerHeight - rect.bottom - 12;
+                            const top =
+                              spaceBelow >= menuHeight
+                                ? rect.bottom + 6
+                                : Math.max(12, rect.top - menuHeight - 6);
+                            setPairMenu({ tx, top, left });
+                          }}
                           disabled={isBusy}
                           aria-pressed={tx.isTransfer}
+                          aria-haspopup={tx.transferPairId ? 'menu' : undefined}
+                          aria-expanded={
+                            tx.transferPairId ? pairMenu?.tx.id === tx.id : undefined
+                          }
                           title={
                             tx.transferPairId
-                              ? 'Paired internal transfer: click to unmark'
+                              ? 'Paired internal transfer — click to view paired leg or unmark'
                               : tx.isTransfer
                                 ? 'Marked as transfer: click to unmark'
                                 : 'Click to mark as internal transfer'
@@ -2759,9 +3796,14 @@ export function TransactionsPage() {
                             className={tx.isTransfer ? 'text-secondary' : ''}
                           />
                           {tx.currency !== 'CAD' ? (
-                            <span className="tx-amount-cad-note">
+                            <Link
+                              to={buildSettingsHref({ section: 'fx' })}
+                              className="tx-amount-cad-note tx-amount-cad-link"
+                              onClick={(e) => e.stopPropagation()}
+                              title="Adjust USD/CAD exchange rate in Settings"
+                            >
                               ≈ <MoneyText amount={tx.amountCad} currency="CAD" signed /> CAD
-                            </span>
+                            </Link>
                           ) : null}
                         </div>
                       </td>
@@ -2807,18 +3849,28 @@ export function TransactionsPage() {
           <div className="mobile-card-list">
             {transactions.map((tx) => {
               const account = accountsById[tx.accountId];
+              const accountLabel = account ? account.name : (tx.accountName ?? 'Unknown account');
               const isSelected = selectedIds.has(tx.id);
               const isHighlighted = highlightedTxId === tx.id;
               const isBusy = updatingRowIds.has(tx.id);
               const catOptions = knownCategories.includes(tx.category)
                 ? knownCategories
                 : [tx.category, ...knownCategories];
+              const display = txDisplayName(tx);
+              const original = txOriginalText(tx);
 
               return (
                 <div
                   key={tx.id}
                   data-tx-id={tx.id}
-                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted' : ''} ${focusedTxId === tx.id ? 'tx-row-focused' : ''}`}
+                  className={`mobile-list-row ${isSelected ? 'tx-row-selected' : ''} ${isHighlighted ? 'tx-row-highlighted highlight-flash' : ''} ${focusedTxId === tx.id ? 'tx-row-focused' : ''}`}
+                  onClick={(e) => {
+                    setFocusedTxId(tx.id);
+                    const el = e.target as HTMLElement | null;
+                    if (el && !el.closest('input, select, textarea, button, a')) {
+                      listRef.current?.focus({ preventScroll: true });
+                    }
+                  }}
                 >
                   <div className="mobile-list-top">
                     <div className="row-sm" style={{ alignItems: 'flex-start', flex: 1, minWidth: 0 }}>
@@ -2831,22 +3883,96 @@ export function TransactionsPage() {
                         aria-label={`Select ${tx.merchant || tx.description}`}
                       />
                       <div className="mobile-list-main">
-                        <div className="mobile-list-title" title={txOriginalText(tx)}>
-                          {txDisplayName(tx)}
+                        <div className="mobile-list-title tx-merchant-title-row" title={original}>
+                          <button
+                            type="button"
+                            className="tx-merchant-btn"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (debouncedSearch.toLowerCase() === display.toLowerCase()) {
+                                setSearchInput('');
+                                setDebouncedSearch('');
+                              } else {
+                                setSearchInput(display);
+                                setDebouncedSearch(display);
+                              }
+                            }}
+                          >
+                            {display}
+                          </button>
+                          {tx.isRecurring ? (
+                            <span className="tx-badge-with-jump">
+                              <StatusBadge
+                                tone={recurringOnly ? 'positive' : 'benchmark'}
+                                label="Recurring"
+                                className="tx-compact-badge"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setRecurringOnly((v) => !v);
+                                }}
+                              />
+                              <Link
+                                to={buildBudgetHref({ tab: 'bills' })}
+                                className="inline-jump-link"
+                                onClick={(e) => e.stopPropagation()}
+                                title="Manage recurring bills in Budget"
+                                aria-label="Manage recurring bills in Budget"
+                              >
+                                <ArrowUpRight size={11} />
+                              </Link>
+                            </span>
+                          ) : null}
                           {tx.isPossibleDuplicate ? (
                             <button
                               type="button"
                               className="tx-dup-pill"
-                              onClick={() => setDupsOpen(true)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDupsOpen(true);
+                              }}
                             >
                               <Copy size={10} />
                               <span>Possible duplicate</span>
                             </button>
                           ) : null}
                         </div>
-                        <div className="mobile-list-subtitle">
-                          {formatDate(tx.date, 'medium')} · {account ? account.name : 'Unknown account'}
-                          {tx.pending ? ' · Pending' : ''}
+                        <div className="mobile-list-subtitle tx-mobile-sub-row">
+                          <span>{formatDate(tx.date, 'medium')}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="tx-badge-with-jump">
+                            <StatusBadge
+                              tone={accountFilter === tx.accountId ? 'positive' : 'neutral'}
+                              label={accountLabel}
+                              className="tx-compact-badge"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setAccountFilter((prev) =>
+                                  prev === tx.accountId ? '' : tx.accountId,
+                                );
+                              }}
+                            />
+                            <Link
+                              to={getAccountDestinationHref(account, tx.accountId)}
+                              className="inline-jump-link"
+                              onClick={(e) => e.stopPropagation()}
+                              title={`Open ${accountLabel}`}
+                              aria-label={`Open ${accountLabel}`}
+                            >
+                              <ArrowUpRight size={11} />
+                            </Link>
+                          </span>
+                          {tx.pending ? (
+                            <button
+                              type="button"
+                              className={`tx-mini-pill is-warning${pendingOnly ? ' is-active' : ''}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setPendingOnly((v) => !v);
+                              }}
+                            >
+                              Pending
+                            </button>
+                          ) : null}
                         </div>
                       </div>
                     </div>
@@ -2862,32 +3988,92 @@ export function TransactionsPage() {
                         />
                       </div>
                       {tx.currency !== 'CAD' ? (
-                        <div className="tx-amount-cad-note">
+                        <Link
+                          to={buildSettingsHref({ section: 'fx' })}
+                          className="tx-amount-cad-note tx-amount-cad-link"
+                          onClick={(e) => e.stopPropagation()}
+                          title="Adjust USD/CAD exchange rate in Settings"
+                        >
                           ≈ <MoneyText amount={tx.amountCad} currency="CAD" signed />
-                        </div>
+                        </Link>
                       ) : null}
                     </div>
                   </div>
 
                   <div className="mobile-list-bottom">
                     <div className="mobile-list-meta">
-                      <select
-                        className="select select-sm tx-inline-cat-select"
-                        value={tx.category}
-                        disabled={isBusy}
-                        aria-label={`Category for ${tx.merchant || tx.description}`}
-                        onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
-                      >
-                        {catOptions.map((cat) => (
-                          <option key={cat} value={cat}>
-                            {formatCategoryOptionLabel(cat)}
-                          </option>
-                        ))}
-                      </select>
-                      <StatusBadge
-                        tone={getBucketTone(tx.bucket)}
-                        label={getBucketLabel(tx.bucket)}
-                      />
+                      <div className="tx-inline-cat-wrap">
+                        <select
+                          className="select select-sm tx-inline-cat-select"
+                          value={tx.category}
+                          disabled={isBusy}
+                          aria-label={`Category for ${tx.merchant || tx.description}`}
+                          onChange={(e) => void handleInlineCategoryChange(tx, e.target.value)}
+                        >
+                          {catOptions.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {formatCategoryOptionLabel(cat)}
+                            </option>
+                          ))}
+                        </select>
+                        <Link
+                          to={buildBudgetHref({
+                            tab: 'categories',
+                            category: tx.category,
+                            month: tx.date.slice(0, 7),
+                          })}
+                          className="inline-jump-link"
+                          onClick={(e) => e.stopPropagation()}
+                          title={`Open "${tx.category}" in Budget`}
+                          aria-label={`Open ${tx.category} in Budget`}
+                        >
+                          <ArrowUpRight size={11} />
+                        </Link>
+                      </div>
+                      <span className="tx-badge-with-jump">
+                        <StatusBadge
+                          tone={getBucketTone(tx.bucket)}
+                          label={getBucketLabel(tx.bucket)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setBucketFilter((prev) => {
+                              const next = prev === tx.bucket ? 'all' : tx.bucket;
+                              if (next === 'transfer') setIncludeTransfers(true);
+                              return next;
+                            });
+                          }}
+                        />
+                        {tx.bucket === 'needs' ||
+                        tx.bucket === 'wants' ||
+                        tx.bucket === 'savings' ? (
+                          <Link
+                            to={buildBudgetHref({
+                              tab: 'categories',
+                              bucket: tx.bucket,
+                              month: tx.date.slice(0, 7),
+                            })}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            title={`Open ${getBucketLabel(tx.bucket)} in Budget`}
+                            aria-label={`Open ${getBucketLabel(tx.bucket)} in Budget`}
+                          >
+                            <ArrowUpRight size={11} />
+                          </Link>
+                        ) : tx.bucket === 'income' ? (
+                          <Link
+                            to={buildBudgetHref({
+                              tab: 'salary',
+                              month: tx.date.slice(0, 7),
+                            })}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            title="Open Salary Studio in Budget"
+                            aria-label="Open Salary Studio in Budget"
+                          >
+                            <ArrowUpRight size={11} />
+                          </Link>
+                        ) : null}
+                      </span>
                       <select
                         className={`tx-audit-select ${getAuditTagClass(tx.auditTag)}`}
                         value={tx.auditTag ?? ''}
@@ -2909,12 +4095,39 @@ export function TransactionsPage() {
                       <button
                         type="button"
                         className={`tx-transfer-pill ${tx.isTransfer ? 'is-transfer' : ''}`}
-                        onClick={() => void handleToggleTransfer(tx)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (!tx.transferPairId) {
+                            void handleToggleTransfer(tx);
+                            return;
+                          }
+                          if (pairMenu?.tx.id === tx.id) {
+                            setPairMenu(null);
+                            return;
+                          }
+                          const rect = e.currentTarget.getBoundingClientRect();
+                          const menuWidth = 212;
+                          const menuHeight = 86;
+                          const left = Math.max(
+                            12,
+                            Math.min(rect.left, window.innerWidth - menuWidth - 12),
+                          );
+                          const spaceBelow = window.innerHeight - rect.bottom - 12;
+                          const top =
+                            spaceBelow >= menuHeight
+                              ? rect.bottom + 6
+                              : Math.max(12, rect.top - menuHeight - 6);
+                          setPairMenu({ tx, top, left });
+                        }}
                         disabled={isBusy}
                         aria-pressed={tx.isTransfer}
+                        aria-haspopup={tx.transferPairId ? 'menu' : undefined}
+                        aria-expanded={
+                          tx.transferPairId ? pairMenu?.tx.id === tx.id : undefined
+                        }
                         title={
                           tx.transferPairId
-                            ? 'Paired internal transfer: click to unmark'
+                            ? 'Paired internal transfer — click to view paired leg or unmark'
                             : tx.isTransfer
                               ? 'Marked as transfer: click to unmark'
                               : 'Click to mark as internal transfer'
@@ -3027,7 +4240,27 @@ export function TransactionsPage() {
           <EmptyState
             compact
             title="No accounts available"
-            description="Create an account in Accounts & Sync first before recording manual transactions."
+            description="Create an account or import a statement in Accounts & Sync first before recording manual transactions."
+            action={
+              <Link
+                to={buildAccountsHref({ tab: 'accounts', add: true })}
+                className="btn btn-primary btn-sm"
+                onClick={() => setTxModal((prev) => ({ ...prev, open: false }))}
+              >
+                <Plus size={14} />
+                <span>Add Account</span>
+              </Link>
+            }
+            secondaryAction={
+              <Link
+                to={buildAccountsHref({ tab: 'import' })}
+                className="btn btn-secondary btn-sm"
+                onClick={() => setTxModal((prev) => ({ ...prev, open: false }))}
+              >
+                <Upload size={14} />
+                <span>Import Statement</span>
+              </Link>
+            }
           />
         ) : (
           <form
@@ -3420,7 +4653,9 @@ export function TransactionsPage() {
               <div className="subtle-panel row-between row-wrap">
                 <div className="stack-xs">
                   <strong style={{ fontSize: '0.875rem' }}>
-                    {rules.length} active rule{rules.length === 1 ? '' : 's'}
+                    {rules.filter((r) => r.enabled).length} active rule
+                    {rules.filter((r) => r.enabled).length === 1 ? '' : 's'}
+                    {rules.some((r) => !r.enabled) ? ` (${rules.length} total)` : ''}
                   </strong>
                   <span className="text-secondary" style={{ fontSize: '0.8125rem' }}>
                     Runs rules in priority order and links matching internal transfers across accounts.
@@ -3630,21 +4865,61 @@ export function TransactionsPage() {
                         </tr>
                       ) : (
                         rules.map((rule) => (
-                          <tr key={rule.id}>
+                          <tr
+                            key={rule.id}
+                            className={!rule.enabled ? 'tx-rule-row-disabled' : undefined}
+                          >
                             <td>
-                              <span className="font-mono" style={{ fontSize: '0.8125rem', fontWeight: 600 }}>
+                              <button
+                                type="button"
+                                className="tx-rule-filter-btn font-mono"
+                                onClick={() => {
+                                  const term =
+                                    rule.matchType === 'regex'
+                                      ? rule.merchantOverride?.trim() ||
+                                        rule.pattern.replace(/^\^|\$$/g, '')
+                                      : rule.pattern;
+                                  setSearchInput(term);
+                                  setDebouncedSearch(term);
+                                  if (rule.isTransfer || rule.bucket === 'transfer') {
+                                    setIncludeTransfers(true);
+                                  }
+                                  setRulesOpen(false);
+                                }}
+                                title={`Filter ledger matching "${rule.pattern}"`}
+                              >
                                 {rule.pattern}
-                              </span>
+                              </button>
                             </td>
                             <td>
                               <StatusBadge tone="neutral" label={rule.matchType} />
                             </td>
                             <td>
                               <div className="row-sm row-wrap">
-                                <span style={{ fontSize: '0.8125rem' }}>{rule.category}</span>
+                                <button
+                                  type="button"
+                                  className="tx-rule-cat-btn"
+                                  onClick={() => {
+                                    setCategoryFilter(rule.category);
+                                    setCategoriesFilter([]);
+                                    if (rule.isTransfer || rule.bucket === 'transfer') {
+                                      setIncludeTransfers(true);
+                                    }
+                                    setRulesOpen(false);
+                                  }}
+                                  title={`Filter ledger to "${rule.category}"`}
+                                >
+                                  {rule.category}
+                                </button>
                                 <StatusBadge
                                   tone={getBucketTone(rule.bucket)}
                                   label={getBucketLabel(rule.bucket)}
+                                  onClick={() => {
+                                    setBucketFilter(rule.bucket);
+                                    if (rule.bucket === 'transfer') setIncludeTransfers(true);
+                                    setRulesOpen(false);
+                                  }}
+                                  title={`Filter ledger to ${getBucketLabel(rule.bucket)}`}
                                 />
                                 {rule.isTransfer ? (
                                   <StatusBadge tone="benchmark" label="Transfer" />
@@ -3655,15 +4930,36 @@ export function TransactionsPage() {
                               {rule.merchantOverride || '—'}
                             </td>
                             <td className="text-right">
-                              <button
-                                type="button"
-                                className="btn btn-ghost btn-icon btn-sm text-negative"
-                                onClick={() => void handleDeleteRule(rule)}
-                                disabled={deletingRuleId === rule.id}
-                                aria-label={`Delete rule ${rule.pattern}`}
-                              >
-                                <Trash2 size={14} />
-                              </button>
+                              <div className="row-sm" style={{ justifyContent: 'flex-end', gap: 6 }}>
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={rule.enabled}
+                                  className={`tx-rule-toggle ${rule.enabled ? 'is-enabled' : 'is-paused'}`}
+                                  disabled={togglingRuleId === rule.id}
+                                  onClick={() => void handleToggleRule(rule)}
+                                  title={
+                                    rule.enabled
+                                      ? 'Rule enabled — click to pause'
+                                      : 'Rule paused — click to enable'
+                                  }
+                                >
+                                  {togglingRuleId === rule.id
+                                    ? '…'
+                                    : rule.enabled
+                                      ? 'Active'
+                                      : 'Paused'}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-ghost btn-icon btn-sm text-negative"
+                                  onClick={() => void handleDeleteRule(rule)}
+                                  disabled={deletingRuleId === rule.id}
+                                  aria-label={`Delete rule ${rule.pattern}`}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         ))
@@ -3743,9 +5039,9 @@ export function TransactionsPage() {
                   value={catBucket}
                   onChange={(e) => setCatBucket(e.target.value as TransactionBucket)}
                 >
-                  <option value="needs">Needs (50%)</option>
-                  <option value="wants">Wants (30%)</option>
-                  <option value="savings">Savings (20%)</option>
+                  <option value="needs">Needs ({budgetSplit.needs}%)</option>
+                  <option value="wants">Wants ({budgetSplit.wants}%)</option>
+                  <option value="savings">Savings ({budgetSplit.savings}%)</option>
                   <option value="income">Income</option>
                   <option value="transfer">Transfer</option>
                 </select>
@@ -3775,7 +5071,7 @@ export function TransactionsPage() {
                 <div className="field">
                   <span className="field-label">Budget Limit</span>
                   <span className="text-muted" style={{ fontSize: 'var(--text-sm)', paddingTop: 6 }}>
-                    Not counted in 50/30/20 spending bars
+                    Not counted in {budgetSplit.needs}/{budgetSplit.wants}/{budgetSplit.savings} spending bars
                   </span>
                 </div>
               )}
@@ -3845,17 +5141,67 @@ export function TransactionsPage() {
                       className="tx-cat-dot"
                       style={{ backgroundColor: cat.color || CATEGORY_SWATCHES[0] }}
                     />
-                    <span className="tx-cat-name">{cat.name}</span>
+                    <button
+                      type="button"
+                      className="tx-cat-name-btn"
+                      onClick={() => {
+                        setCategoryFilter(cat.name);
+                        setCategoriesFilter([]);
+                        if (cat.bucket === 'transfer') setIncludeTransfers(true);
+                        setCategoriesOpen(false);
+                        resetCategoryForm();
+                      }}
+                      title={`Filter ledger by "${cat.name}"`}
+                    >
+                      {cat.name}
+                    </button>
                     <StatusBadge
                       tone={getBucketTone(cat.bucket)}
                       label={getBucketLabel(cat.bucket)}
+                      onClick={() => {
+                        setBucketFilter(cat.bucket);
+                        if (cat.bucket === 'transfer') setIncludeTransfers(true);
+                        setCategoriesOpen(false);
+                        resetCategoryForm();
+                      }}
+                      title={`Filter ledger by ${getBucketLabel(cat.bucket)}`}
                     />
                   </div>
                   {cat.monthlyLimit > 0 ? (
-                    <span className="tx-cat-limit tabular-nums">
-                      ${cat.monthlyLimit.toFixed(0)}/mo
-                    </span>
-                  ) : null}
+                    <Link
+                      to={buildBudgetHref({
+                        tab: 'categories',
+                        category: cat.name,
+                        month: activeMonth,
+                      })}
+                      className="tx-cat-limit tx-cat-limit-link tabular-nums"
+                      onClick={() => {
+                        setCategoriesOpen(false);
+                        resetCategoryForm();
+                      }}
+                      title={`View "${cat.name}" monthly limit in Budget`}
+                    >
+                      <span>${cat.monthlyLimit.toFixed(0)}/mo</span>
+                      <ArrowUpRight size={11} aria-hidden="true" />
+                    </Link>
+                  ) : (
+                    <Link
+                      to={buildBudgetHref({
+                        tab: 'categories',
+                        category: cat.name,
+                        month: activeMonth,
+                      })}
+                      className="inline-jump-link"
+                      onClick={() => {
+                        setCategoriesOpen(false);
+                        resetCategoryForm();
+                      }}
+                      title={`Open "${cat.name}" in Budget`}
+                    >
+                      <span>Budget</span>
+                      <ArrowUpRight size={11} />
+                    </Link>
+                  )}
                   <div className="tx-cat-actions">
                     <button
                       type="button"
@@ -4126,11 +5472,41 @@ export function TransactionsPage() {
           categoryOptions={knownCategories}
           categoryOptionMeta={categoryOptionMeta}
           accountName={reviewCurrent ? accountNameOf(reviewCurrent.transaction.accountId) : ''}
+          accountHref={
+            reviewCurrent
+              ? getAccountDestinationHref(
+                  accountsById[reviewCurrent.transaction.accountId],
+                  reviewCurrent.transaction.accountId,
+                )
+              : undefined
+          }
           busy={reviewBusy}
           onAccept={() => void acceptReviewSelection()}
           onSkip={reviewNext}
           onSplit={() => reviewCurrent && openSplitTxModal(reviewCurrent.transaction)}
           onEdit={() => reviewCurrent && openEditTxModal(reviewCurrent.transaction)}
+          onMarkTransfer={() => void handleMarkReviewTransfer()}
+          onFilterMerchant={(merchant) => {
+            setReviewOpen(false);
+            setSearchInput(merchant);
+            setDebouncedSearch(merchant);
+            setFromDate('');
+            setToDate('');
+            setIncludeTransfers(true);
+          }}
+          onFilterAccount={(accId) => {
+            setReviewOpen(false);
+            setAccountFilter(accId);
+            setFromDate('');
+            setToDate('');
+            setIncludeTransfers(true);
+          }}
+          onFilterPending={() => {
+            setReviewOpen(false);
+            setPendingOnly(true);
+            setFromDate('');
+            setToDate('');
+          }}
           onClose={() => setReviewOpen(false)}
           onToggleShortcuts={() => setShortcutsOpen((v) => !v)}
         />
@@ -4138,7 +5514,7 @@ export function TransactionsPage() {
 
       {/* Possible duplicates */}
       <Modal
-        open={dupsOpen && deleteTxTarget === null}
+        open={dupsOpen && deleteTxTarget === null && !txModal.open}
         onClose={() => setDupsOpen(false)}
         title={`Possible duplicates (${dupPairs.length})`}
         subtitle="Same amount, account, and date window. Keep both or remove one."
@@ -4150,6 +5526,15 @@ export function TransactionsPage() {
           busyPairId={dupBusyId}
           onKeepBoth={(pair) => void handleKeepBoth(pair)}
           onDelete={(tx) => setDeleteTxTarget(tx)}
+          onEdit={(tx) => openEditTxModal(tx)}
+          onFilterAccount={(accId) => {
+            setDupsOpen(false);
+            setAccountFilter(accId);
+            setFromDate('');
+            setToDate('');
+            setIncludeTransfers(true);
+          }}
+          onClose={() => setDupsOpen(false)}
         />
       </Modal>
 
@@ -4159,10 +5544,76 @@ export function TransactionsPage() {
           busy={rulePromptBusy}
           onCreate={() => void handleCreateRuleFromPrompt()}
           onDismiss={() => setRulePrompt(null)}
+          onPreviewMatches={() => {
+            const pat = rulePrompt.pattern;
+            setSearchInput(pat);
+            setDebouncedSearch(pat);
+            setFromDate('');
+            setToDate('');
+            setIncludeTransfers(false);
+            listRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }}
+          onOpenRules={() => {
+            setRuleForm((prev) => ({
+              ...prev,
+              pattern: rulePrompt.pattern,
+              category: rulePrompt.category,
+              bucket: rulePrompt.bucket,
+              merchantOverride: rulePrompt.merchant,
+              isTransfer: rulePrompt.bucket === 'transfer',
+            }));
+            setRulesOpen(true);
+          }}
         />
       ) : null}
 
       {shortcutsOpen ? <ShortcutSheet onClose={() => setShortcutsOpen(false)} /> : null}
+
+      {pairMenu && pairMenu.tx.transferPairId && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={pairMenuRef}
+              className="tx-transfer-popover"
+              role="menu"
+              aria-label="Paired transfer actions"
+              style={{ top: pairMenu.top, left: pairMenu.left }}
+            >
+              <Link
+                to={buildTransactionHref({
+                  id: pairMenu.tx.transferPairId,
+                  date: pairMenu.tx.transferPairDate,
+                  isTransfer: true,
+                })}
+                role="menuitem"
+                className="tx-transfer-popover-item"
+                onClick={() => setPairMenu(null)}
+              >
+                <ArrowLeftRight size={13} />
+                <span>View paired leg</span>
+                {pairMenu.tx.transferPairAccountId &&
+                accountsById[pairMenu.tx.transferPairAccountId] ? (
+                  <span className="tx-transfer-popover-meta">
+                    {accountsById[pairMenu.tx.transferPairAccountId].name}
+                  </span>
+                ) : null}
+              </Link>
+              <button
+                type="button"
+                role="menuitem"
+                className="tx-transfer-popover-item is-danger"
+                onClick={() => {
+                  const target = pairMenu.tx;
+                  setPairMenu(null);
+                  void handleToggleTransfer(target);
+                }}
+              >
+                <X size={13} />
+                <span>Unmark transfer</span>
+              </button>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

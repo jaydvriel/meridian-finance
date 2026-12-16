@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import {
   Area,
   AreaChart,
@@ -11,6 +12,7 @@ import {
   YAxis,
 } from 'recharts';
 import {
+  ArrowUpRight,
   BookmarkPlus,
   Compass,
   RotateCcw,
@@ -34,7 +36,7 @@ import type {
   CreatePlanningScenarioRequest,
   PlannerDefaultsResponse,
 } from '@shared/types/api';
-import type { PlanningScenario } from '@shared/types/finance';
+import type { PlanningScenario, ProvinceCode } from '@shared/types/finance';
 import { ApiError, api } from '../api/client';
 import {
   EmptyState,
@@ -47,11 +49,22 @@ import {
   PageBackButton,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
-import { PostRetirementView } from '../components/planner/PostRetirementView';
+import {
+  PostRetirementView,
+  type PostRetirementValuationMode,
+} from '../components/planner/PostRetirementView';
 import { formatCompactCurrency, formatDate, formatPct } from '../utils/format';
+import {
+  buildAccountsHref,
+  buildBankingHref,
+  buildBudgetHref,
+  buildInvestmentsHref,
+  buildOverviewHref,
+  buildTransactionsHref,
+} from '../utils/navigation';
 import './PlannerPage.css';
 
-type ValuationMode = 'real' | 'nominal';
+type ValuationMode = PostRetirementValuationMode;
 
 const VALUATION_OPTIONS: ReadonlyArray<SegmentedOption<ValuationMode>> = [
   { value: 'real', label: "Real (Today's CAD)" },
@@ -79,9 +92,22 @@ function getLocalTodayIso(): string {
   return `${y}-${m}-${d}`;
 }
 
-function defaultsToSimulationInputs(d: PlannerDefaultsResponse, workspace: 'demo' | 'live'): SimulationInputs {
+function getLatestEligibleRooms(d: PlannerDefaultsResponse, fhsaEligible: boolean) {
+  const eligible = d.registeredRooms.filter((r) => fhsaEligible || r.accountType !== 'fhsa');
+  if (eligible.length === 0) return [];
+  const maxYear = Math.max(...eligible.map((r) => r.taxYear));
+  return eligible.filter((r) => r.taxYear === maxYear);
+}
+
+function defaultsToSimulationInputs(
+  d: PlannerDefaultsResponse,
+  workspace: 'demo' | 'live',
+  fhsaEligible: boolean,
+): SimulationInputs {
   const currentCashCad = round2(d.currentNetWorth - d.currentInvested + d.currentDebt);
   const firstScenario = d.scenarios[0];
+  const latestRooms = getLatestEligibleRooms(d, fhsaEligible);
+  const employerMatch = Math.max(0, d.employerMatchMonthlyCad ?? 0);
   return {
     currentCashCad,
     currentInvestedCad: d.currentInvested,
@@ -91,7 +117,7 @@ function defaultsToSimulationInputs(d: PlannerDefaultsResponse, workspace: 'demo
     extraDebtPayment: 0,
     monthlyIncome: d.monthlyIncome,
     monthlyExpenses: d.monthlyExpenses,
-    monthlyContribution: d.monthlyContribution,
+    monthlyContribution: round2(d.monthlyContribution + employerMatch),
     extraMonthlySavings: 0,
     expectedReturnPct: 7.0,
     inflationPct: 2.1,
@@ -99,11 +125,12 @@ function defaultsToSimulationInputs(d: PlannerDefaultsResponse, workspace: 'demo
     safeWithdrawalRatePct: 4.0,
     startDate: workspace === 'demo' ? '2026-12-11' : getLocalTodayIso(),
     tfsaAnnualContribution:
-      d.registeredRooms.find((r) => r.accountType === 'tfsa')?.ytdContributions ?? 0,
+      latestRooms.find((r) => r.accountType === 'tfsa')?.ytdContributions ?? 0,
     rrspAnnualContribution:
-      d.registeredRooms.find((r) => r.accountType === 'rrsp')?.ytdContributions ?? 0,
-    fhsaAnnualContribution:
-      d.registeredRooms.find((r) => r.accountType === 'fhsa')?.ytdContributions ?? 0,
+      latestRooms.find((r) => r.accountType === 'rrsp')?.ytdContributions ?? 0,
+    fhsaAnnualContribution: fhsaEligible
+      ? (latestRooms.find((r) => r.accountType === 'fhsa')?.ytdContributions ?? 0)
+      : 0,
     currentAge: firstScenario?.currentAge ?? 31,
     retirementAge: firstScenario?.retirementAge ?? 60,
   };
@@ -111,7 +138,7 @@ function defaultsToSimulationInputs(d: PlannerDefaultsResponse, workspace: 'demo
 
 function formatMonthOffset(startDate: string, months: number): string {
   const [yStr, mStr] = startDate.split('-');
-  const startYear = Number(yStr) || 2026;
+  const startYear = Number(yStr) || new Date().getFullYear();
   const startMonthZero = (Number(mStr) || 12) - 1;
   const totalMonths = startYear * 12 + startMonthZero + months;
   const targetYear = Math.floor(totalMonths / 12);
@@ -124,6 +151,7 @@ interface OverlaySeriesMeta {
   id: string;
   label: string;
   color: string;
+  scenario: PlanningScenario;
   result: SimulationResult;
 }
 
@@ -181,27 +209,126 @@ function PlannerChartTooltip({ active, payload, currentAge }: PlannerTooltipProp
 }
 
 export function PlannerPage() {
-  const { workspace, refreshKey, notify } = useApp();
+  const {
+    workspace,
+    province: appProvince,
+    fhsaEligible,
+    refreshKey,
+    bumpRefresh,
+    notify,
+  } = useApp();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
+
+  const patchSearchParams = useCallback(
+    (mutate: (params: URLSearchParams) => void) => {
+      setSearchParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          mutate(next);
+          return next;
+        },
+        { replace: true },
+      );
+    },
+    [setSearchParams],
+  );
+
+  const rawPhaseParam = searchParams.get('phase');
+  const urlFocusParam = searchParams.get('focus');
+  const urlScenarioParam = searchParams.get('scenario');
+  const urlCompareParam = searchParams.get('compare');
+  const rawModeParam = searchParams.get('mode');
+  const urlHorizonParam = searchParams.get('horizon');
+  const urlRangeParam = searchParams.get('range');
+  const urlVolParam = searchParams.get('vol');
+  const urlExtraDebtParam = searchParams.get('extraDebt');
+  const urlExtraSavingsParam = searchParams.get('extraSavings');
+
+  const plannerPhase: 'retirement' | 'post-retirement' = useMemo(() => {
+    if (rawPhaseParam === 'post-retirement') return 'post-retirement';
+    if (rawPhaseParam === 'retirement') return 'retirement';
+    if (urlFocusParam === 'risk' || urlFocusParam === 'schedule') return 'post-retirement';
+    return 'retirement';
+  }, [rawPhaseParam, urlFocusParam]);
+
+  const setPlannerPhase = useCallback(
+    (phase: 'retirement' | 'post-retirement') => {
+      patchSearchParams((next) => {
+        if (phase === 'retirement') {
+          next.delete('phase');
+        } else {
+          next.set('phase', 'post-retirement');
+        }
+        next.delete('focus');
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const valuationMode: ValuationMode = rawModeParam === 'nominal' ? 'nominal' : 'real';
+  const setValuationMode = useCallback(
+    (mode: ValuationMode) => {
+      patchSearchParams((next) => {
+        if (mode === 'real') {
+          next.delete('mode');
+        } else {
+          next.set('mode', 'nominal');
+        }
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const showRange = urlRangeParam === '1';
+  const setShowRange = useCallback(
+    (nextRange: boolean) => {
+      patchSearchParams((next) => {
+        if (nextRange) {
+          next.set('range', '1');
+        } else {
+          next.delete('range');
+        }
+      });
+    },
+    [patchSearchParams],
+  );
+
+  const volatilityPct = useMemo(() => {
+    if (!urlVolParam) return VOLATILITY_PRESETS.balanced;
+    const parsed = Number(urlVolParam);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 50) return parsed;
+    return VOLATILITY_PRESETS.balanced;
+  }, [urlVolParam]);
+
+  const setVolatilityPct = useCallback(
+    (nextVol: number) => {
+      patchSearchParams((next) => {
+        if (nextVol === VOLATILITY_PRESETS.balanced) {
+          next.delete('vol');
+        } else {
+          next.set('vol', String(nextVol));
+        }
+      });
+    },
+    [patchSearchParams],
+  );
 
   const [defaults, setDefaults] = useState<PlannerDefaultsResponse | null>(null);
-  const [liveBucketProportions, setLiveBucketProportions] = useState<PostRetirementBuckets>({
-    tfsa: 0,
-    rrsp: 0,
-    nonReg: 0,
-    cash: 0,
-  });
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
 
   const [inputs, setInputs] = useState<SimulationInputs | null>(null);
   const [returnDraft, setReturnDraft] = useState<string | null>(null);
-  const [plannerPhase, setPlannerPhase] = useState<'retirement' | 'post-retirement'>('retirement');
-  const [valuationMode, setValuationMode] = useState<ValuationMode>('real');
   const [showContributionsLine, setShowContributionsLine] = useState<boolean>(true);
-  const [showRange, setShowRange] = useState<boolean>(false);
-  const [volatilityPct, setVolatilityPct] = useState<number>(VOLATILITY_PRESETS.balanced);
   const [annualRetirementSpending, setAnnualRetirementSpending] = useState<number>(41400);
   const [retirementSpendingSynced, setRetirementSpendingSynced] = useState<boolean>(true);
+  const [useSnapshotBalances, setUseSnapshotBalances] = useState<boolean>(false);
+  const [showExtraSavingsField, setShowExtraSavingsField] = useState<boolean>(false);
+  const [highlightedMilestone, setHighlightedMilestone] = useState<{
+    calendarYear: string;
+    label: string;
+  } | null>(null);
 
   const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
   const [comparedIds, setComparedIds] = useState<string[]>([]);
@@ -215,89 +342,302 @@ export function PlannerPage() {
   const [deleteTarget, setDeleteTarget] = useState<PlanningScenario | null>(null);
   const [deletingScenario, setDeletingScenario] = useState<boolean>(false);
 
+  const flashAndScrollElement = useCallback(
+    (elementId: string, block: ScrollLogicalPosition = 'center') => {
+      if (typeof document === 'undefined') return undefined;
+      let rafId = 0;
+      let timerId = 0;
+      let attempts = 0;
+      const tryLocate = () => {
+        const el = document.getElementById(elementId);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', block });
+          el.classList.remove('highlight-flash');
+          void el.offsetWidth;
+          el.classList.add('highlight-flash');
+          timerId = window.setTimeout(() => {
+            el.classList.remove('highlight-flash');
+          }, 2100);
+          return;
+        }
+        attempts += 1;
+        if (attempts < 8) {
+          rafId = window.requestAnimationFrame(tryLocate);
+        }
+      };
+      rafId = window.requestAnimationFrame(tryLocate);
+      return () => {
+        window.cancelAnimationFrame(rafId);
+        if (timerId) window.clearTimeout(timerId);
+      };
+    },
+    [],
+  );
+
+  const buildScenarioInputsWithBalanceMode = useCallback(
+    (
+      scenario: PlanningScenario,
+      d: PlannerDefaultsResponse,
+      snapshotMode: boolean,
+    ): SimulationInputs => {
+      const startDate = workspace === 'demo' ? '2026-12-11' : getLocalTodayIso();
+      const liveCashCad = round2(d.currentNetWorth - d.currentInvested + d.currentDebt);
+      const overrides: Partial<SimulationInputs> = {
+        startDate,
+        safeWithdrawalRatePct: scenario.safeWithdrawalRatePct ?? 4.0,
+      };
+      if (!snapshotMode) {
+        overrides.currentCashCad = liveCashCad;
+        overrides.currentInvestedCad = d.currentInvested;
+        overrides.currentDebtCad = d.currentDebt;
+        overrides.debtAprPct = d.currentDebt > 0 ? d.weightedDebtApr : scenario.debtApr;
+        overrides.monthlyDebtPayment =
+          d.currentDebt > 0 ? d.monthlyDebtPayment : scenario.monthlyDebtPayment;
+      }
+      return scenarioToSimulationInputs(scenario, overrides);
+    },
+    [workspace],
+  );
+
   const loadSeqRef = useRef(0);
-  const loadDefaults = useCallback(async (preserveEdits = false) => {
-    const seq = ++loadSeqRef.current;
-    setLoading((prev) => (preserveEdits ? prev : true));
-    setError(null);
-    try {
-      const [res, accountsRes] = await Promise.all([
-        api.planner.defaults(),
-        api.accounts.list().catch(() => null),
-      ]);
-      if (seq !== loadSeqRef.current) return;
-      setDefaults(res);
+  const urlScenarioRef = useRef(urlScenarioParam);
+  urlScenarioRef.current = urlScenarioParam;
+  const urlCompareRef = useRef(urlCompareParam);
+  urlCompareRef.current = urlCompareParam;
+  const urlHorizonRef = useRef(urlHorizonParam);
+  urlHorizonRef.current = urlHorizonParam;
+  const urlExtraDebtRef = useRef(urlExtraDebtParam);
+  urlExtraDebtRef.current = urlExtraDebtParam;
+  const urlExtraSavingsRef = useRef(urlExtraSavingsParam);
+  urlExtraSavingsRef.current = urlExtraSavingsParam;
 
-      if (accountsRes) {
-        const props: PostRetirementBuckets = { tfsa: 0, rrsp: 0, nonReg: 0, cash: 0 };
-        for (const acct of accountsRes.accounts) {
-          if (acct.isHidden) continue;
-          const val = Math.max(0, acct.totalValueCad);
-          if (val <= 0) continue;
-          if (acct.accountClass === 'banking') {
-            props.cash += val;
-          } else if (acct.accountClass === 'investment') {
-            if (acct.subtype === 'tfsa' || acct.subtype === 'fhsa') {
-              props.tfsa += val;
-            } else if (acct.subtype === 'rrsp') {
-              props.rrsp += val;
-            } else {
-              props.nonReg += val;
-            }
+  const loadDefaults = useCallback(
+    async (preserveEdits = false) => {
+      const seq = ++loadSeqRef.current;
+      setLoading((prev) => (preserveEdits ? prev : true));
+      setError(null);
+      try {
+        const res = await api.planner.defaults();
+        if (seq !== loadSeqRef.current) return;
+        setDefaults(res);
+
+        if (!preserveEdits) {
+          const matchedScenario = urlScenarioRef.current
+            ? res.scenarios.find((s) => s.id === urlScenarioRef.current)
+            : undefined;
+
+          let nextInputs = matchedScenario
+            ? buildScenarioInputsWithBalanceMode(matchedScenario, res, false)
+            : defaultsToSimulationInputs(res, workspace, fhsaEligible);
+
+          const horizonVal = Number(urlHorizonRef.current);
+          if (urlHorizonRef.current && Number.isFinite(horizonVal)) {
+            nextInputs = {
+              ...nextInputs,
+              horizonYears: Math.min(40, Math.max(5, Math.round(horizonVal))),
+            };
           }
-        }
-        setLiveBucketProportions(props);
-      }
+          const extraDebtVal = Number(urlExtraDebtRef.current);
+          if (urlExtraDebtRef.current && Number.isFinite(extraDebtVal) && extraDebtVal >= 0) {
+            nextInputs = {
+              ...nextInputs,
+              extraDebtPayment: round2(extraDebtVal),
+            };
+          }
+          const extraSavingsVal = Number(urlExtraSavingsRef.current);
+          if (
+            urlExtraSavingsRef.current &&
+            Number.isFinite(extraSavingsVal) &&
+            extraSavingsVal >= 0
+          ) {
+            nextInputs = {
+              ...nextInputs,
+              extraMonthlySavings: round2(extraSavingsVal),
+            };
+            if (extraSavingsVal > 0) setShowExtraSavingsField(true);
+          }
 
-      if (!preserveEdits) {
-        const baseInputs = defaultsToSimulationInputs(res, workspace);
-        setInputs(baseInputs);
-        setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
-        setRetirementSpendingSynced(true);
-        setActiveScenarioId(null);
-        setIsDirty(false);
+          setInputs(nextInputs);
+          if (
+            matchedScenario &&
+            matchedScenario.annualRetirementSpending !== undefined &&
+            matchedScenario.annualRetirementSpending !== null
+          ) {
+            setAnnualRetirementSpending(matchedScenario.annualRetirementSpending);
+            setRetirementSpendingSynced(false);
+          } else {
+            setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
+            setRetirementSpendingSynced(true);
+          }
+          setActiveScenarioId(matchedScenario ? matchedScenario.id : null);
+          setUseSnapshotBalances(false);
+          setIsDirty(
+            Boolean(
+              (urlExtraDebtRef.current && Number.isFinite(extraDebtVal) && extraDebtVal > 0) ||
+                (urlExtraSavingsRef.current &&
+                  Number.isFinite(extraSavingsVal) &&
+                  extraSavingsVal > 0),
+            ),
+          );
 
-        // Pre-select up to 2 saved scenarios for immediate side-by-side visual context
-        const defaultCompared = res.scenarios
-          .slice(1, 3)
-          .map((s) => s.id);
-        if (defaultCompared.length === 0 && res.scenarios.length > 0) {
-          defaultCompared.push(res.scenarios[0].id);
+          if (urlCompareRef.current !== null) {
+            const parsedIds = urlCompareRef.current
+              .split(',')
+              .map((s) => s.trim())
+              .filter((id) => res.scenarios.some((s) => s.id === id))
+              .slice(0, MAX_OVERLAY_SCENARIOS);
+            setComparedIds(parsedIds);
+          } else {
+            // Pre-select up to 2 saved scenarios for immediate side-by-side visual context
+            const defaultCompared = res.scenarios.slice(1, 3).map((s) => s.id);
+            if (defaultCompared.length === 0 && res.scenarios.length > 0) {
+              defaultCompared.push(res.scenarios[0].id);
+            }
+            setComparedIds(defaultCompared);
+          }
+        } else {
+          setComparedIds((prev) =>
+            prev.filter((id) => res.scenarios.some((s) => s.id === id)),
+          );
         }
-        setComparedIds(defaultCompared);
-      } else {
-        setComparedIds((prev) =>
-          prev.filter((id) => res.scenarios.some((s) => s.id === id)),
-        );
+      } catch (err) {
+        if (seq !== loadSeqRef.current) return;
+        setError(err instanceof ApiError ? err.message : 'Unable to load planning defaults.');
+      } finally {
+        if (seq === loadSeqRef.current) {
+          setLoading(false);
+        }
       }
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return;
-      setError(err instanceof ApiError ? err.message : 'Unable to load planning defaults.');
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoading(false);
-      }
-    }
-  }, [workspace]);
+    },
+    [workspace, fhsaEligible, buildScenarioInputsWithBalanceMode],
+  );
 
   useEffect(() => {
     void loadDefaults(false);
   }, [refreshKey, loadDefaults]);
 
-  const updateInput = useCallback(<K extends keyof SimulationInputs>(
-    key: K,
-    value: SimulationInputs[K],
-  ) => {
-    setInputs((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, [key]: value };
-      return next;
-    });
-    if (key === 'monthlyExpenses' && retirementSpendingSynced && typeof value === 'number') {
-      setAnnualRetirementSpending(Math.round(value * 12));
+  // React to incoming URL query updates (e.g., extraSavings, extraDebt, horizon, scenario, compare) after initial load
+  const lastQuerySyncKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!defaults || !inputs) return;
+    const key = `${location.key}|${urlScenarioParam ?? ''}|${urlCompareParam ?? ''}|${urlHorizonParam ?? ''}|${urlExtraDebtParam ?? ''}|${urlExtraSavingsParam ?? ''}`;
+    if (lastQuerySyncKeyRef.current === '') {
+      lastQuerySyncKeyRef.current = key;
+      return;
     }
-    setIsDirty(true);
-  }, [retirementSpendingSynced]);
+    if (lastQuerySyncKeyRef.current === key) return;
+    lastQuerySyncKeyRef.current = key;
+
+    if (urlScenarioParam && urlScenarioParam !== activeScenarioId) {
+      const target = defaults.scenarios.find((s) => s.id === urlScenarioParam);
+      if (target) {
+        const nextInputs = buildScenarioInputsWithBalanceMode(target, defaults, useSnapshotBalances);
+        setInputs(nextInputs);
+        setActiveScenarioId(target.id);
+        setIsDirty(false);
+      }
+    }
+    if (urlCompareParam !== null) {
+      const nextCompared = urlCompareParam
+        .split(',')
+        .map((s) => s.trim())
+        .filter((id) => defaults.scenarios.some((s) => s.id === id))
+        .slice(0, MAX_OVERLAY_SCENARIOS);
+      setComparedIds(nextCompared);
+    }
+    if (urlHorizonParam) {
+      const h = Number(urlHorizonParam);
+      if (Number.isFinite(h)) {
+        const clamped = Math.min(40, Math.max(5, Math.round(h)));
+        if (clamped !== inputs.horizonYears) {
+          setInputs((prev) => (prev ? { ...prev, horizonYears: clamped } : prev));
+        }
+      }
+    }
+    if (urlExtraDebtParam) {
+      const d = Number(urlExtraDebtParam);
+      if (Number.isFinite(d) && d >= 0 && round2(d) !== inputs.extraDebtPayment) {
+        setInputs((prev) => (prev ? { ...prev, extraDebtPayment: round2(d) } : prev));
+        setIsDirty(true);
+      }
+    }
+    if (urlExtraSavingsParam) {
+      const es = Number(urlExtraSavingsParam);
+      if (Number.isFinite(es) && es >= 0 && round2(es) !== inputs.extraMonthlySavings) {
+        setInputs((prev) => (prev ? { ...prev, extraMonthlySavings: round2(es) } : prev));
+        if (es > 0) setShowExtraSavingsField(true);
+        setIsDirty(true);
+      }
+    }
+  }, [
+    location.key,
+    defaults,
+    inputs,
+    activeScenarioId,
+    useSnapshotBalances,
+    urlScenarioParam,
+    urlCompareParam,
+    urlHorizonParam,
+    urlExtraDebtParam,
+    urlExtraSavingsParam,
+    buildScenarioInputsWithBalanceMode,
+  ]);
+
+  // Focus deep-link handler for Retirement phase
+  const handledFocusKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!defaults || !inputs || plannerPhase !== 'retirement' || !urlFocusParam) {
+      if (!urlFocusParam) handledFocusKeyRef.current = '';
+      return;
+    }
+    const focusMap: Record<string, string> = {
+      debt: 'planner-section-debt',
+      fire: 'ctrl-fire-block',
+      contributions: 'ctrl-contrib-block',
+      milestones: 'planner-section-milestones',
+    };
+    const elementId = focusMap[urlFocusParam];
+    if (!elementId) return;
+    const key = `${location.key}|${plannerPhase}|${urlFocusParam}`;
+    if (handledFocusKeyRef.current === key) return;
+    handledFocusKeyRef.current = key;
+    return flashAndScrollElement(elementId, 'center');
+  }, [defaults, inputs, plannerPhase, urlFocusParam, location.key, flashAndScrollElement]);
+
+  const updateInput = useCallback(
+    <K extends keyof SimulationInputs>(key: K, value: SimulationInputs[K]) => {
+      setInputs((prev) => {
+        if (!prev) return prev;
+        return { ...prev, [key]: value };
+      });
+      if (key === 'monthlyExpenses' && retirementSpendingSynced && typeof value === 'number') {
+        setAnnualRetirementSpending(Math.round(value * 12));
+      }
+      if (key === 'horizonYears' && typeof value === 'number') {
+        patchSearchParams((next) => {
+          next.set('horizon', String(value));
+        });
+      } else if (key === 'extraDebtPayment' && typeof value === 'number') {
+        patchSearchParams((next) => {
+          if (value > 0) {
+            next.set('extraDebt', String(Math.round(value)));
+          } else {
+            next.delete('extraDebt');
+          }
+        });
+      } else if (key === 'extraMonthlySavings' && typeof value === 'number') {
+        patchSearchParams((next) => {
+          if (value > 0) {
+            next.set('extraSavings', String(Math.round(value)));
+          } else {
+            next.delete('extraSavings');
+          }
+        });
+      }
+      setIsDirty(true);
+    },
+    [retirementSpendingSynced, patchSearchParams],
+  );
 
   const swrPct = inputs?.safeWithdrawalRatePct ?? 4.0;
   const effectiveFireTargetCad = useMemo(() => {
@@ -329,19 +669,26 @@ export function PlannerPage() {
       .slice(0, MAX_OVERLAY_SCENARIOS);
 
     return selected.map((scen, idx) => {
-      const scenInputs = scenarioToSimulationInputs(scen, {
+      const baseScenInputs = buildScenarioInputsWithBalanceMode(
+        scen,
+        defaults,
+        useSnapshotBalances,
+      );
+      const scenInputs: SimulationInputs = {
+        ...baseScenInputs,
         horizonYears: inputs.horizonYears,
         startDate: inputs.startDate,
-      });
+      };
       return {
         key: `scen_${idx}`,
         id: scen.id,
         label: scen.name,
         color: COMPARE_COLORS[idx % COMPARE_COLORS.length],
+        scenario: scen,
         result: runSimulation(scenInputs),
       };
     });
-  }, [defaults, comparedIds, inputs]);
+  }, [defaults, comparedIds, inputs, useSnapshotBalances, buildScenarioInputsWithBalanceMode]);
 
   // Chart data sampled at annual intervals (month % 12 === 0) for crisp 60fps interaction
   const chartData = useMemo(() => {
@@ -391,41 +738,112 @@ export function PlannerPage() {
     return compareDebtVsInvest(inputs, comparisonExtra);
   }, [inputs]);
 
-  const handleLoadScenario = (scenario: PlanningScenario) => {
-    const nextInputs = scenarioToSimulationInputs(scenario, {
-      startDate: workspace === 'demo' ? '2026-12-11' : getLocalTodayIso(),
-    });
+  const handleLoadScenario = (scenario: PlanningScenario, snapshotOverride?: boolean) => {
+    if (!defaults) return;
+    const snap = snapshotOverride ?? useSnapshotBalances;
+    const nextInputs = buildScenarioInputsWithBalanceMode(scenario, defaults, snap);
     setInputs(nextInputs);
-    setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
-    setRetirementSpendingSynced(true);
+    if (
+      scenario.annualRetirementSpending !== undefined &&
+      scenario.annualRetirementSpending !== null
+    ) {
+      setAnnualRetirementSpending(scenario.annualRetirementSpending);
+      setRetirementSpendingSynced(false);
+    } else {
+      setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
+      setRetirementSpendingSynced(true);
+    }
+    setShowExtraSavingsField(nextInputs.extraMonthlySavings > 0);
     setActiveScenarioId(scenario.id);
     setIsDirty(false);
+    patchSearchParams((next) => {
+      next.set('scenario', scenario.id);
+      next.set('horizon', String(nextInputs.horizonYears));
+      if (nextInputs.extraDebtPayment > 0) {
+        next.set('extraDebt', String(Math.round(nextInputs.extraDebtPayment)));
+      } else {
+        next.delete('extraDebt');
+      }
+      if (nextInputs.extraMonthlySavings > 0) {
+        next.set('extraSavings', String(Math.round(nextInputs.extraMonthlySavings)));
+      } else {
+        next.delete('extraSavings');
+      }
+    });
+  };
+
+  const handleToggleSnapshotBalances = (checked: boolean) => {
+    setUseSnapshotBalances(checked);
+    if (!defaults || !inputs || !activeScenarioId) return;
+    const activeScen = defaults.scenarios.find((s) => s.id === activeScenarioId);
+    if (!activeScen) return;
+    const liveCashCad = round2(defaults.currentNetWorth - defaults.currentInvested + defaults.currentDebt);
+    const snapCashCad = round2(
+      activeScen.currentNetWorth - activeScen.currentInvested + activeScen.currentDebt,
+    );
+    setInputs((prev) => {
+      if (!prev) return prev;
+      if (checked) {
+        return {
+          ...prev,
+          currentCashCad: snapCashCad,
+          currentInvestedCad: activeScen.currentInvested,
+          currentDebtCad: activeScen.currentDebt,
+          debtAprPct: activeScen.debtApr,
+          monthlyDebtPayment: activeScen.monthlyDebtPayment,
+        };
+      }
+      return {
+        ...prev,
+        currentCashCad: liveCashCad,
+        currentInvestedCad: defaults.currentInvested,
+        currentDebtCad: defaults.currentDebt,
+        debtAprPct: defaults.currentDebt > 0 ? defaults.weightedDebtApr : activeScen.debtApr,
+        monthlyDebtPayment:
+          defaults.currentDebt > 0 ? defaults.monthlyDebtPayment : activeScen.monthlyDebtPayment,
+      };
+    });
   };
 
   const handleResetToDefaults = () => {
     if (!defaults) return;
-    const baseInputs = defaultsToSimulationInputs(defaults, workspace);
+    const baseInputs = defaultsToSimulationInputs(defaults, workspace, fhsaEligible);
     setInputs(baseInputs);
     setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
     setRetirementSpendingSynced(true);
+    setUseSnapshotBalances(false);
+    setShowExtraSavingsField(false);
+    setHighlightedMilestone(null);
     setActiveScenarioId(null);
     setIsDirty(false);
+    patchSearchParams((next) => {
+      next.delete('scenario');
+      next.delete('horizon');
+      next.delete('extraDebt');
+      next.delete('extraSavings');
+    });
     notify('Reset sliders to your live workspace cash flow & balances', 'info');
   };
 
   const handleToggleOverlay = (scenarioId: string) => {
-    setComparedIds((prev) => {
-      if (prev.includes(scenarioId)) {
-        return prev.filter((id) => id !== scenarioId);
+    const exists = comparedIds.includes(scenarioId);
+    if (!exists && comparedIds.length >= MAX_OVERLAY_SCENARIOS) {
+      notify(
+        `Up to ${MAX_OVERLAY_SCENARIOS} saved scenarios can be overlaid alongside your Working Model (4 total).`,
+        'warning',
+      );
+      return;
+    }
+    const nextIds = exists
+      ? comparedIds.filter((id) => id !== scenarioId)
+      : [...comparedIds, scenarioId];
+    setComparedIds(nextIds);
+    patchSearchParams((next) => {
+      if (nextIds.length === 0) {
+        next.delete('compare');
+      } else {
+        next.set('compare', nextIds.join(','));
       }
-      if (prev.length >= MAX_OVERLAY_SCENARIOS) {
-        notify(
-          `Up to ${MAX_OVERLAY_SCENARIOS} saved scenarios can be overlaid alongside your Working Model (4 total).`,
-          'warning',
-        );
-        return prev;
-      }
-      return [...prev, scenarioId];
     });
   };
 
@@ -455,6 +873,10 @@ export function PlannerPage() {
       fhsaAnnualContribution: inp.fhsaAnnualContribution ?? 0,
       retirementAge: inp.retirementAge ?? null,
       currentAge: inp.currentAge ?? null,
+      safeWithdrawalRatePct: inp.safeWithdrawalRatePct ?? 4.0,
+      annualRetirementSpending: retirementSpendingSynced
+        ? null
+        : round2(annualRetirementSpending),
     };
   };
 
@@ -484,6 +906,7 @@ export function PlannerPage() {
           : prev,
       );
       setIsDirty(false);
+      bumpRefresh();
       notify(`Updated "${res.scenario.name}"`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to save scenario', 'error');
@@ -523,6 +946,10 @@ export function PlannerPage() {
       setActiveScenarioId(res.scenario.id);
       setIsDirty(false);
       setSaveModalOpen(false);
+      patchSearchParams((next) => {
+        next.set('scenario', res.scenario.id);
+      });
+      bumpRefresh();
       notify(`Saved scenario "${res.scenario.name}"`, 'success');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to create scenario', 'error');
@@ -545,11 +972,21 @@ export function PlannerPage() {
             }
           : prev,
       );
-      setComparedIds((prev) => prev.filter((id) => id !== deletedId));
+      const nextCompared = comparedIds.filter((id) => id !== deletedId);
+      setComparedIds(nextCompared);
       if (activeScenarioId === deletedId) {
         setActiveScenarioId(null);
       }
+      patchSearchParams((next) => {
+        if (activeScenarioId === deletedId) next.delete('scenario');
+        if (nextCompared.length === 0) {
+          next.delete('compare');
+        } else {
+          next.set('compare', nextCompared.join(','));
+        }
+      });
       setDeleteTarget(null);
+      bumpRefresh();
       notify(`Deleted scenario "${deleteTarget.name}"`, 'info');
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to delete scenario', 'error');
@@ -667,10 +1104,65 @@ export function PlannerPage() {
     return defaults.scenarios.find((s) => s.id === activeScenarioId) ?? null;
   }, [defaults, activeScenarioId]);
 
-  const totalRegisteredRoomRemaining = useMemo(() => {
-    if (!defaults) return 0;
-    return defaults.registeredRooms.reduce((sum, r) => sum + Math.max(0, r.remainingRoom), 0);
-  }, [defaults]);
+  const { latestRoomYear, totalRegisteredRoomRemaining } = useMemo(() => {
+    if (!defaults || defaults.registeredRooms.length === 0) {
+      return { latestRoomYear: new Date().getFullYear(), totalRegisteredRoomRemaining: 0 };
+    }
+    const latest = getLatestEligibleRooms(defaults, fhsaEligible);
+    const year = latest[0]?.taxYear ?? new Date().getFullYear();
+    const sum = latest.reduce((acc, r) => acc + Math.max(0, r.remainingRoom), 0);
+    return { latestRoomYear: year, totalRegisteredRoomRemaining: sum };
+  }, [defaults, fhsaEligible]);
+
+  // Live investable + liquid cash bucket proportions (excludes non-investable property/asset accounts)
+  const { liveBucketProportions, postRetirementDefaultTotal } = useMemo(() => {
+    if (!defaults || !primaryResult || !inputs) {
+      return {
+        liveBucketProportions: { tfsa: 0, rrsp: 0, nonReg: 0, cash: 0 } as PostRetirementBuckets,
+        postRetirementDefaultTotal: primaryResult?.finalRealNetWorthCad ?? 0,
+      };
+    }
+    const b = defaults.balancesByAccountType;
+    if (!b) {
+      return {
+        liveBucketProportions: { tfsa: 0, rrsp: 0, nonReg: 0, cash: 0 } as PostRetirementBuckets,
+        postRetirementDefaultTotal: primaryResult.finalRealNetWorthCad,
+      };
+    }
+    const proportions: PostRetirementBuckets = {
+      tfsa: Math.max(0, b.tfsa + (fhsaEligible ? b.fhsa : 0)),
+      rrsp: Math.max(0, b.rrsp + (!fhsaEligible ? b.fhsa : 0)),
+      nonReg: Math.max(0, b.nonReg),
+      cash: Math.max(0, b.cash),
+    };
+    const liveInvestableAndCash = b.tfsa + b.rrsp + b.fhsa + b.nonReg + b.cash;
+    const livePureNetWorth = liveInvestableAndCash - defaults.currentDebt;
+    const nonInvestableAssetCad = Math.max(0, round2(defaults.currentNetWorth - livePureNetWorth));
+    const lastPt = primaryResult.points[primaryResult.points.length - 1];
+    const inflationFactor = Math.pow(1 + inputs.inflationPct / 100, inputs.horizonYears);
+    const investableAtEnd = lastPt
+      ? Math.max(
+          0,
+          round2(
+            (lastPt.investedCad +
+              Math.max(0, lastPt.cashCad - nonInvestableAssetCad) -
+              lastPt.debtCad) /
+              (inflationFactor > 0 ? inflationFactor : 1),
+          ),
+        )
+      : primaryResult.finalRealNetWorthCad;
+    return {
+      liveBucketProportions: proportions,
+      postRetirementDefaultTotal: investableAtEnd,
+    };
+  }, [defaults, primaryResult, inputs, fhsaEligible]);
+
+  const startCalendarYear = useMemo(() => {
+    const parsed = Number((inputs?.startDate ?? '').slice(0, 4));
+    return Number.isFinite(parsed) && parsed > 1900 ? parsed : new Date().getFullYear();
+  }, [inputs?.startDate]);
+
+  const effectiveProvince: ProvinceCode = (defaults?.province ?? appProvince) as ProvinceCode;
 
   return (
     <div className="planner-page">
@@ -683,7 +1175,7 @@ export function PlannerPage() {
           <p className="page-subtitle">
             {plannerPhase === 'retirement'
               ? 'Interactive wealth trajectories, FIRE target modeling, and debt-vs-invest tradeoffs powered by your live ledger.'
-              : 'Once you have retired, plan your monthly spending, CPP/OAS/pension income, and how long your portfolio lasts.'}
+              : 'Once you have retired, plan your monthly spending, CPP/QPP, OAS & pension income, and how long your portfolio lasts.'}
           </p>
         </div>
       </div>
@@ -743,8 +1235,9 @@ export function PlannerPage() {
         plannerPhase === 'post-retirement' ? (
           <PostRetirementView
             workspace={workspace}
+            defaultProvince={effectiveProvince}
             defaultBuckets={splitTotalByProportions(
-              primaryResult.finalRealNetWorthCad,
+              postRetirementDefaultTotal,
               liveBucketProportions,
             )}
             defaultRetirementAge={inputs.retirementAge ?? 60}
@@ -754,6 +1247,13 @@ export function PlannerPage() {
                 : Math.round(annualRetirementSpending / 12)
             }
             defaultInflationPct={inputs.inflationPct}
+            valuationMode={valuationMode}
+            onValuationModeChange={setValuationMode}
+            hasExplicitModeParam={rawModeParam === 'real' || rawModeParam === 'nominal'}
+            volatilityPct={volatilityPct}
+            onVolatilityChange={setVolatilityPct}
+            onReturnToRetirement={() => setPlannerPhase('retirement')}
+            initialFocus={urlFocusParam}
           />
         ) : (
         <>
@@ -773,6 +1273,19 @@ export function PlannerPage() {
                 ) : (
                   <StatusBadge dot tone="benchmark" label="Live Workspace Baseline" />
                 )}
+                {activeScenario ? (
+                  <label
+                    className="planner-snapshot-toggle"
+                    title="When unchecked, saved scenario assumptions project onto today's live account balances."
+                  >
+                    <input
+                      type="checkbox"
+                      checked={useSnapshotBalances}
+                      onChange={(e) => handleToggleSnapshotBalances(e.target.checked)}
+                    />
+                    <span>Use saved snapshot balances</span>
+                  </label>
+                ) : null}
               </div>
 
               <div className="scenario-toolbar-actions">
@@ -947,9 +1460,14 @@ export function PlannerPage() {
                   />
                   <div className="control-meta-row">
                     <span>$0</span>
-                    <span>
-                      Real baseline: <MoneyText amount={defaults.monthlyIncome} currency="CAD" decimals={0} />
-                    </span>
+                    <Link
+                      to={buildBudgetHref({ tab: 'salary' })}
+                      className="planner-provenance-link"
+                      title="Open Salary Studio in Budget"
+                    >
+                      Real baseline:{' '}
+                      <MoneyText amount={defaults.monthlyIncome} currency="CAD" decimals={0} />
+                    </Link>
                     <span>$25,000</span>
                   </div>
                 </div>
@@ -1027,7 +1545,13 @@ export function PlannerPage() {
 
                   <div className="surplus-readout-strip">
                     <div className="surplus-readout-item">
-                      <span className="micro-label">Monthly Surplus</span>
+                      <Link
+                        to={buildBudgetHref()}
+                        className="micro-label planner-provenance-link"
+                        title="Open Budget overview"
+                      >
+                        Monthly Surplus
+                      </Link>
                       <span className="surplus-readout-val">
                         <MoneyText amount={monthlySurplus} currency="CAD" signed colorize />
                       </span>
@@ -1059,9 +1583,13 @@ export function PlannerPage() {
                           <span className="input-group-addon">%</span>
                         </div>
                         {expensesDeltaPct !== null && Math.abs(expensesDeltaPct) >= 1 ? (
-                          <span className="text-muted surplus-rate-delta">
+                          <Link
+                            to={buildBudgetHref()}
+                            className="text-muted surplus-rate-delta planner-provenance-link"
+                            title="Inspect expense baseline in Budget"
+                          >
                             ({formatPct(expensesDeltaPct, true, 0)} exp)
-                          </span>
+                          </Link>
                         ) : null}
                       </div>
                     </div>
@@ -1069,7 +1597,7 @@ export function PlannerPage() {
                 </div>
 
                 {/* 3. Monthly Investment Contribution */}
-                <div className="control-block">
+                <div id="ctrl-contrib-block" className="control-block">
                   <div className="control-header">
                     <label htmlFor="ctrl-contrib" className="control-label">
                       Monthly Investment Contribution
@@ -1100,39 +1628,105 @@ export function PlannerPage() {
                     value={inputs.monthlyContribution}
                     onChange={(e) => updateInput('monthlyContribution', Number(e.target.value))}
                   />
+                  {(showExtraSavingsField || inputs.extraMonthlySavings > 0) ? (
+                    <div className="planner-extra-savings-strip">
+                      <label htmlFor="ctrl-extra-savings" style={{ fontWeight: 500 }}>
+                        Extra monthly savings
+                      </label>
+                      <div className="row-sm">
+                        <div className="input-group planner-extra-savings-input">
+                          <span className="input-group-addon">$</span>
+                          <input
+                            id="ctrl-extra-savings"
+                            type="number"
+                            min={0}
+                            step={25}
+                            className="input input-sm tabular-nums"
+                            value={Math.round(inputs.extraMonthlySavings)}
+                            onChange={(e) =>
+                              updateInput(
+                                'extraMonthlySavings',
+                                Math.max(0, Number(e.target.value) || 0),
+                              )
+                            }
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-sm"
+                          style={{ height: 26, padding: '0 6px', fontSize: '0.72rem' }}
+                          onClick={() => {
+                            updateInput('extraMonthlySavings', 0);
+                            setShowExtraSavingsField(false);
+                          }}
+                        >
+                          Clear
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+
                   <div className="control-meta-row">
                     <span>
-                      {inputs.extraMonthlySavings > 0 ? (
+                      <Link
+                        to={buildTransactionsHref({ bucket: 'savings' })}
+                        className="planner-provenance-link"
+                        title="View savings transactions"
+                      >
+                        Pace:{' '}
+                        <MoneyText amount={defaults.monthlyContribution} currency="CAD" decimals={0} />
+                      </Link>
+                      {(defaults.employerMatchMonthlyCad ?? 0) > 0 ? (
                         <>
-                          Total:{' '}
-                          <MoneyText amount={totalMonthlyInvested} currency="CAD" decimals={0} />{' '}
-                          (incl. +
-                          <MoneyText
-                            amount={inputs.extraMonthlySavings}
-                            currency="CAD"
-                            decimals={0}
-                          />{' '}
-                          extra)
+                          {' + '}
+                          <Link
+                            to={buildBudgetHref({ tab: 'salary' })}
+                            className="planner-provenance-link"
+                            title="Employer RRSP match from Salary Studio"
+                          >
+                            +<MoneyText
+                              amount={defaults.employerMatchMonthlyCad ?? 0}
+                              currency="CAD"
+                              decimals={0}
+                            />{' '}
+                            match
+                          </Link>
                         </>
-                      ) : (
+                      ) : null}
+                      {inputs.extraMonthlySavings === 0 && !showExtraSavingsField ? (
                         <>
-                          Current pace:{' '}
-                          <MoneyText amount={defaults.monthlyContribution} currency="CAD" decimals={0} />
+                          {' · '}
+                          <button
+                            type="button"
+                            className="planner-provenance-link"
+                            onClick={() => setShowExtraSavingsField(true)}
+                          >
+                            +Extra
+                          </button>
                         </>
-                      )}
+                      ) : null}
                     </span>
                     {totalRegisteredRoomRemaining > 0 ? (
-                      <span>
-                        2026 reg. room:{' '}
+                      <Link
+                        to={buildAccountsHref({ section: 'rooms', hash: 'registered-rooms' })}
+                        className="planner-provenance-link"
+                        title="View CRA registered contribution room in Accounts"
+                      >
+                        {latestRoomYear} reg. room:{' '}
                         <MoneyText amount={totalRegisteredRoomRemaining} currency="CAD" compact />
-                      </span>
+                      </Link>
                     ) : null}
                   </div>
-                  {totalMonthlyInvested > monthlySurplus && inputs.monthlyIncome > 0 ? (
+                  {totalMonthlyInvested > monthlySurplus + (defaults.employerMatchMonthlyCad ?? 0) &&
+                  inputs.monthlyIncome > 0 ? (
                     <span className="field-hint text-warning">
-                      Contributions exceed monthly surplus by{' '}
+                      Out-of-pocket contributions exceed monthly surplus by{' '}
                       <MoneyText
-                        amount={totalMonthlyInvested - monthlySurplus}
+                        amount={
+                          totalMonthlyInvested -
+                          monthlySurplus -
+                          (defaults.employerMatchMonthlyCad ?? 0)
+                        }
                         currency="CAD"
                         decimals={0}
                       />{' '}
@@ -1316,7 +1910,7 @@ export function PlannerPage() {
                   <div className="control-meta-row">
                     <span>5 yrs</span>
                     <span>
-                      Target year: {2026 + inputs.horizonYears}
+                      Target year: {startCalendarYear + inputs.horizonYears}
                       {inputs.currentAge ? ` (Age ${inputs.currentAge + inputs.horizonYears})` : ''}
                     </span>
                     <span>40 yrs</span>
@@ -1379,17 +1973,26 @@ export function PlannerPage() {
                     </div>
                   </div>
                   <div className="control-meta-row">
-                    <span>
+                    <Link
+                      to={buildAccountsHref({ group: 'liabilities' })}
+                      className="planner-provenance-link"
+                      title="Inspect liabilities in Accounts"
+                    >
                       Debt: <MoneyText amount={inputs.currentDebtCad} currency="CAD" decimals={0} />
-                    </span>
-                    <span>
-                      Base min: <MoneyText amount={inputs.monthlyDebtPayment} currency="CAD" decimals={0} />/mo
-                    </span>
+                    </Link>
+                    <Link
+                      to={buildBankingHref({ section: 'credit' })}
+                      className="planner-provenance-link"
+                      title="Inspect credit & debt accounts in Banking"
+                    >
+                      Base min:{' '}
+                      <MoneyText amount={inputs.monthlyDebtPayment} currency="CAD" decimals={0} />/mo
+                    </Link>
                   </div>
                 </div>
 
                 {/* 8. Annual Retirement Spending / FIRE Target & Ages */}
-                <div className="control-block">
+                <div id="ctrl-fire-block" className="control-block">
                   <div className="control-header">
                     <label htmlFor="ctrl-retire-spend" className="control-label">
                       Annual Retirement Spending
@@ -1406,6 +2009,7 @@ export function PlannerPage() {
                         onChange={(e) => {
                           setRetirementSpendingSynced(false);
                           setAnnualRetirementSpending(Math.max(0, Number(e.target.value) || 0));
+                          setIsDirty(true);
                         }}
                       />
                     </div>
@@ -1436,12 +2040,17 @@ export function PlannerPage() {
                   </div>
 
                   <div className="control-meta-row">
-                    <span>
+                    <button
+                      type="button"
+                      className="planner-provenance-link"
+                      onClick={() => setPlannerPhase('post-retirement')}
+                      title="Model this retirement target in Post-Retirement"
+                    >
                       FIRE Target:{' '}
                       <strong className="text-primary">
                         <MoneyText amount={effectiveFireTargetCad} currency="CAD" compact />
                       </strong>
-                    </span>
+                    </button>
                     {!retirementSpendingSynced ? (
                       <button
                         type="button"
@@ -1449,6 +2058,7 @@ export function PlannerPage() {
                         onClick={() => {
                           setRetirementSpendingSynced(true);
                           setAnnualRetirementSpending(Math.round(inputs.monthlyExpenses * 12));
+                          setIsDirty(true);
                         }}
                       >
                         Sync to Expenses
@@ -1501,7 +2111,7 @@ export function PlannerPage() {
             {/* Right Live Canvas */}
             <div className="planner-canvas">
               {/* Side-by-Side Scenario Comparison Chart */}
-              <section className="card">
+              <section id="planner-section-trajectory" className="card">
                 <div className="card-header planner-chart-header">
                   <div>
                     <h2 className="card-title title-with-info">
@@ -1514,7 +2124,7 @@ export function PlannerPage() {
                     </h2>
                     <p className="card-subtitle">
                       {valuationMode === 'real'
-                        ? `Inflation-adjusted purchasing power in 2026 CAD (${inputs.inflationPct.toFixed(1)}% CPI)`
+                        ? `Inflation-adjusted purchasing power in ${startCalendarYear} CAD (${inputs.inflationPct.toFixed(1)}% CPI)`
                         : 'Nominal future CAD balances across selected planning horizon'}
                     </p>
                   </div>
@@ -1578,17 +2188,28 @@ export function PlannerPage() {
                       </span>
 
                       {overlayScenarios.map((ov) => (
-                        <span key={ov.id} className="planner-legend-item">
+                        <button
+                          key={ov.id}
+                          type="button"
+                          className="planner-legend-btn"
+                          onClick={() => handleLoadScenario(ov.scenario)}
+                          title={`Load "${ov.label}" into Working Model`}
+                        >
                           <span
                             className="planner-legend-swatch"
                             style={{ backgroundColor: ov.color }}
                           />
                           <span>{ov.label}</span>
-                        </span>
+                        </button>
                       ))}
 
                       {effectiveFireTargetCad > 0 ? (
-                        <span className="planner-legend-item">
+                        <button
+                          type="button"
+                          className="planner-legend-btn"
+                          onClick={() => flashAndScrollElement('ctrl-fire-block', 'center')}
+                          title="Focus FIRE target settings"
+                        >
                           <span
                             className="planner-legend-swatch"
                             style={{ backgroundColor: 'var(--chart-6)' }}
@@ -1596,7 +2217,18 @@ export function PlannerPage() {
                           <span>
                             FIRE Target (<MoneyText amount={effectiveFireTargetCad} currency="CAD" compact />)
                           </span>
-                        </span>
+                        </button>
+                      ) : null}
+
+                      {highlightedMilestone ? (
+                        <button
+                          type="button"
+                          className="preset-pill-btn is-active"
+                          onClick={() => setHighlightedMilestone(null)}
+                          title="Clear milestone marker"
+                        >
+                          {highlightedMilestone.label} ({highlightedMilestone.calendarYear}) ×
+                        </button>
                       ) : null}
                     </div>
 
@@ -1673,6 +2305,21 @@ export function PlannerPage() {
                             stroke="var(--chart-6)"
                             strokeDasharray="5 4"
                             strokeWidth={1.5}
+                          />
+                        ) : null}
+
+                        {highlightedMilestone ? (
+                          <ReferenceLine
+                            x={highlightedMilestone.calendarYear}
+                            stroke="var(--accent-primary)"
+                            strokeDasharray="4 4"
+                            strokeWidth={1.75}
+                            label={{
+                              value: highlightedMilestone.label,
+                              position: 'insideTopRight',
+                              fill: 'var(--accent-primary)',
+                              fontSize: 11,
+                            }}
                           />
                         ) : null}
 
@@ -1755,7 +2402,18 @@ export function PlannerPage() {
                       </h2>
                       <p className="card-subtitle">
                         Starting from{' '}
-                        <MoneyText amount={inputs.currentCashCad + inputs.currentInvestedCad - inputs.currentDebtCad} currency="CAD" />{' '}
+                        <Link
+                          to={buildOverviewHref()}
+                          className="planner-provenance-link"
+                          title="Inspect starting net worth on Overview"
+                        >
+                          <MoneyText
+                            amount={
+                              inputs.currentCashCad + inputs.currentInvestedCad - inputs.currentDebtCad
+                            }
+                            currency="CAD"
+                          />
+                        </Link>{' '}
                         net worth with <MoneyText amount={totalMonthlyInvested} currency="CAD" decimals={0} />/mo invested at{' '}
                         {formatPct(inputs.expectedReturnPct, false, 1)}
                       </p>
@@ -1764,10 +2422,25 @@ export function PlannerPage() {
 
                   <div className="card-body">
                     <div className="compound-summary-grid">
-                      <div className="compound-stat">
-                        <span className="micro-label">
-                          Final Net Worth ({valuationMode === 'real' ? 'Real' : 'Nominal'})
-                        </span>
+                      <div
+                        className="compound-stat is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setPlannerPhase('post-retirement')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPlannerPhase('post-retirement');
+                          }
+                        }}
+                        title="Model retirement drawdown in Post-Retirement"
+                      >
+                        <div className="compound-stat-top">
+                          <span className="micro-label">
+                            Final Net Worth ({valuationMode === 'real' ? 'Real' : 'Nominal'})
+                          </span>
+                          <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
+                        </div>
                         <div className="compound-stat-value">
                           <MoneyText amount={compoundSummary.displayNetWorth} currency="CAD" />
                         </div>
@@ -1777,8 +2450,31 @@ export function PlannerPage() {
                         </span>
                       </div>
 
-                      <div className="compound-stat">
-                        <span className="micro-label">Total Contributions</span>
+                      <div
+                        className="compound-stat is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setShowContributionsLine((prev) => !prev)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setShowContributionsLine((prev) => !prev);
+                          }
+                        }}
+                        title="Click to toggle Cumulative Contributions curve on chart"
+                      >
+                        <div className="compound-stat-top">
+                          <span className="micro-label">Total Contributions</span>
+                          <Link
+                            to={buildBudgetHref()}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            title="Inspect monthly savings capacity in Budget"
+                          >
+                            Budget <ArrowUpRight size={11} aria-hidden="true" />
+                          </Link>
+                        </div>
                         <div className="compound-stat-value">
                           <MoneyText amount={compoundSummary.displayContributions} currency="CAD" />
                         </div>
@@ -1787,8 +2483,15 @@ export function PlannerPage() {
                         </span>
                       </div>
 
-                      <div className="compound-stat">
-                        <span className="micro-label">Compound Growth</span>
+                      <Link
+                        to={buildInvestmentsHref()}
+                        className="compound-stat is-clickable"
+                        title="Inspect portfolio holdings & expected return drivers in Investments"
+                      >
+                        <div className="compound-stat-top">
+                          <span className="micro-label">Compound Growth</span>
+                          <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
+                        </div>
                         <div className="compound-stat-value text-positive">
                           <MoneyText
                             amount={compoundSummary.displayGrowth}
@@ -1800,15 +2503,31 @@ export function PlannerPage() {
                         <span className="compound-stat-sub tabular-nums">
                           {formatPct(compoundSummary.growthSharePct, false, 1)} of portfolio
                         </span>
-                      </div>
+                      </Link>
 
-                      <div className="compound-stat">
-                        <span className="micro-label">Monthly Passive Income</span>
+                      <div
+                        className="compound-stat is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setPlannerPhase('post-retirement')}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setPlannerPhase('post-retirement');
+                          }
+                        }}
+                        title="Plan post-retirement income mix & tax"
+                      >
+                        <div className="compound-stat-top">
+                          <span className="micro-label">Monthly Passive Income</span>
+                          <ArrowUpRight size={13} className="text-muted" aria-hidden="true" />
+                        </div>
                         <div className="compound-stat-value">
                           <MoneyText amount={compoundSummary.monthlyPassiveIncome} currency="CAD" />
                         </div>
                         <span className="compound-stat-sub">
-                          At {formatPct(swrPct, false, 1)} SWR ({valuationMode === 'real' ? '2026 CAD' : 'Nominal'})
+                          At {formatPct(swrPct, false, 1)} SWR (
+                          {valuationMode === 'real' ? `${startCalendarYear} CAD` : 'Nominal'})
                         </span>
                       </div>
                     </div>
@@ -1851,7 +2570,7 @@ export function PlannerPage() {
               ) : null}
 
               {/* Milestone Timeline Strip */}
-              <section className="card">
+              <section id="planner-section-milestones" className="card">
                 <div className="card-header">
                   <div>
                     <h2 className="card-title">Milestone Timeline</h2>
@@ -1876,10 +2595,69 @@ export function PlannerPage() {
                           ? Math.floor(inputs.currentAge + m.month / 12)
                           : null;
 
+                      const handleMilestoneClick = () => {
+                        if (m.id === 'debt-free') {
+                          flashAndScrollElement('planner-section-debt', 'center');
+                          return;
+                        }
+                        if (m.id === 'fire') {
+                          if (m.targetValueCad <= 0) {
+                            const el = document.getElementById('ctrl-retire-spend');
+                            if (el) {
+                              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              el.focus();
+                            }
+                          } else {
+                            setPlannerPhase('post-retirement');
+                          }
+                          return;
+                        }
+                        if (m.reached && m.date) {
+                          setHighlightedMilestone({
+                            calendarYear: m.date.slice(0, 4),
+                            label: m.label,
+                          });
+                          flashAndScrollElement('planner-section-trajectory', 'center');
+                        } else if (inputs.horizonYears < 40) {
+                          // Expand horizon toward reaching this milestone (up to 40y)
+                          let targetH = 40;
+                          for (let h = inputs.horizonYears + 1; h <= 40; h += 1) {
+                            const sim = runSimulation({ ...inputs, horizonYears: h });
+                            const hit = sim.milestones.find((sm) => sm.id === m.id);
+                            if (hit?.reached) {
+                              targetH = h;
+                              break;
+                            }
+                          }
+                          updateInput('horizonYears', targetH);
+                          flashAndScrollElement('planner-section-trajectory', 'center');
+                        } else {
+                          flashAndScrollElement('ctrl-contrib-block', 'center');
+                        }
+                      };
+
                       return (
                         <div
                           key={m.id}
-                          className={`milestone-card ${m.reached ? 'is-reached' : ''}`}
+                          className={`milestone-card is-clickable ${m.reached ? 'is-reached' : ''}`}
+                          role="button"
+                          tabIndex={0}
+                          onClick={handleMilestoneClick}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              handleMilestoneClick();
+                            }
+                          }}
+                          title={
+                            m.id === 'debt-free'
+                              ? 'Jump to Debt Paydown vs. Invest Comparison'
+                              : m.id === 'fire'
+                                ? 'Open Post-Retirement plan'
+                                : m.reached
+                                  ? `Highlight ${m.label} on trajectory chart`
+                                  : 'Extend planning horizon to reach milestone'
+                          }
                         >
                           <div className="milestone-card-top">
                             <span className="milestone-title">
@@ -1925,17 +2703,27 @@ export function PlannerPage() {
                                   : 'Beyond Horizon'}
                           </div>
 
-                          <div className="milestone-meta">
-                            {m.id === 'fire' && m.targetValueCad <= 0 ? (
-                              <span>Enter retirement spending to track</span>
-                            ) : m.reached && m.month !== null ? (
-                              <span>
-                                Month {m.month}
-                                {ageAtHit !== null ? ` · Age ${ageAtHit}` : ''}
-                              </span>
-                            ) : (
-                              <span>Extend horizon or raise contributions</span>
-                            )}
+                          <div className="milestone-meta milestone-meta-row">
+                            <span>
+                              {m.id === 'fire' && m.targetValueCad <= 0
+                                ? 'Enter retirement spending to track'
+                                : m.reached && m.month !== null
+                                  ? `Month ${m.month}${ageAtHit !== null ? ` · Age ${ageAtHit}` : ''}`
+                                  : inputs.horizonYears < 40
+                                    ? 'Click to extend horizon'
+                                    : 'Raise contributions to reach'}
+                            </span>
+                            {m.id === 'debt-free' ? (
+                              <Link
+                                to={buildAccountsHref({ group: 'liabilities' })}
+                                className="inline-jump-link"
+                                onClick={(e) => e.stopPropagation()}
+                                onKeyDown={(e) => e.stopPropagation()}
+                                title="View liabilities in Accounts"
+                              >
+                                Debts <ArrowUpRight size={11} aria-hidden="true" />
+                              </Link>
+                            ) : null}
                           </div>
                         </div>
                       );
@@ -1946,7 +2734,7 @@ export function PlannerPage() {
 
               {/* Debt vs. Invest Comparison Card */}
               {debtVsInvest ? (
-                <section className="card">
+                <section id="planner-section-debt" className="card">
                   <div className="card-header chart-card-header">
                     <div>
                       <h2 className="card-title">Debt Paydown vs. Invest Comparison</h2>
@@ -1959,29 +2747,85 @@ export function PlannerPage() {
                       </p>
                     </div>
 
-                    <StatusBadge
-                      dot
-                      tone={
-                        debtVsInvest.recommendedStrategy === 'pay_debt'
-                          ? 'warning'
-                          : debtVsInvest.recommendedStrategy === 'invest'
-                            ? 'positive'
-                            : 'neutral'
-                      }
-                      label={
-                        debtVsInvest.recommendedStrategy === 'pay_debt'
-                          ? 'Pay Debt Wins (20y)'
-                          : debtVsInvest.recommendedStrategy === 'invest'
-                            ? 'Invest Wins (20y)'
-                            : 'Virtual Tie (20y)'
-                      }
-                    />
+                    <div className="row-sm row-wrap">
+                      <StatusBadge
+                        dot
+                        tone={
+                          debtVsInvest.recommendedStrategy === 'pay_debt'
+                            ? 'warning'
+                            : debtVsInvest.recommendedStrategy === 'invest'
+                              ? 'positive'
+                              : 'neutral'
+                        }
+                        label={
+                          debtVsInvest.recommendedStrategy === 'pay_debt'
+                            ? 'Pay Debt Wins (20y)'
+                            : debtVsInvest.recommendedStrategy === 'invest'
+                              ? 'Invest Wins (20y)'
+                              : 'Virtual Tie (20y)'
+                        }
+                      />
+                      {debtVsInvest.recommendedStrategy !== 'tie' ? (
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-sm"
+                          onClick={() => {
+                            const extra = debtVsInvest.extraMonthlyCad;
+                            if (debtVsInvest.recommendedStrategy === 'pay_debt') {
+                              updateInput('extraDebtPayment', extra);
+                              updateInput('extraMonthlySavings', 0);
+                              notify(`Applied Pay Debt First (+$${Math.round(extra)}/mo extra debt payment).`, 'success');
+                            } else {
+                              updateInput('extraDebtPayment', 0);
+                              updateInput('extraMonthlySavings', extra);
+                              setShowExtraSavingsField(true);
+                              notify(`Applied Invest strategy (+$${Math.round(extra)}/mo extra savings).`, 'success');
+                            }
+                          }}
+                        >
+                          Apply winning strategy
+                        </button>
+                      ) : null}
+                    </div>
                   </div>
 
                   <div className="card-body">
                     <div className="debt-invest-callouts">
-                      <div className="debt-invest-callout">
-                        <span className="micro-label">Interest Saved (Accelerated Paydown)</span>
+                      <div
+                        className="debt-invest-callout is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          const el = document.getElementById('ctrl-extra-debt');
+                          if (el) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            el.focus();
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            const el = document.getElementById('ctrl-extra-debt');
+                            if (el) {
+                              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              el.focus();
+                            }
+                          }
+                        }}
+                        title="Focus Extra Monthly Debt Payment slider"
+                      >
+                        <div className="debt-invest-callout-top">
+                          <span className="micro-label">Interest Saved (Accelerated Paydown)</span>
+                          <Link
+                            to={buildAccountsHref({ group: 'liabilities' })}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            title="Inspect liabilities in Accounts"
+                          >
+                            Accounts <ArrowUpRight size={11} aria-hidden="true" />
+                          </Link>
+                        </div>
                         <div className="debt-invest-callout-val">
                           <MoneyText
                             amount={debtVsInvest.interestSavedCad}
@@ -1997,24 +2841,57 @@ export function PlannerPage() {
                         </span>
                       </div>
 
-                      <div className="debt-invest-callout">
-                        <span className="micro-label">Debt-Free Timeline</span>
+                      <div
+                        className="debt-invest-callout is-clickable"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => {
+                          const el = document.getElementById('ctrl-extra-debt');
+                          if (el) {
+                            el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                            el.focus();
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            const el = document.getElementById('ctrl-extra-debt');
+                            if (el) {
+                              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                              el.focus();
+                            }
+                          }
+                        }}
+                        title="Focus Extra Monthly Debt Payment slider"
+                      >
+                        <div className="debt-invest-callout-top">
+                          <span className="micro-label">Debt-Free Timeline</span>
+                          <Link
+                            to={buildInvestmentsHref()}
+                            className="inline-jump-link"
+                            onClick={(e) => e.stopPropagation()}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            title="Open Investments"
+                          >
+                            Investments <ArrowUpRight size={11} aria-hidden="true" />
+                          </Link>
+                        </div>
                         <div className="debt-invest-callout-val">
                           {inputs.currentDebtCad <= 0
                             ? 'Debt-Free Now'
                             : debtVsInvest.payDebtFreeMonth !== null
                               ? formatMonthOffset(
-                                  inputs.startDate ?? '2026-12-11',
+                                  inputs.startDate ?? getLocalTodayIso(),
                                   debtVsInvest.payDebtFreeMonth,
                                 )
                               : 'Beyond 20y'}
                         </div>
                         <span className="milestone-meta">
                           {inputs.currentDebtCad <= 0
-                            ? 'Both paths direct extra cash directly into NBDB.'
+                            ? 'Both paths direct extra cash directly into your invested portfolio.'
                             : debtVsInvest.investDebtFreeMonth !== null
                               ? `vs ${formatMonthOffset(
-                                  inputs.startDate ?? '2026-12-11',
+                                  inputs.startDate ?? getLocalTodayIso(),
                                   debtVsInvest.investDebtFreeMonth,
                                 )} paying minimums only`
                               : 'Minimum payments extend past 20y'}
@@ -2027,8 +2904,22 @@ export function PlannerPage() {
                         <thead>
                           <tr>
                             <th>Horizon</th>
-                            <th className="num">Pay Debt First</th>
-                            <th className="num">Invest in NBDB</th>
+                            <th className="num">
+                              <Link
+                                to={buildAccountsHref({ group: 'liabilities' })}
+                                className="planner-provenance-link"
+                              >
+                                Pay Debt First
+                              </Link>
+                            </th>
+                            <th className="num">
+                              <Link
+                                to={buildInvestmentsHref()}
+                                className="planner-provenance-link"
+                              >
+                                Invest in Brokerage
+                              </Link>
+                            </th>
                             <th>Visual Split</th>
                             <th className="num">Net Advantage</th>
                           </tr>
@@ -2039,9 +2930,26 @@ export function PlannerPage() {
                             const debtPct = Math.max(0, (h.payDebtNetWorthCad / maxVal) * 100);
                             const invPct = Math.max(0, (h.investNetWorthCad / maxVal) * 100);
                             const advAmount = Math.abs(h.differenceCad);
+                            const isSelectedHorizon = inputs.horizonYears === h.years;
 
                             return (
-                              <tr key={h.years}>
+                              <tr
+                                key={h.years}
+                                className={`is-clickable${isSelectedHorizon ? ' is-selected-horizon' : ''}`}
+                                tabIndex={0}
+                                onClick={() => {
+                                  updateInput('horizonYears', h.years);
+                                  flashAndScrollElement('planner-section-trajectory', 'center');
+                                }}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' || e.key === ' ') {
+                                    e.preventDefault();
+                                    updateInput('horizonYears', h.years);
+                                    flashAndScrollElement('planner-section-trajectory', 'center');
+                                  }
+                                }}
+                                title={`Set planning horizon to ${h.years} years`}
+                              >
                                 <td>
                                   <strong>{h.years}-Year Net Worth</strong>
                                 </td>

@@ -16,15 +16,29 @@ import {
 } from 'recharts';
 import { StockPlanPanel } from '../components/stocks/StockPlanPanel';
 import { StockCompareCard } from '../components/stocks/StockCompareCard';
-import { Briefcase, Check, ChevronDown, ExternalLink, Newspaper, Plus, RefreshCw, Search, Star, X } from 'lucide-react';
+import {
+  ArrowUpRight,
+  Bell,
+  Briefcase,
+  ChevronDown,
+  ExternalLink,
+  Newspaper,
+  Plus,
+  RefreshCw,
+  Search,
+  Star,
+  X,
+} from 'lucide-react';
 import {
   ApiError,
   api,
+  type StockAlertDto,
   type StockBatchQuote,
   type StockChartPoint,
   type StockChartRange,
   type StockDetailsResponse,
   type StockNewsItem,
+  type StockPlanDto,
   type StockQuoteResponse,
   type StockRegion,
   type StockSearchResult,
@@ -44,6 +58,7 @@ import {
 import { useApp } from '../context/AppContext';
 import { formatCurrency, formatDate, formatNumber, formatPct } from '../utils/format';
 import { resolveInstitutionLinks } from '../utils/institutions';
+import { buildInvestmentsHref } from '../utils/navigation';
 import './StocksPage.css';
 
 const REGION_OPTIONS: ReadonlyArray<SegmentedOption<StockRegion>> = [
@@ -66,13 +81,52 @@ const TIME_RANGE_OPTIONS: ReadonlyArray<SegmentedOption<StockChartRange>> = [
   { value: 'ALL', label: 'ALL' },
 ];
 
+const VALID_STOCK_RANGES = new Set<StockChartRange>([
+  '15M',
+  '1H',
+  '1D',
+  '1W',
+  '1M',
+  '3M',
+  '6M',
+  'YTD',
+  '1Y',
+  'ALL',
+]);
+
 const DEFAULT_WATCHLIST = ['AAPL', 'XEQT.TO', 'VFV.TO', 'MSFT', 'NVDA'];
 const WATCHLIST_STORAGE_PREFIX = 'meridian_stock_watchlist_v1_';
 
 type StockTab = 'chart' | 'position' | 'stats' | 'news' | 'plan';
 
-function parseStockTab(raw: string | null): StockTab {
-  return raw === 'position' || raw === 'stats' || raw === 'news' || raw === 'plan' ? raw : 'chart';
+function parseStockTab(raw: string | null): StockTab | null {
+  return raw === 'chart' || raw === 'position' || raw === 'stats' || raw === 'news' || raw === 'plan'
+    ? raw
+    : null;
+}
+
+function parseStockRange(raw: string | null): StockChartRange {
+  const upper = (raw ?? '').trim().toUpperCase() as StockChartRange;
+  return VALID_STOCK_RANGES.has(upper) ? upper : '1Y';
+}
+
+function parseStockRegion(raw: string | null): StockRegion {
+  return raw === 'ca' || raw === 'us' || raw === 'intl' ? raw : 'all';
+}
+
+function parseIsoDateParam(raw: string | null): string {
+  const clean = (raw ?? '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(clean) ? clean : '';
+}
+
+function parseCompareParam(params: URLSearchParams): string[] | undefined {
+  if (!params.has('compare')) return undefined;
+  const raw = (params.get('compare') ?? '').trim();
+  if (!raw || raw.toLowerCase() === 'none') return [];
+  return raw
+    .split(',')
+    .map((s) => s.trim().toUpperCase())
+    .filter(Boolean);
 }
 
 function formatStaleTime(iso: string | undefined): string {
@@ -296,10 +350,12 @@ function computeRangePct(value: number, low: number | null, high: number | null)
 }
 
 export function StocksPage() {
-  const { workspace, refreshKey, notify } = useApp();
+  const { workspace, refreshKey, bumpRefresh, notify } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
   const [investmentAccounts, setInvestmentAccounts] = useState<DashboardAccountSummary[]>([]);
   const [investmentsData, setInvestmentsData] = useState<InvestmentsOverviewResponse | null>(null);
+  const [plansBySymbol, setPlansBySymbol] = useState<Record<string, StockPlanDto>>({});
+  const [alertsBySymbol, setAlertsBySymbol] = useState<Record<string, StockAlertDto[]>>({});
 
   useEffect(() => {
     let cancelled = false;
@@ -335,35 +391,143 @@ export function StocksPage() {
     };
   }, [workspace, refreshKey]);
 
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([api.stocks.plans(), api.stocks.alerts()])
+      .then(([plansRes, alertsRes]) => {
+        if (cancelled) return;
+        const pMap: Record<string, StockPlanDto> = {};
+        for (const p of plansRes.plans) {
+          pMap[p.symbol.trim().toUpperCase()] = p;
+        }
+        const aMap: Record<string, StockAlertDto[]> = {};
+        for (const a of alertsRes.alerts) {
+          const sym = a.symbol.trim().toUpperCase();
+          if (!aMap[sym]) aMap[sym] = [];
+          aMap[sym].push(a);
+        }
+        setPlansBySymbol(pMap);
+        setAlertsBySymbol(aMap);
+      })
+      .catch(() => {
+        // Non-critical plan/alert context; ignore quietly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace, refreshKey]);
+
   const brokerageLinks = useMemo(
     () => resolveInstitutionLinks(investmentAccounts, 'brokerage'),
     [investmentAccounts],
   );
 
-  const initialSymbol = (searchParams.get('symbol') || 'AAPL').trim().toUpperCase();
-  const activeTab = parseStockTab(searchParams.get('tab'));
-  const setActiveTab = useCallback(
-    (tab: StockTab) => {
+  const urlSymbol = (searchParams.get('symbol') || 'AAPL').trim().toUpperCase();
+  const urlTab = parseStockTab(searchParams.get('tab'));
+  const activeTab: StockTab = urlTab ?? 'chart';
+  const range = parseStockRange(searchParams.get('range'));
+  const customFrom = parseIsoDateParam(searchParams.get('from'));
+  const customTo = parseIsoDateParam(searchParams.get('to'));
+  const region = parseStockRegion(searchParams.get('region'));
+  const urlQuery = searchParams.get('q') ?? '';
+  const urlCompare = useMemo(() => parseCompareParam(searchParams), [searchParams]);
+
+  const [activeSymbol, setActiveSymbol] = useState<string>(urlSymbol);
+
+  useEffect(() => {
+    if (urlSymbol && urlSymbol !== activeSymbol) {
+      setActiveSymbol(urlSymbol);
+    }
+  }, [urlSymbol, activeSymbol]);
+
+  const updateUrlParams = useCallback(
+    (mutate: (next: URLSearchParams) => void, replace = true) => {
       setSearchParams(
         (prev) => {
           const next = new URLSearchParams(prev);
-          if (tab === 'chart') next.delete('tab');
-          else next.set('tab', tab);
+          mutate(next);
           return next;
         },
-        { replace: true },
+        replace ? { replace: true } : undefined,
       );
     },
     [setSearchParams],
   );
-  const [activeSymbol, setActiveSymbol] = useState<string>(initialSymbol);
-  const [range, setRange] = useState<StockChartRange>('1Y');
-  const [customFrom, setCustomFrom] = useState<string>('');
-  const [customTo, setCustomTo] = useState<string>('');
+
+  const setActiveTab = useCallback(
+    (tab: StockTab) => {
+      updateUrlParams((next) => {
+        if (tab === 'chart') next.delete('tab');
+        else next.set('tab', tab);
+      });
+    },
+    [updateUrlParams],
+  );
+
+  const setRangeParam = useCallback(
+    (nextRange: StockChartRange, clearCustom = true) => {
+      updateUrlParams((next) => {
+        if (nextRange === '1Y' && !clearCustom) next.delete('range');
+        else if (nextRange === '1Y') next.delete('range');
+        else next.set('range', nextRange);
+        if (clearCustom) {
+          next.delete('from');
+          next.delete('to');
+        }
+      });
+    },
+    [updateUrlParams],
+  );
+
+  const setCustomRangeParams = useCallback(
+    (from: string, to: string) => {
+      updateUrlParams((next) => {
+        if (from) next.set('from', from);
+        else next.delete('from');
+        if (to) next.set('to', to);
+        else next.delete('to');
+        if (from || to) {
+          next.set('range', 'ALL');
+        }
+      });
+    },
+    [updateUrlParams],
+  );
+
+  const setRegionParam = useCallback(
+    (nextRegion: StockRegion) => {
+      updateUrlParams((next) => {
+        if (nextRegion === 'all') next.delete('region');
+        else next.set('region', nextRegion);
+      });
+    },
+    [updateUrlParams],
+  );
+
+  const handleCompareChange = useCallback(
+    (targets: string[]) => {
+      updateUrlParams((next) => {
+        if (targets.length === 0) {
+          next.set('compare', 'none');
+        } else if (targets.length === 1 && targets[0] === '^GSPC') {
+          next.delete('compare');
+        } else {
+          next.set('compare', targets.join(','));
+        }
+      });
+    },
+    [updateUrlParams],
+  );
 
   // Search state
-  const [region, setRegion] = useState<StockRegion>('all');
-  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>(urlQuery);
+  const lastSyncedQueryRef = useRef<string>(urlQuery);
+  useEffect(() => {
+    if (urlQuery !== lastSyncedQueryRef.current) {
+      lastSyncedQueryRef.current = urlQuery;
+      setSearchQuery(urlQuery);
+    }
+  }, [urlQuery]);
   const [searchResults, setSearchResults] = useState<StockSearchResult[]>([]);
   const [searching, setSearching] = useState<boolean>(false);
   const [searchOpen, setSearchOpen] = useState<boolean>(false);
@@ -378,11 +542,54 @@ export function StocksPage() {
   const [refreshing, setRefreshing] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [showAvgCostLine, setShowAvgCostLine] = useState<boolean>(true);
+  const [showTargetBuyLine, setShowTargetBuyLine] = useState<boolean>(true);
+  const [showTargetSellLine, setShowTargetSellLine] = useState<boolean>(true);
+  const [showAlertLines, setShowAlertLines] = useState<boolean>(true);
+  const [creating52wAlert, setCreating52wAlert] = useState<'near_52w_high' | 'near_52w_low' | null>(null);
 
   // Fundamentals & News state
   const [details, setDetails] = useState<StockDetailsResponse | null>(null);
   const [news, setNews] = useState<StockNewsItem[]>([]);
   const [newsLoading, setNewsLoading] = useState<boolean>(false);
+
+  const flashTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (flashTimerRef.current !== null) {
+        window.clearTimeout(flashTimerRef.current);
+      }
+    };
+  }, []);
+
+  const flashPane = useCallback((paneId: string, scroll = true) => {
+    const el = document.getElementById(paneId);
+    if (!el) return;
+    if (scroll) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    el.classList.remove('highlight-flash');
+    void el.offsetWidth;
+    el.classList.add('highlight-flash');
+    if (flashTimerRef.current !== null) {
+      window.clearTimeout(flashTimerRef.current);
+    }
+    flashTimerRef.current = window.setTimeout(() => {
+      el.classList.remove('highlight-flash');
+      flashTimerRef.current = null;
+    }, 2100);
+  }, []);
+
+  const jumpToPane = useCallback(
+    (tab: StockTab) => {
+      setActiveTab(tab);
+      if (typeof window !== 'undefined' && window.innerWidth > 640) {
+        window.requestAnimationFrame(() => {
+          flashPane(`stock-pane-${tab}`, true);
+        });
+      }
+    },
+    [setActiveTab, flashPane],
+  );
 
   // Watchlist & live batch quotes (synced per profile/workspace via server)
   const [watchlist, setWatchlist] = useState<string[]>(() => loadWatchlist(workspace));
@@ -906,19 +1113,43 @@ export function StocksPage() {
       investmentsData.totalPortfolioCad > 0
         ? (marketValueCad / investmentsData.totalPortfolioCad) * 100
         : 0;
-    const accounts = Array.from(new Set(matches.map((h) => h.accountName)));
+    const targetWeightPct = matches.reduce((sum, h) => sum + (h.targetWeight || 0), 0);
+    const weightDriftPct = weightPct - targetWeightPct;
+    const accountMap = new Map<string, { id: string; name: string }>();
+    for (const h of matches) {
+      if (!accountMap.has(h.accountId)) {
+        accountMap.set(h.accountId, { id: h.accountId, name: h.accountName });
+      }
+    }
     return {
       currency: matches[0].currency,
       totalShares,
       totalCostBasis,
       avgCost,
       marketValue,
+      marketValueCad,
       unrealizedGain,
       unrealizedGainPct,
       weightPct,
-      accounts,
+      targetWeightPct,
+      weightDriftPct,
+      accounts: Array.from(accountMap.values()),
     };
   }, [investmentsData, activeSymbol]);
+
+  const activeUpper = activeSymbol.trim().toUpperCase();
+  const activePlan = plansBySymbol[activeUpper] ?? null;
+  const activeAlerts = useMemo(
+    () => alertsBySymbol[activeUpper] ?? [],
+    [alertsBySymbol, activeUpper],
+  );
+  const activePriceAlerts = useMemo(
+    () =>
+      activeAlerts.filter(
+        (a) => !a.triggeredAt && (a.kind === 'above' || a.kind === 'below') && a.threshold > 0,
+      ),
+    [activeAlerts],
+  );
 
   const avgCostLineValue = useMemo(() => {
     if (!ownedPosition || !quote || !showAvgCostLine) return null;
@@ -926,15 +1157,65 @@ export function StocksPage() {
     return ownedPosition.avgCost > 0 ? ownedPosition.avgCost : null;
   }, [ownedPosition, quote, showAvgCostLine]);
 
+  const targetBuyLineValue = useMemo(() => {
+    if (!showTargetBuyLine || !activePlan || activePlan.targetBuy == null || !(activePlan.targetBuy > 0)) {
+      return null;
+    }
+    return activePlan.targetBuy;
+  }, [showTargetBuyLine, activePlan]);
+
+  const targetSellLineValue = useMemo(() => {
+    if (!showTargetSellLine || !activePlan || activePlan.targetSell == null || !(activePlan.targetSell > 0)) {
+      return null;
+    }
+    return activePlan.targetSell;
+  }, [showTargetSellLine, activePlan]);
+
+  const handlePlanChange = useCallback((saved: StockPlanDto) => {
+    const sym = saved.symbol.trim().toUpperCase();
+    setPlansBySymbol((prev) => ({ ...prev, [sym]: saved }));
+  }, []);
+
+  const handleAlertsChange = useCallback(
+    (nextAlerts: StockAlertDto[]) => {
+      const sym = activeSymbol.trim().toUpperCase();
+      setAlertsBySymbol((prev) => ({ ...prev, [sym]: nextAlerts }));
+    },
+    [activeSymbol],
+  );
+
+  const lastDesktopTabKeyRef = useRef<string>('');
+  useEffect(() => {
+    if (!urlTab || urlTab === 'chart') {
+      lastDesktopTabKeyRef.current = '';
+      return;
+    }
+    if (typeof window === 'undefined' || window.innerWidth <= 640) return;
+    if (urlTab === 'position' && !ownedPosition) return;
+    if (urlTab === 'stats' && !quote) return;
+    const key = `${activeSymbol}:${urlTab}`;
+    if (lastDesktopTabKeyRef.current === key) return;
+    const el = document.getElementById(`stock-pane-${urlTab}`);
+    if (!el) return;
+    const timer = window.setTimeout(() => {
+      lastDesktopTabKeyRef.current = key;
+      flashPane(`stock-pane-${urlTab}`, true);
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [urlTab, activeSymbol, ownedPosition, quote, flashPane]);
+
   const selectSymbol = (symbol: string) => {
     const clean = symbol.trim().toUpperCase();
     if (!clean) return;
     setActiveSymbol(clean);
     setSearchOpen(false);
     setSearchQuery('');
-    const next = new URLSearchParams(searchParams);
-    next.set('symbol', clean);
-    setSearchParams(next, { replace: true });
+    lastSyncedQueryRef.current = '';
+    updateUrlParams((next) => {
+      next.set('symbol', clean);
+      next.delete('q');
+      next.delete('tab');
+    }, false);
   };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
@@ -943,6 +1224,35 @@ export function StocksPage() {
       selectSymbol(searchResults[0].symbol);
     } else if (searchQuery.trim()) {
       selectSymbol(searchQuery.trim());
+    }
+  };
+
+  const handleQuick52wAlert = async (alertKind: 'near_52w_high' | 'near_52w_low') => {
+    const exists = activeAlerts.some((a) => !a.triggeredAt && a.kind === alertKind);
+    if (exists) {
+      jumpToPane('plan');
+      return;
+    }
+    setCreating52wAlert(alertKind);
+    try {
+      const created = await api.stocks.createAlert({
+        symbol: activeSymbol,
+        kind: alertKind,
+        threshold: 1,
+      });
+      setAlertsBySymbol((prev) => {
+        const sym = activeSymbol.trim().toUpperCase();
+        return { ...prev, [sym]: [created, ...(prev[sym] ?? [])] };
+      });
+      bumpRefresh();
+      notify(
+        `Alert set: ${activeSymbol} ${alertKind === 'near_52w_high' ? 'near 52W high' : 'near 52W low'}`,
+        'success',
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create 52-week alert', 'error');
+    } finally {
+      setCreating52wAlert(null);
     }
   };
 
@@ -1013,15 +1323,30 @@ export function StocksPage() {
   const yAxis = useMemo(() => {
     if (!quote) return { domain: [0, 100] as [number, number], ticks: [0, 25, 50, 75, 100] };
     const values = quote.points.map((p) => p.close);
+    const minClose = values.length > 0 ? Math.min(...values) : quote.price;
+    const maxClose = values.length > 0 ? Math.max(...values) : quote.price;
+    const pushIfReasonable = (v: number | null) => {
+      if (v !== null && Number.isFinite(v) && v >= minClose * 0.4 && v <= maxClose * 2.2) {
+        values.push(v);
+      }
+    };
     if (avgCostLineValue !== null) {
       values.push(avgCostLineValue);
     }
+    pushIfReasonable(targetBuyLineValue);
+    pushIfReasonable(targetSellLineValue);
+    if (showAlertLines) {
+      for (const a of activePriceAlerts) {
+        pushIfReasonable(a.threshold);
+      }
+    }
     return computeNiceYAxis(values);
-  }, [quote, avgCostLineValue]);
+  }, [quote, avgCostLineValue, targetBuyLineValue, targetSellLineValue, showAlertLines, activePriceAlerts]);
 
   const fundamentalItems = useMemo(() => {
-    if (!quote) return [] as Array<{ label: string; value: string }>;
-    const items: Array<{ label: string; value: string }> = [
+    if (!quote) return [] as Array<{ label: string; value: string; href?: string; title?: string }>;
+    const isOwned = Boolean(ownedPosition);
+    const items: Array<{ label: string; value: string; href?: string; title?: string }> = [
       {
         label: 'Previous Close',
         value: formatPriceWithCurrency(quote.previousClose, quote.currency),
@@ -1061,17 +1386,30 @@ export function StocksPage() {
         value: formatPriceWithCurrency(details.eps, quote.currency),
       });
     }
+    const divHref = isOwned ? buildInvestmentsHref({ tab: 'dividends' }) : undefined;
     if (details?.dividendYield !== null && details?.dividendYield !== undefined) {
-      items.push({ label: 'Dividend Yield', value: `${details.dividendYield.toFixed(2)}%` });
+      items.push({
+        label: 'Dividend Yield',
+        value: `${details.dividendYield.toFixed(2)}%`,
+        href: divHref,
+        title: divHref ? 'Open Dividend Tracker in Investments' : undefined,
+      });
     }
     if (details?.dividendRate !== null && details?.dividendRate !== undefined) {
       items.push({
         label: 'Annual Dividend',
         value: formatPriceWithCurrency(details.dividendRate, quote.currency),
+        href: divHref,
+        title: divHref ? 'Open Dividend Tracker in Investments' : undefined,
       });
     }
     if (details?.exDividendDate) {
-      items.push({ label: 'Ex-Dividend Date', value: formatDate(details.exDividendDate) });
+      items.push({
+        label: 'Ex-Dividend Date',
+        value: formatDate(details.exDividendDate),
+        href: divHref,
+        title: divHref ? 'Open Dividend Tracker in Investments' : undefined,
+      });
     }
     if (details?.beta !== null && details?.beta !== undefined) {
       items.push({ label: 'Beta', value: formatNumber(details.beta, 2) });
@@ -1092,10 +1430,14 @@ export function StocksPage() {
       items.push({
         label: 'Sector',
         value: details.industry ? `${details.sector} · ${details.industry}` : details.sector,
+        href: isOwned
+          ? buildInvestmentsHref({ angle: 'sector', slice: details.sector })
+          : undefined,
+        title: isOwned ? `View ${details.sector} allocation in Investments` : undefined,
       });
     }
     return items;
-  }, [quote, details]);
+  }, [quote, details, ownedPosition]);
 
   const { chartPoints, maxVolume, hasVolumeBars } = useMemo(() => {
     if (!quote) return { chartPoints: [] as Array<StockChartPoint & { isUp: boolean }>, maxVolume: 0, hasVolumeBars: false };
@@ -1170,7 +1512,15 @@ export function StocksPage() {
                   onFocus={() => {
                     if (searchResults.length > 0) setSearchOpen(true);
                   }}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    const nextQ = e.target.value;
+                    lastSyncedQueryRef.current = nextQ;
+                    setSearchQuery(nextQ);
+                    updateUrlParams((next) => {
+                      if (nextQ.trim()) next.set('q', nextQ);
+                      else next.delete('q');
+                    });
+                  }}
                   aria-label="Search stocks or ETFs"
                 />
                 {searchQuery ? (
@@ -1178,9 +1528,13 @@ export function StocksPage() {
                     type="button"
                     className="stocks-search-clear"
                     onClick={() => {
+                      lastSyncedQueryRef.current = '';
                       setSearchQuery('');
                       setSearchResults([]);
                       setSearchOpen(false);
+                      updateUrlParams((next) => {
+                        next.delete('q');
+                      });
                     }}
                     aria-label="Clear search"
                   >
@@ -1310,6 +1664,14 @@ export function StocksPage() {
                         </button>
                       );
                     })}
+                    <Link
+                      to={buildInvestmentsHref()}
+                      className="stocks-my-footer"
+                      onClick={() => setMyStocksOpen(false)}
+                    >
+                      <span>Manage all in Investments</span>
+                      <ArrowUpRight size={13} aria-hidden="true" />
+                    </Link>
                   </div>
                 ) : null}
               </div>
@@ -1320,7 +1682,7 @@ export function StocksPage() {
               ariaLabel="Stock search region"
               options={REGION_OPTIONS}
               value={region}
-              onChange={setRegion}
+              onChange={setRegionParam}
             />
           </div>
 
@@ -1339,6 +1701,13 @@ export function StocksPage() {
                   const heldMatch = investmentsData?.holdings.find(
                     (h) => h.symbol.trim().toUpperCase() === upperSym,
                   );
+                  const watchPlan = plansBySymbol[upperSym];
+                  const watchAlerts = alertsBySymbol[upperSym] ?? [];
+                  const hasPlanTargets = Boolean(
+                    watchPlan && (watchPlan.targetBuy != null || watchPlan.targetSell != null),
+                  );
+                  const firedCount = watchAlerts.filter((a) => Boolean(a.triggeredAt)).length;
+                  const activeCount = watchAlerts.filter((a) => !a.triggeredAt).length;
                   const snap =
                     watchlistQuotes[upperSym] ??
                     (quote && quote.symbol.toUpperCase() === upperSym
@@ -1421,6 +1790,26 @@ export function StocksPage() {
                           ) : (
                             <span className="stocks-watchlist-price text-muted">—</span>
                           )}
+                          {heldMatch || hasPlanTargets || firedCount > 0 || activeCount > 0 ? (
+                            <div className="stocks-watchlist-badges">
+                              {heldMatch ? (
+                                <span className="stocks-watch-badge is-owned">Owned</span>
+                              ) : null}
+                              {hasPlanTargets ? (
+                                <span className="stocks-watch-badge is-plan">Plan</span>
+                              ) : null}
+                              {firedCount > 0 ? (
+                                <span className="stocks-watch-badge is-fired">
+                                  Alert{firedCount > 1 ? ` (${firedCount})` : '!'}
+                                </span>
+                              ) : activeCount > 0 ? (
+                                <span className="stocks-watch-badge is-alert">
+                                  <Bell size={9} aria-hidden="true" />
+                                  <span>{activeCount}</span>
+                                </span>
+                              ) : null}
+                            </div>
+                          ) : null}
                         </button>
                         <button
                           type="button"
@@ -1458,17 +1847,19 @@ export function StocksPage() {
                       type="button"
                       className="stocks-rec-pill-label"
                       onClick={() => selectSymbol(rec.symbol)}
+                      title={`Preview ${rec.symbol} (${rec.reason})`}
                     >
-                      Add {rec.symbol}
+                      {rec.symbol}
                     </button>
                     <button
                       type="button"
-                      className="stocks-rec-pill-check"
+                      className="stocks-rec-pill-add"
                       onClick={() => addToWatchlist(rec.symbol)}
                       aria-label={`Add ${rec.symbol} to watchlist`}
                       title={`Add ${rec.symbol} to watchlist`}
                     >
-                      <Check size={12} strokeWidth={2.5} />
+                      <Plus size={11} strokeWidth={2.5} aria-hidden="true" />
+                      <span>Add</span>
                     </button>
                   </div>
                 ))}
@@ -1503,7 +1894,10 @@ export function StocksPage() {
       </div>
 
       {/* Main Quote & Interactive Drag Chart */}
-      <section className={`card stocks-pane${activeTab === 'chart' || (activeTab === 'position' && !ownedPosition) ? ' is-active-pane' : ''}`}>
+      <section
+        id="stock-pane-chart"
+        className={`card stocks-pane${activeTab === 'chart' || (activeTab === 'position' && !ownedPosition) ? ' is-active-pane' : ''}`}
+      >
         <div className="card-header stocks-chart-header">
           <div>
             <div className="stocks-symbol-row">
@@ -1530,24 +1924,42 @@ export function StocksPage() {
                 <span>{isWatched ? 'Watching' : 'Watch'}</span>
               </button>
               <Link
-                to="/investments"
+                to={buildInvestmentsHref({
+                  action: 'add',
+                  symbol: activeSymbol,
+                  name: quote?.name,
+                  currency: quote?.currency,
+                  price: quote?.price,
+                  sector: details?.sector ?? undefined,
+                })}
                 className="btn btn-ghost btn-sm stocks-add-holding-btn"
-                title={`Manage or add ${activeSymbol} in Investments`}
+                title={
+                  ownedPosition
+                    ? `Add more shares of ${activeSymbol} in Investments`
+                    : `Add ${activeSymbol} holding in Investments`
+                }
               >
                 <Plus size={14} />
-                <span>Add Holding</span>
+                <span>{ownedPosition ? 'Add Shares' : 'Add Holding'}</span>
               </Link>
             </div>
             <p className="card-subtitle">
               {quote?.name ?? 'Loading security details from Yahoo Finance…'}
             </p>
             {quote?.stale ? (
-              <span
-                className="stocks-stale-chip"
-                title="Yahoo Finance is unreachable right now. Showing the last saved data."
+              <button
+                type="button"
+                className="stocks-stale-chip stocks-stale-chip--btn"
+                disabled={refreshing}
+                onClick={() => {
+                  const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
+                  void loadQuote(activeSymbol, range, customRange, true);
+                }}
+                title="Yahoo Finance was unreachable when this cached quote was saved. Click to retry."
               >
-                Stale · as of {formatStaleTime(quote.asOf)}
-              </span>
+                <RefreshCw size={11} className={refreshing ? 'spin' : undefined} aria-hidden="true" />
+                <span>Stale · as of {formatStaleTime(quote.asOf)} · Retry</span>
+              </button>
             ) : null}
 
             {quote && periodChange ? (
@@ -1580,24 +1992,14 @@ export function StocksPage() {
                 ariaLabel="Stock chart time range"
                 options={TIME_RANGE_OPTIONS}
                 value={customFrom || customTo ? ('' as StockChartRange) : range}
-                onChange={(nextRange) => {
-                  setCustomFrom('');
-                  setCustomTo('');
-                  setRange(nextRange);
-                }}
+                onChange={(nextRange) => setRangeParam(nextRange, true)}
               />
               <DateRangePopover
                 variant="primary"
                 fromDate={customFrom}
                 toDate={customTo}
                 ariaLabel="Custom stock date range"
-                onChangeRange={(from, to) => {
-                  setCustomFrom(from);
-                  setCustomTo(to);
-                  if (from || to) {
-                    setRange('ALL');
-                  }
-                }}
+                onChangeRange={setCustomRangeParams}
               />
             </div>
           </div>
@@ -1639,25 +2041,38 @@ export function StocksPage() {
                 <div className="stocks-chart-hint-actions">
                   {ownedPosition && ownedPosition.currency === quote.currency ? (
                     <>
-                      <span className="stocks-holding-pill tabular-nums">
+                      <button
+                        type="button"
+                        className="stocks-holding-pill stocks-holding-pill--btn tabular-nums"
+                        onClick={() => jumpToPane('position')}
+                        title="Jump to Your Position"
+                      >
                         Shares: {formatNumber(ownedPosition.totalShares, ownedPosition.totalShares % 1 === 0 ? 0 : 4)}
-                      </span>
-                      <span className="stocks-holding-pill tabular-nums">
+                      </button>
+                      <button
+                        type="button"
+                        className="stocks-holding-pill stocks-holding-pill--btn tabular-nums"
+                        onClick={() => jumpToPane('position')}
+                        title="Jump to Your Position"
+                      >
                         Invested: {formatPriceWithCurrency(ownedPosition.totalCostBasis, ownedPosition.currency)}
-                      </span>
-                      <span
-                        className={`stocks-holding-pill tabular-nums ${
+                      </button>
+                      <button
+                        type="button"
+                        className={`stocks-holding-pill stocks-holding-pill--btn tabular-nums ${
                           ownedPosition.unrealizedGain > 0
                             ? 'is-gain'
                             : ownedPosition.unrealizedGain < 0
                               ? 'is-loss'
                               : ''
                         }`}
+                        onClick={() => jumpToPane('position')}
+                        title="Jump to Your Position"
                       >
                         P/L: {ownedPosition.unrealizedGain > 0 ? '+' : ''}
                         {formatPriceWithCurrency(ownedPosition.unrealizedGain, ownedPosition.currency)} (
                         {formatPct(ownedPosition.unrealizedGainPct, true, 2)})
-                      </span>
+                      </button>
                       <button
                         type="button"
                         className={`stocks-avg-toggle${showAvgCostLine ? ' is-active' : ''} ${
@@ -1673,6 +2088,36 @@ export function StocksPage() {
                         Avg Cost: {formatPriceWithCurrency(ownedPosition.avgCost, ownedPosition.currency)}
                       </button>
                     </>
+                  ) : null}
+                  {activePlan?.targetBuy != null && activePlan.targetBuy > 0 ? (
+                    <button
+                      type="button"
+                      className={`stocks-avg-toggle stocks-target-toggle is-buy${showTargetBuyLine ? ' is-active' : ''}`}
+                      onClick={() => setShowTargetBuyLine((prev) => !prev)}
+                      aria-pressed={showTargetBuyLine}
+                    >
+                      Buy Target: {formatPriceWithCurrency(activePlan.targetBuy, quote.currency)}
+                    </button>
+                  ) : null}
+                  {activePlan?.targetSell != null && activePlan.targetSell > 0 ? (
+                    <button
+                      type="button"
+                      className={`stocks-avg-toggle stocks-target-toggle is-sell${showTargetSellLine ? ' is-active' : ''}`}
+                      onClick={() => setShowTargetSellLine((prev) => !prev)}
+                      aria-pressed={showTargetSellLine}
+                    >
+                      Sell Target: {formatPriceWithCurrency(activePlan.targetSell, quote.currency)}
+                    </button>
+                  ) : null}
+                  {activePriceAlerts.length > 0 ? (
+                    <button
+                      type="button"
+                      className={`stocks-avg-toggle stocks-target-toggle is-alert${showAlertLines ? ' is-active' : ''}`}
+                      onClick={() => setShowAlertLines((prev) => !prev)}
+                      aria-pressed={showAlertLines}
+                    >
+                      Alerts ({activePriceAlerts.length})
+                    </button>
                   ) : null}
                   <InfoTooltip
                     ariaLabel="About Stock Chart"
@@ -1892,6 +2337,57 @@ export function StocksPage() {
                         }}
                       />
                     ) : null}
+                    {targetBuyLineValue !== null ? (
+                      <ReferenceLine
+                        yAxisId="price"
+                        y={targetBuyLineValue}
+                        stroke="var(--positive)"
+                        strokeDasharray="4 4"
+                        strokeWidth={1.5}
+                        label={{
+                          value: `Buy ${formatPriceWithCurrency(targetBuyLineValue, quote.currency)}`,
+                          position: 'insideBottomRight',
+                          fill: 'var(--positive)',
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      />
+                    ) : null}
+                    {targetSellLineValue !== null ? (
+                      <ReferenceLine
+                        yAxisId="price"
+                        y={targetSellLineValue}
+                        stroke="var(--warning)"
+                        strokeDasharray="4 4"
+                        strokeWidth={1.5}
+                        label={{
+                          value: `Sell ${formatPriceWithCurrency(targetSellLineValue, quote.currency)}`,
+                          position: 'insideTopLeft',
+                          fill: 'var(--warning)',
+                          fontSize: 11,
+                          fontWeight: 600,
+                        }}
+                      />
+                    ) : null}
+                    {showAlertLines
+                      ? activePriceAlerts.map((al) => (
+                          <ReferenceLine
+                            key={al.id}
+                            yAxisId="price"
+                            y={al.threshold}
+                            stroke="var(--benchmark)"
+                            strokeDasharray="2 3"
+                            strokeWidth={1.35}
+                            label={{
+                              value: `Alert ${al.kind === 'above' ? '>' : '<'} ${formatPriceWithCurrency(al.threshold, quote.currency)}`,
+                              position: 'insideBottomLeft',
+                              fill: 'var(--benchmark)',
+                              fontSize: 10,
+                              fontWeight: 600,
+                            }}
+                          />
+                        ))
+                      : null}
                     <Brush
                       dataKey="date"
                       height={22}
@@ -1911,6 +2407,7 @@ export function StocksPage() {
       {/* Portfolio Position Card (only when owned) */}
       {ownedPosition ? (
         <section
+          id="stock-pane-position"
           className={`card stocks-position-card stocks-pane${activeTab === 'position' ? ' is-active-pane' : ''}`}
           aria-label="Your portfolio position"
         >
@@ -1920,23 +2417,40 @@ export function StocksPage() {
               <h2 className="card-title">Your Position</h2>
               <div className="stocks-position-accounts">
                 {ownedPosition.accounts.map((acc) => (
-                  <StatusBadge key={acc} tone="neutral" label={acc} />
+                  <StatusBadge
+                    key={acc.id}
+                    tone="neutral"
+                    label={acc.name}
+                    to={buildInvestmentsHref({ accountId: acc.id, symbol: activeSymbol })}
+                    title={`View ${activeSymbol} in ${acc.name}`}
+                  />
                 ))}
               </div>
             </div>
-            <Link to="/investments" className="btn btn-secondary btn-sm">
+            <Link
+              to={buildInvestmentsHref({ symbol: activeSymbol })}
+              className="btn btn-secondary btn-sm"
+            >
               Manage in Investments
             </Link>
           </div>
           <div className="card-body">
             <div className="stocks-position-grid">
-              <div className="stocks-stat-cell">
+              <Link
+                to={buildInvestmentsHref({ symbol: activeSymbol })}
+                className="stocks-stat-cell stocks-stat-cell--link"
+                title={`View ${activeSymbol} holdings in Investments`}
+              >
                 <span className="stocks-stat-label">Shares</span>
                 <span className="stocks-stat-value tabular-nums">
                   {formatNumber(ownedPosition.totalShares, ownedPosition.totalShares % 1 === 0 ? 0 : 4)}
                 </span>
-              </div>
-              <div className="stocks-stat-cell">
+              </Link>
+              <Link
+                to={buildInvestmentsHref({ tab: 'activity', activitySearch: activeSymbol })}
+                className="stocks-stat-cell stocks-stat-cell--link"
+                title={`View ${activeSymbol} trade activity in Investments`}
+              >
                 <span className="stocks-stat-label">Avg Cost</span>
                 <span className="stocks-stat-value tabular-nums">
                   {ownedPosition.currency === 'CAD' || ownedPosition.currency === 'USD' ? (
@@ -1945,8 +2459,12 @@ export function StocksPage() {
                     formatPriceWithCurrency(ownedPosition.avgCost, ownedPosition.currency)
                   )}
                 </span>
-              </div>
-              <div className="stocks-stat-cell">
+              </Link>
+              <Link
+                to={buildInvestmentsHref({ symbol: activeSymbol })}
+                className="stocks-stat-cell stocks-stat-cell--link"
+                title={`Inspect ${activeSymbol} market value in Investments`}
+              >
                 <span className="stocks-stat-label">Market Value</span>
                 <span className="stocks-stat-value tabular-nums">
                   {ownedPosition.currency === 'CAD' || ownedPosition.currency === 'USD' ? (
@@ -1955,8 +2473,12 @@ export function StocksPage() {
                     formatPriceWithCurrency(ownedPosition.marketValue, ownedPosition.currency)
                   )}
                 </span>
-              </div>
-              <div className="stocks-stat-cell">
+              </Link>
+              <Link
+                to={buildInvestmentsHref({ tab: 'activity', activitySearch: activeSymbol })}
+                className="stocks-stat-cell stocks-stat-cell--link"
+                title={`View ${activeSymbol} gain & activity history`}
+              >
                 <span className="stocks-stat-label">Unrealized G/L</span>
                 <span
                   className={`stocks-stat-value tabular-nums ${
@@ -1967,13 +2489,23 @@ export function StocksPage() {
                   {formatPriceWithCurrency(ownedPosition.unrealizedGain, ownedPosition.currency)} (
                   {formatPct(ownedPosition.unrealizedGainPct, true, 2)})
                 </span>
-              </div>
-              <div className="stocks-stat-cell">
+              </Link>
+              <Link
+                to={buildInvestmentsHref({ section: 'rebalance', symbol: activeSymbol })}
+                className="stocks-stat-cell stocks-stat-cell--link"
+                title={`Rebalance ${activeSymbol} target weight`}
+              >
                 <span className="stocks-stat-label">Portfolio Weight</span>
                 <span className="stocks-stat-value tabular-nums">
                   {ownedPosition.weightPct.toFixed(1)}%
                 </span>
-              </div>
+                {ownedPosition.targetWeightPct > 0 ? (
+                  <span className="stocks-stat-sub tabular-nums">
+                    Target {ownedPosition.targetWeightPct.toFixed(1)}% ·{' '}
+                    {formatPct(ownedPosition.weightDriftPct, true, 1)} drift
+                  </span>
+                ) : null}
+              </Link>
             </div>
           </div>
         </section>
@@ -1982,6 +2514,7 @@ export function StocksPage() {
       {/* Key Stats & Fundamentals */}
       {quote ? (
         <section
+          id="stock-pane-stats"
           className={`card stocks-pane${activeTab === 'stats' ? ' is-active-pane' : ''}`}
           aria-label="Key stats and fundamentals"
         >
@@ -2005,6 +2538,12 @@ export function StocksPage() {
                   quote.fiftyTwoWeekHigh && quote.fiftyTwoWeekHigh > 0
                     ? ((quote.price - quote.fiftyTwoWeekHigh) / quote.fiftyTwoWeekHigh) * 100
                     : null;
+                const hasNear52wLow = activeAlerts.some(
+                  (a) => !a.triggeredAt && a.kind === 'near_52w_low',
+                );
+                const hasNear52wHigh = activeAlerts.some(
+                  (a) => !a.triggeredAt && a.kind === 'near_52w_high',
+                );
                 return (
                   <>
                     <div className="stocks-range-bar-card">
@@ -2056,6 +2595,32 @@ export function StocksPage() {
                           />
                         ) : null}
                       </div>
+                      {quote.fiftyTwoWeekLow !== null && quote.fiftyTwoWeekHigh !== null ? (
+                        <div className="stocks-52w-actions">
+                          <button
+                            type="button"
+                            className={`inline-jump-link${hasNear52wLow ? ' is-active' : ''}`}
+                            disabled={creating52wAlert === 'near_52w_low'}
+                            onClick={() => void handleQuick52wAlert('near_52w_low')}
+                          >
+                            <Bell size={11} aria-hidden="true" />
+                            <span>
+                              {hasNear52wLow ? '52W Low Alert On' : 'Alert near 52W Low'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`inline-jump-link${hasNear52wHigh ? ' is-active' : ''}`}
+                            disabled={creating52wAlert === 'near_52w_high'}
+                            onClick={() => void handleQuick52wAlert('near_52w_high')}
+                          >
+                            <Bell size={11} aria-hidden="true" />
+                            <span>
+                              {hasNear52wHigh ? '52W High Alert On' : 'Alert near 52W High'}
+                            </span>
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   </>
                 );
@@ -2064,12 +2629,26 @@ export function StocksPage() {
 
             {/* Clean 2-Column Fundamentals Grid */}
             <div className="stocks-fundamentals-grid">
-              {fundamentalItems.map((item) => (
-                <div key={item.label} className="stocks-fundamental-row">
-                  <span className="stocks-fundamental-label">{item.label}</span>
-                  <span className="stocks-fundamental-value tabular-nums">{item.value}</span>
-                </div>
-              ))}
+              {fundamentalItems.map((item) =>
+                item.href ? (
+                  <Link
+                    key={item.label}
+                    to={item.href}
+                    className="stocks-fundamental-row stocks-fundamental-row--link"
+                    title={item.title}
+                  >
+                    <span className="stocks-fundamental-label">{item.label}</span>
+                    <span className="stocks-fundamental-value tabular-nums">
+                      {item.value} <ArrowUpRight size={12} className="stocks-fundamental-arrow" aria-hidden="true" />
+                    </span>
+                  </Link>
+                ) : (
+                  <div key={item.label} className="stocks-fundamental-row">
+                    <span className="stocks-fundamental-label">{item.label}</span>
+                    <span className="stocks-fundamental-value tabular-nums">{item.value}</span>
+                  </div>
+                ),
+              )}
             </div>
           </div>
         </section>
@@ -2077,22 +2656,42 @@ export function StocksPage() {
 
       {/* Benchmark comparison (Chart tab) */}
       <div className={`stocks-pane${activeTab === 'chart' ? ' is-active-pane' : ''}`}>
-        <StockCompareCard symbol={activeSymbol} range={range} />
+        <StockCompareCard
+          symbol={activeSymbol}
+          range={range}
+          customFrom={customFrom || undefined}
+          customTo={customTo || undefined}
+          watchlist={watchlist}
+          ownedSymbols={myHoldingsList.map((h) => h.symbol)}
+          initialCompare={urlCompare}
+          onCompareChange={handleCompareChange}
+        />
       </div>
 
       {/* My Plan + Alerts */}
       <section
+        id="stock-pane-plan"
         className={`card stocks-pane${activeTab === 'plan' ? ' is-active-pane' : ''}`}
         aria-label="My plan and alerts"
       >
         <div className="card-header stocks-section-header">
           <h2 className="card-title">My Plan · {activeSymbol}</h2>
         </div>
-        <StockPlanPanel symbol={activeSymbol} price={quote?.price ?? null} />
+        <StockPlanPanel
+          symbol={activeSymbol}
+          price={quote?.price ?? null}
+          currency={quote?.currency}
+          securityName={quote?.name}
+          sector={details?.sector}
+          isOwned={Boolean(ownedPosition)}
+          onPlanChange={handlePlanChange}
+          onAlertsChange={handleAlertsChange}
+        />
       </section>
 
       {/* Latest News Headlines */}
       <section
+        id="stock-pane-news"
         className={`card stocks-pane${activeTab === 'news' ? ' is-active-pane' : ''}`}
         aria-label="Latest news"
       >

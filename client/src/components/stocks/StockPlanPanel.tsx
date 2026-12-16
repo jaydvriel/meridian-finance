@@ -1,6 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Bell, RotateCcw, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Bell, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import { api, type StockAlertDto, type StockAlertKind, type StockPlanDto } from '../../api/client';
+import { useOptionalApp } from '../../context/AppContext';
+import { formatCurrency, formatNumber } from '../../utils/format';
+import { buildInvestmentsHref } from '../../utils/navigation';
 
 const KIND_LABELS: Record<StockAlertKind, string> = {
   above: 'Price above',
@@ -11,21 +15,45 @@ const KIND_LABELS: Record<StockAlertKind, string> = {
 };
 const PRESET_TAGS = ['Core', 'Dividend', 'Speculative'];
 
-function alertText(a: StockAlertDto): string {
+function formatAlertPrice(val: number, currency?: string): string {
+  const code = (currency || 'USD').toUpperCase();
+  if (code === 'CAD' || code === 'USD') {
+    return formatCurrency(val, code);
+  }
+  return `${formatNumber(val, 2)} ${code}`;
+}
+
+function alertText(a: StockAlertDto, currency?: string): string {
   if (a.kind === 'near_52w_high' || a.kind === 'near_52w_low') return KIND_LABELS[a.kind];
   if (a.kind === 'move_pct') return `Daily move over ${a.threshold}%`;
-  return `${KIND_LABELS[a.kind]} ${a.threshold}`;
+  return `${KIND_LABELS[a.kind]} ${formatAlertPrice(a.threshold, currency)}`;
+}
+
+export interface StockPlanPanelProps {
+  symbol: string;
+  price: number | null;
+  currency?: string;
+  securityName?: string;
+  sector?: string | null;
+  isOwned?: boolean;
+  onPlanChange?: (plan: StockPlanDto) => void;
+  onAlertsChange?: (alerts: StockAlertDto[]) => void;
 }
 
 export function StockPlanPanel({
   symbol,
   price,
+  currency,
+  securityName,
+  sector,
+  isOwned = false,
   onPlanChange,
-}: {
-  symbol: string;
-  price: number | null;
-  onPlanChange?: (plan: StockPlanDto) => void;
-}) {
+  onAlertsChange,
+}: StockPlanPanelProps) {
+  const app = useOptionalApp();
+  const workspace = app?.workspace ?? 'demo';
+  const refreshKey = app?.refreshKey ?? 0;
+
   const [plan, setPlan] = useState<StockPlanDto | null>(null);
   const [buy, setBuy] = useState('');
   const [sell, setSell] = useState('');
@@ -36,20 +64,27 @@ export function StockPlanPanel({
   const [kind, setKind] = useState<StockAlertKind>('above');
   const [threshold, setThreshold] = useState('');
   const [msg, setMsg] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
 
   const load = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     try {
       const [p, a] = await Promise.all([api.stocks.plan(symbol), api.stocks.alerts(symbol)]);
+      if (seq !== loadSeqRef.current) return;
       setPlan(p);
       setBuy(p.targetBuy != null ? String(p.targetBuy) : '');
       setSell(p.targetSell != null ? String(p.targetSell) : '');
       setThesis(p.thesis);
       setTags(p.tags);
       setAlerts(a.alerts);
+      onPlanChange?.(p);
+      onAlertsChange?.(a.alerts);
     } catch {
-      setMsg('Could not load plan.');
+      if (seq === loadSeqRef.current) {
+        setMsg('Could not load plan.');
+      }
     }
-  }, [symbol]);
+  }, [symbol, workspace, refreshKey, onPlanChange, onAlertsChange]);
 
   useEffect(() => {
     setMsg(null);
@@ -69,6 +104,7 @@ export function StockPlanPanel({
       const saved = await api.stocks.savePlan(symbol, { targetBuy: tb, targetSell: ts, thesis, tags });
       setPlan(saved);
       onPlanChange?.(saved);
+      app?.bumpRefresh();
       setMsg('Saved.');
     } catch {
       setMsg('Save failed.');
@@ -94,30 +130,165 @@ export function StockPlanPanel({
       setThreshold('');
       setMsg(null);
       await load();
+      app?.bumpRefresh();
     } catch {
       setMsg('Could not create alert.');
     }
   };
 
+  const createTargetAlert = async (targetKind: 'below' | 'above', rawVal: string) => {
+    const t = num(rawVal);
+    if (t === null || !(t > 0)) {
+      setMsg(
+        targetKind === 'below'
+          ? 'Enter a positive Target buy price first.'
+          : 'Enter a positive Target sell price first.',
+      );
+      return;
+    }
+    const alreadyExists = alerts.some(
+      (a) => !a.triggeredAt && a.kind === targetKind && Math.abs(a.threshold - t) < 0.001,
+    );
+    if (alreadyExists) {
+      setMsg(`Active alert already set at ${formatAlertPrice(t, currency)}.`);
+      return;
+    }
+    try {
+      await api.stocks.createAlert({ symbol, kind: targetKind, threshold: t });
+      setMsg(
+        `Created ${targetKind === 'below' ? 'buy' : 'sell'} alert at ${formatAlertPrice(t, currency)}.`,
+      );
+      await load();
+      app?.bumpRefresh();
+      app?.notify(
+        `Alert set: ${symbol} ${targetKind === 'below' ? 'below' : 'above'} ${formatAlertPrice(t, currency)}`,
+        'success',
+      );
+    } catch {
+      setMsg('Could not create alert.');
+    }
+  };
+
+  const handleRearmAlert = async (id: string) => {
+    try {
+      await api.stocks.rearmAlert(id);
+      await load();
+      app?.bumpRefresh();
+    } catch {
+      setMsg('Could not re-arm alert.');
+    }
+  };
+
+  const handleDeleteAlert = async (id: string) => {
+    try {
+      await api.stocks.deleteAlert(id);
+      await load();
+      app?.bumpRefresh();
+    } catch {
+      setMsg('Could not delete alert.');
+    }
+  };
+
+  const buyTargetVal = num(buy);
+  const sellTargetVal = num(sell);
+  const hasBuyAlert =
+    buyTargetVal !== null &&
+    buyTargetVal > 0 &&
+    alerts.some((a) => !a.triggeredAt && a.kind === 'below' && Math.abs(a.threshold - buyTargetVal) < 0.001);
+  const hasSellAlert =
+    sellTargetVal !== null &&
+    sellTargetVal > 0 &&
+    alerts.some((a) => !a.triggeredAt && a.kind === 'above' && Math.abs(a.threshold - sellTargetVal) < 0.001);
+
+  const addHoldingHref = buildInvestmentsHref({
+    action: 'add',
+    symbol,
+    name: securityName,
+    currency,
+    price: price ?? undefined,
+    sector: sector ?? undefined,
+  });
+
   return (
     <div className="stocks-plan">
       <div className="stocks-plan-grid">
-        <label>
-          <span className="stocks-plan-label">Target buy</span>
-          <input className="input" inputMode="decimal" value={buy} onChange={(e) => setBuy(e.target.value)} placeholder={price ? price.toFixed(2) : ''} />
-        </label>
-        <label>
-          <span className="stocks-plan-label">Target sell</span>
-          <input className="input" inputMode="decimal" value={sell} onChange={(e) => setSell(e.target.value)} />
-        </label>
+        <div className="stocks-plan-field">
+          <label htmlFor={`plan-buy-${symbol}`} className="stocks-plan-label">
+            Target buy {currency ? `(${currency})` : ''}
+          </label>
+          <div className="stocks-plan-target-row">
+            <input
+              id={`plan-buy-${symbol}`}
+              className="input"
+              inputMode="decimal"
+              value={buy}
+              onChange={(e) => setBuy(e.target.value)}
+              placeholder={price ? price.toFixed(2) : ''}
+            />
+            <button
+              type="button"
+              className={`btn btn-sm ${hasBuyAlert ? 'btn-secondary' : 'btn-ghost'} stocks-plan-alert-quick`}
+              disabled={!(buyTargetVal !== null && buyTargetVal > 0) || hasBuyAlert}
+              onClick={() => void createTargetAlert('below', buy)}
+              title={
+                hasBuyAlert
+                  ? 'Buy price alert is already active'
+                  : 'Create price-below alert at Target Buy'
+              }
+            >
+              <Bell size={12} aria-hidden="true" />
+              <span>{hasBuyAlert ? 'Alert On' : 'Create Alert'}</span>
+            </button>
+          </div>
+        </div>
+        <div className="stocks-plan-field">
+          <label htmlFor={`plan-sell-${symbol}`} className="stocks-plan-label">
+            Target sell {currency ? `(${currency})` : ''}
+          </label>
+          <div className="stocks-plan-target-row">
+            <input
+              id={`plan-sell-${symbol}`}
+              className="input"
+              inputMode="decimal"
+              value={sell}
+              onChange={(e) => setSell(e.target.value)}
+            />
+            <button
+              type="button"
+              className={`btn btn-sm ${hasSellAlert ? 'btn-secondary' : 'btn-ghost'} stocks-plan-alert-quick`}
+              disabled={!(sellTargetVal !== null && sellTargetVal > 0) || hasSellAlert}
+              onClick={() => void createTargetAlert('above', sell)}
+              title={
+                hasSellAlert
+                  ? 'Sell price alert is already active'
+                  : 'Create price-above alert at Target Sell'
+              }
+            >
+              <Bell size={12} aria-hidden="true" />
+              <span>{hasSellAlert ? 'Alert On' : 'Create Alert'}</span>
+            </button>
+          </div>
+        </div>
       </div>
       <label>
         <span className="stocks-plan-label">Thesis</span>
-        <textarea className="input stocks-plan-thesis" rows={4} maxLength={2000} value={thesis} onChange={(e) => setThesis(e.target.value)} placeholder="Why do you own / watch this?" />
+        <textarea
+          className="input stocks-plan-thesis"
+          rows={4}
+          maxLength={2000}
+          value={thesis}
+          onChange={(e) => setThesis(e.target.value)}
+          placeholder="Why do you own / watch this?"
+        />
       </label>
       <div className="stocks-plan-tags">
         {tags.map((t) => (
-          <button key={t} type="button" className="stocks-tag is-on" onClick={() => setTags(tags.filter((x) => x !== t))}>
+          <button
+            key={t}
+            type="button"
+            className="stocks-tag is-on"
+            onClick={() => setTags(tags.filter((x) => x !== t))}
+          >
             {t} ×
           </button>
         ))}
@@ -131,35 +302,74 @@ export function StockPlanPanel({
           value={tagInput}
           maxLength={24}
           placeholder="Custom tag"
+          aria-label="Custom plan tag"
           onChange={(e) => setTagInput(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') addTag(tagInput);
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              addTag(tagInput);
+            }
           }}
         />
       </div>
-      <button type="button" className="btn btn-primary btn-sm" onClick={() => void save()}>
-        Save plan
-      </button>
-      {plan?.updatedAt ? <span className="stocks-plan-hint"> Updated {new Date(plan.updatedAt).toLocaleDateString()}</span> : null}
+      <div className="row-sm row-wrap">
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => void save()}>
+          Save plan
+        </button>
+        {plan?.updatedAt ? (
+          <span className="stocks-plan-hint">
+            Updated {new Date(plan.updatedAt).toLocaleDateString()}
+          </span>
+        ) : null}
+      </div>
 
       <h3 className="stocks-plan-subtitle">
-        <Bell size={14} aria-hidden="true" /> Alerts <span className="stocks-plan-hint">(in-app, checked every 5 min)</span>
+        <Bell size={14} aria-hidden="true" /> Alerts{' '}
+        <span className="stocks-plan-hint">(in-app, checked every 5 min)</span>
       </h3>
       <ul className="stocks-alert-list">
         {alerts.length === 0 ? <li className="stocks-plan-hint">No alerts for {symbol}.</li> : null}
         {alerts.map((a) => (
           <li key={a.id} className={`stocks-alert-row${a.triggeredAt ? ' is-fired' : ''}`}>
-            <div>
-              <strong>{alertText(a)}</strong>
-              {a.triggeredAt ? <div className="stocks-plan-hint">Fired: {a.triggeredDetail}</div> : null}
+            <div className="stocks-alert-main">
+              <strong>{alertText(a, currency)}</strong>
+              {a.triggeredAt ? (
+                <div className="stocks-plan-hint">Fired: {a.triggeredDetail}</div>
+              ) : null}
             </div>
             <div className="stocks-alert-actions">
+              <Link
+                to={
+                  isOwned
+                    ? buildInvestmentsHref(
+                        a.triggeredAt ? { section: 'rebalance', symbol } : { symbol },
+                      )
+                    : addHoldingHref
+                }
+                className="btn btn-ghost btn-sm stocks-alert-action-link"
+                title={isOwned ? `Open ${symbol} in Investments` : `Add ${symbol} holding`}
+              >
+                {!isOwned ? <Plus size={12} aria-hidden="true" /> : null}
+                <span>{isOwned ? 'Open in Investments' : 'Add Holding'}</span>
+              </Link>
               {a.triggeredAt ? (
-                <button type="button" className="btn btn-ghost btn-sm" aria-label="Re-arm alert" onClick={() => void api.stocks.rearmAlert(a.id).then(load)}>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-sm"
+                  aria-label="Re-arm alert"
+                  title="Re-arm alert"
+                  onClick={() => void handleRearmAlert(a.id)}
+                >
                   <RotateCcw size={14} />
                 </button>
               ) : null}
-              <button type="button" className="btn btn-ghost btn-sm" aria-label="Delete alert" onClick={() => void api.stocks.deleteAlert(a.id).then(load)}>
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                aria-label="Delete alert"
+                title="Delete alert"
+                onClick={() => void handleDeleteAlert(a.id)}
+              >
                 <Trash2 size={14} />
               </button>
             </div>
@@ -167,21 +377,39 @@ export function StockPlanPanel({
         ))}
       </ul>
       <div className="stocks-plan-grid">
-        <select className="input" value={kind} onChange={(e) => setKind(e.target.value as StockAlertKind)}>
+        <select
+          className="input"
+          aria-label="Alert condition"
+          value={kind}
+          onChange={(e) => setKind(e.target.value as StockAlertKind)}
+        >
           {(Object.keys(KIND_LABELS) as StockAlertKind[]).map((k) => (
-            <option key={k} value={k}>{KIND_LABELS[k]}</option>
+            <option key={k} value={k}>
+              {KIND_LABELS[k]}
+            </option>
           ))}
         </select>
         {kind === 'near_52w_high' || kind === 'near_52w_low' ? (
           <span className="stocks-plan-hint">Within 2% of the level</span>
         ) : (
-          <input className="input" inputMode="decimal" value={threshold} onChange={(e) => setThreshold(e.target.value)} placeholder={kind === 'move_pct' ? '5' : price ? price.toFixed(2) : 'Price'} />
+          <input
+            className="input"
+            inputMode="decimal"
+            aria-label="Alert threshold"
+            value={threshold}
+            onChange={(e) => setThreshold(e.target.value)}
+            placeholder={kind === 'move_pct' ? '5' : price ? price.toFixed(2) : 'Price'}
+          />
         )}
       </div>
       <button type="button" className="btn btn-secondary btn-sm" onClick={() => void addAlert()}>
         Add alert
       </button>
-      {msg ? <p className="stocks-plan-hint" role="status">{msg}</p> : null}
+      {msg ? (
+        <p className="stocks-plan-hint" role="status">
+          {msg}
+        </p>
+      ) : null}
     </div>
   );
 }

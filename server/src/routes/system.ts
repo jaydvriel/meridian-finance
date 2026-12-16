@@ -41,15 +41,27 @@ import { createSessionToken, hashPin, verifyPin, verifySessionToken } from '../s
 import { getEffectiveFxRate } from '../services/marketDataService.js';
 import { backfillReviewColumns } from '../db/schema.js';
 import { getDriveBackupStatus, runDriveBackupNow } from '../services/autoBackup.js';
+import {
+  listUnifiedRooms,
+  resolveFhsaEligibility,
+  toContributionRoomResponse,
+} from '../services/contributionRooms.js';
+import { resolveBudgetMonthAndAsOf } from './budget.js';
+import { mapTransactionRow } from './transactions.js';
+import { computeMonthlyBudgetSummary, resolveBudgetSplit } from '@shared/analytics/budget';
+import { findPossibleDuplicates } from '@shared/analytics/duplicates';
 import type {
   Account,
   BackupPayload,
   BudgetCategory,
+  BudgetSplitConfig,
   CategorizationRule,
   Holding,
   InvestmentActivity,
   PlanningScenario,
   PortfolioSnapshot,
+  PostRetirementConfig,
+  ProvinceCode,
   RecurringItem,
   RegisteredRoom,
   SalaryDeduction,
@@ -57,6 +69,7 @@ import type {
   SavingsGoal,
   ThemeMode,
   Transaction,
+  TransactionAuditTag,
   TransactionBucket,
   Workspace,
 } from '@shared/types/finance';
@@ -115,6 +128,83 @@ export function upsertSetting(db: DatabaseSync, key: string, value: string): voi
 
 export function getLocalIsoDate(date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Toronto' }).format(date);
+}
+
+const PROVINCE_CODES = [
+  'AB',
+  'BC',
+  'MB',
+  'NB',
+  'NL',
+  'NS',
+  'NT',
+  'NU',
+  'ON',
+  'PE',
+  'QC',
+  'SK',
+  'YT',
+] as const;
+
+const provinceSchema = z.enum(PROVINCE_CODES);
+
+function parseProvinceCode(raw: unknown): ProvinceCode | null {
+  if (typeof raw !== 'string') return null;
+  const upper = raw.trim().toUpperCase();
+  const parsed = provinceSchema.safeParse(upper);
+  return parsed.success ? parsed.data : null;
+}
+
+export function readBudgetSplit(db: DatabaseSync, workspace: Workspace): BudgetSplitConfig {
+  const raw = readSetting(db, `budget_split:${workspace}`);
+  if (!raw) return resolveBudgetSplit(null);
+  try {
+    const parsed = JSON.parse(raw) as Partial<BudgetSplitConfig> & {
+      split?: Partial<BudgetSplitConfig>;
+    };
+    return resolveBudgetSplit(parsed.split ?? parsed);
+  } catch {
+    return resolveBudgetSplit(null);
+  }
+}
+
+export function resolveWorkspaceProvince(
+  db: DatabaseSync,
+  workspace: Workspace,
+  user?: AuthenticatedUser | null,
+): ProvinceCode {
+  const settingVal = parseProvinceCode(readSetting(db, `province:${workspace}`));
+  if (settingVal) return settingVal;
+
+  let userProv: ProvinceCode | null = null;
+  if (user && workspace !== 'demo') {
+    const row = normalizeRow<{ province: string }>(
+      db.prepare(`SELECT province FROM users WHERE id = ?`).get(user.id) as
+        | Record<string, unknown>
+        | undefined,
+    );
+    userProv = parseProvinceCode(row?.province);
+    if (userProv && userProv !== 'QC') return userProv;
+  }
+
+  const salaryRow = normalizeRow<{ province: string }>(
+    db
+      .prepare(
+        `SELECT province FROM salary_profiles WHERE workspace = ? ORDER BY updated_at DESC LIMIT 1`,
+      )
+      .get(workspace) as Record<string, unknown> | undefined,
+  );
+  return parseProvinceCode(salaryRow?.province) ?? userProv ?? 'QC';
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function subtractDaysIso(isoDate: string, days: number): string {
+  return addDaysIso(isoDate, -days);
 }
 
 function parseTransports(raw: unknown): AuthenticatorTransport[] | undefined {
@@ -258,6 +348,14 @@ export function buildSystemStatus(
       : readSetting(db, 'active_workspace') === 'live'
         ? 'live'
         : 'demo';
+  const activeInternalWs: Workspace = demoGuest
+    ? 'demo'
+    : resolvedUser
+      ? activeWorkspace === 'demo'
+        ? 'demo'
+        : userLiveWorkspace(resolvedUser.id)
+      : activeWorkspace;
+
   const rawTheme = resolvedUser
     ? (readSetting(db, `theme_mode_${resolvedUser.id}`) ?? resolvedUser.theme)
     : readSetting(db, 'theme');
@@ -295,6 +393,26 @@ export function buildSystemStatus(
   const fhsaSettingKey = resolvedUser ? `fhsa_eligible_${resolvedUser.id}` : 'fhsa_eligible';
   const fhsaEligible = readSetting(db, fhsaSettingKey) === '1';
 
+  let extraFields: Partial<SystemStatusResponse> = {};
+  if (!pinLocked) {
+    const province = resolveWorkspaceProvince(db, activeInternalWs, resolvedUser);
+    const budgetSplit = readBudgetSplit(db, activeInternalWs);
+    const pendingRow = normalizeRow<{ c: number }>(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM transactions
+           WHERE workspace = ? AND review_state = 'pending' AND is_transfer = 0 AND bucket != 'transfer'`,
+        )
+        .get(activeInternalWs) as Record<string, unknown> | undefined,
+    );
+    extraFields = {
+      province,
+      budgetSplit,
+      pendingReviewCount: Number(pendingRow?.c ?? 0),
+    };
+  }
+
   return {
     activeWorkspace,
     theme,
@@ -312,6 +430,7 @@ export function buildSystemStatus(
     fxSource,
     fxOverride,
     fhsaEligible,
+    ...extraFields,
     trustedUserIds: getTrustedDeviceUserIds(req),
     demoGuest,
   };
@@ -368,17 +487,49 @@ function clearSessionCookie(req: Request, res: Response): void {
   });
 }
 
-function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPayload {
+type ExtendedBackupPayload = BackupPayload & {
+  stockWatchlist?: string[] | null;
+  savedTransactionViews?: Array<{
+    id: string;
+    name: string;
+    filters: Record<string, string | boolean | undefined>;
+  }>;
+};
+
+function exportWorkspaceBackup(
+  db: DatabaseSync,
+  workspace: Workspace,
+  user?: AuthenticatedUser | null,
+): ExtendedBackupPayload {
   const publicWorkspace = toPublicWorkspace(workspace);
-  const theme: ThemeMode = readSetting(db, 'theme') === 'dark' ? 'dark' : 'light';
-  const privacyBlur = readSetting(db, 'privacy_blur') === '1';
-  const fxOverrideRaw = readSetting(db, 'fx_override');
-  const fxOverrideNum =
-    fxOverrideRaw && fxOverrideRaw !== 'null' ? Number(fxOverrideRaw) : null;
-  const fxOverride =
-    fxOverrideNum !== null && Number.isFinite(fxOverrideNum) && fxOverrideNum > 0
-      ? fxOverrideNum
-      : null;
+  const rawTheme = user
+    ? (readSetting(db, `theme_mode_${user.id}`) ?? user.theme)
+    : readSetting(db, 'theme');
+  const theme: ThemeMode =
+    rawTheme === 'dark' ? 'dark' : rawTheme === 'auto' ? 'auto' : 'light';
+  const privacyBlur = user
+    ? user.privacyBlur
+    : readSetting(db, 'privacy_blur') === '1';
+  let fxOverride: number | null = null;
+  if (user) {
+    fxOverride =
+      user.fxOverride !== null && Number.isFinite(user.fxOverride) && user.fxOverride > 0
+        ? user.fxOverride
+        : null;
+  } else {
+    const fxOverrideRaw = readSetting(db, 'fx_override');
+    const fxOverrideNum =
+      fxOverrideRaw && fxOverrideRaw !== 'null' ? Number(fxOverrideRaw) : null;
+    fxOverride =
+      fxOverrideNum !== null && Number.isFinite(fxOverrideNum) && fxOverrideNum > 0
+        ? fxOverrideNum
+        : null;
+  }
+  const fhsaSettingKey = user ? `fhsa_eligible_${user.id}` : 'fhsa_eligible';
+  const rawFhsa = readSetting(db, fhsaSettingKey);
+  const fhsaEligible = rawFhsa !== null ? rawFhsa === '1' : undefined;
+  const province = resolveWorkspaceProvince(db, workspace, user);
+  const budgetSplit = readBudgetSplit(db, workspace);
 
   const accounts = normalizeRows<Record<string, unknown>>(
     db.prepare(`SELECT * FROM accounts WHERE workspace = ? ORDER BY created_at ASC, id ASC`).all(workspace) as Record<
@@ -429,6 +580,16 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       amountCad: Number(r.amount_cad),
       category: String(r.category),
       bucket: r.bucket as Transaction['bucket'],
+      auditTag:
+        r.audit_tag === 'remove' || r.audit_tag === 'review' || r.audit_tag === 'okay'
+          ? (r.audit_tag as TransactionAuditTag)
+          : null,
+      displayMerchant: r.display_merchant ? String(r.display_merchant) : null,
+      reviewState:
+        r.review_state === 'pending' || r.review_state === 'done'
+          ? (r.review_state as 'pending' | 'done')
+          : null,
+      duplicateDismissed: Boolean(r.duplicate_dismissed),
       isTransfer: Boolean(r.is_transfer),
       transferPairId: r.transfer_pair_id ? String(r.transfer_pair_id) : null,
       isRecurring: Boolean(r.is_recurring),
@@ -537,6 +698,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       workspace: publicWorkspace,
       name: String(r.name),
       bucket: r.bucket as BudgetCategory['bucket'],
+      parentId: r.parent_id ? String(r.parent_id) : null,
       monthlyLimit: Number(r.monthly_limit),
       color: String(r.color),
       sortOrder: Number(r.sort_order),
@@ -544,6 +706,22 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       updatedAt: String(r.updated_at),
     }),
   );
+
+  const budgetCategoryLimits = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(
+        `SELECT category_id, month, monthly_limit, updated_at
+         FROM budget_category_limits
+         WHERE workspace = ?
+         ORDER BY month ASC, category_id ASC`,
+      )
+      .all(workspace) as Record<string, unknown>[],
+  ).map((r) => ({
+    categoryId: String(r.category_id),
+    month: String(r.month),
+    monthlyLimit: Number(r.monthly_limit),
+    updatedAt: String(r.updated_at),
+  }));
 
   const categorizationRules = normalizeRows<Record<string, unknown>>(
     db
@@ -604,6 +782,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       monthlyContribution: Number(r.monthly_contribution),
       targetDate: r.target_date ? String(r.target_date) : null,
       linkedAccountId: r.linked_account_id ? String(r.linked_account_id) : null,
+      autoSyncBalance: Boolean(r.auto_sync_balance),
       priority: Number(r.priority),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
@@ -624,6 +803,7 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       carryForwardRoom: Number(r.carry_forward_room),
       ytdContributions: Number(r.ytd_contributions),
       ytdWithdrawals: Number(r.ytd_withdrawals),
+      ytdMode: r.ytd_mode === 'manual' ? 'manual' : 'auto',
       notes: r.notes ? String(r.notes) : null,
       updatedAt: String(r.updated_at),
     }),
@@ -655,12 +835,108 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       tfsaAnnualContribution: Number(r.tfsa_annual_contribution),
       rrspAnnualContribution: Number(r.rrsp_annual_contribution),
       fhsaAnnualContribution: Number(r.fhsa_annual_contribution),
+      safeWithdrawalRatePct:
+        r.safe_withdrawal_rate_pct === null || r.safe_withdrawal_rate_pct === undefined
+          ? 4
+          : Number(r.safe_withdrawal_rate_pct),
+      annualRetirementSpending:
+        r.annual_retirement_spending === null || r.annual_retirement_spending === undefined
+          ? null
+          : Number(r.annual_retirement_spending),
       retirementAge: r.retirement_age === null || r.retirement_age === undefined ? null : Number(r.retirement_age),
       currentAge: r.current_age === null || r.current_age === undefined ? null : Number(r.current_age),
       createdAt: String(r.created_at),
       updatedAt: String(r.updated_at),
     }),
   );
+
+  let postRetirementConfig: PostRetirementConfig | null = null;
+  const rawPostRet = readSetting(db, `post_retirement:${workspace}`);
+  if (rawPostRet) {
+    try {
+      const parsed = JSON.parse(rawPostRet) as PostRetirementConfig;
+      if (parsed && typeof parsed === 'object' && 'inputs' in parsed) {
+        postRetirementConfig = parsed;
+      }
+    } catch {
+      postRetirementConfig = null;
+    }
+  }
+
+  const stockPlans = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(`SELECT symbol, target_buy, target_sell, thesis, tags, updated_at FROM stock_plans WHERE workspace = ? ORDER BY symbol ASC`)
+      .all(workspace) as Record<string, unknown>[],
+  ).map((r) => {
+    let tags: string[] = [];
+    try {
+      const parsed = JSON.parse(String(r.tags || '[]')) as unknown;
+      if (Array.isArray(parsed)) {
+        tags = parsed.filter((t): t is string => typeof t === 'string');
+      }
+    } catch {
+      tags = [];
+    }
+    return {
+      symbol: String(r.symbol),
+      targetBuy: r.target_buy === null || r.target_buy === undefined ? null : Number(r.target_buy),
+      targetSell: r.target_sell === null || r.target_sell === undefined ? null : Number(r.target_sell),
+      thesis: String(r.thesis ?? ''),
+      tags,
+      updatedAt: String(r.updated_at),
+    };
+  });
+
+  const stockAlerts = normalizeRows<Record<string, unknown>>(
+    db
+      .prepare(
+        `SELECT id, symbol, kind, threshold, triggered_at, triggered_detail, created_at
+         FROM stock_alerts
+         WHERE workspace = ?
+         ORDER BY created_at ASC, id ASC`,
+      )
+      .all(workspace) as Record<string, unknown>[],
+  ).map((r) => ({
+    id: String(r.id),
+    symbol: String(r.symbol),
+    kind: String(r.kind),
+    threshold: Number(r.threshold),
+    triggeredAt: r.triggered_at ? String(r.triggered_at) : null,
+    triggeredDetail: r.triggered_detail ? String(r.triggered_detail) : null,
+    createdAt: String(r.created_at),
+  }));
+
+  let stockWatchlist: string[] | null | undefined;
+  const rawWatchlist = readSetting(db, `stock_watchlist_${workspace}`);
+  if (rawWatchlist) {
+    try {
+      const parsed = JSON.parse(rawWatchlist) as unknown;
+      if (Array.isArray(parsed)) {
+        stockWatchlist = parsed.filter((s): s is string => typeof s === 'string');
+      }
+    } catch {
+      // Ignore malformed watchlist
+    }
+  }
+
+  let savedTransactionViews:
+    | Array<{ id: string; name: string; filters: Record<string, string | boolean | undefined> }>
+    | undefined;
+  const rawViews = readSetting(db, `tx_saved_views_${workspace}`);
+  if (rawViews) {
+    try {
+      const parsed = JSON.parse(rawViews) as unknown;
+      if (Array.isArray(parsed)) {
+        savedTransactionViews = parsed as Array<{
+          id: string;
+          name: string;
+          filters: Record<string, string | boolean | undefined>;
+        }>;
+      }
+    } catch {
+      // Ignore malformed views
+    }
+  }
 
   return {
     version: 1,
@@ -670,6 +946,9 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
       theme,
       privacyBlur,
       fxOverride,
+      ...(fhsaEligible !== undefined ? { fhsaEligible } : {}),
+      province,
+      budgetSplit,
     },
     accounts,
     transactions,
@@ -678,11 +957,17 @@ function exportWorkspaceBackup(db: DatabaseSync, workspace: Workspace): BackupPa
     portfolioSnapshots,
     salaryProfiles,
     budgetCategories,
+    budgetCategoryLimits,
     categorizationRules,
     recurringItems,
     savingsGoals,
     registeredRooms,
     planningScenarios,
+    postRetirementConfig,
+    stockPlans,
+    stockAlerts,
+    ...(stockWatchlist !== undefined ? { stockWatchlist } : {}),
+    ...(savedTransactionViews !== undefined ? { savedTransactionViews } : {}),
   };
 }
 
@@ -697,9 +982,18 @@ const backupPayloadSchema = z.object({
   workspace: workspaceSchema,
   preferences: z
     .object({
-      theme: z.enum(['light', 'dark']),
+      theme: z.enum(['light', 'dark', 'auto']),
       privacyBlur: z.boolean(),
       fxOverride: z.number().positive().nullable(),
+      fhsaEligible: z.boolean().optional(),
+      province: provinceSchema.optional(),
+      budgetSplit: z
+        .object({
+          needs: z.number(),
+          wants: z.number(),
+          savings: z.number(),
+        })
+        .optional(),
     })
     .optional(),
   accounts: z
@@ -756,6 +1050,10 @@ const backupPayloadSchema = z.object({
         amountCad: z.number(),
         category: z.string(),
         bucket: bucketSchema,
+        auditTag: z.enum(['remove', 'review', 'okay']).nullable().optional(),
+        displayMerchant: z.string().nullable().optional(),
+        reviewState: z.enum(['pending', 'done']).nullable().optional(),
+        duplicateDismissed: z.boolean().optional().default(false),
         isTransfer: z.boolean().optional().default(false),
         transferPairId: z.string().nullable().optional().default(null),
         isRecurring: z.boolean().optional().default(false),
@@ -855,6 +1153,7 @@ const backupPayloadSchema = z.object({
         workspace: workspaceSchema.optional(),
         name: z.string(),
         bucket: bucketSchema,
+        parentId: z.string().nullable().optional().default(null),
         monthlyLimit: z.number(),
         color: z.string(),
         sortOrder: z.number().optional().default(0),
@@ -862,6 +1161,17 @@ const backupPayloadSchema = z.object({
         updatedAt: z.string(),
       }),
     )
+    .default([]),
+  budgetCategoryLimits: z
+    .array(
+      z.object({
+        categoryId: z.string().min(1),
+        month: z.string().min(4),
+        monthlyLimit: z.number(),
+        updatedAt: z.string(),
+      }),
+    )
+    .optional()
     .default([]),
   categorizationRules: z
     .array(
@@ -913,6 +1223,7 @@ const backupPayloadSchema = z.object({
         monthlyContribution: z.number().optional().default(0),
         targetDate: z.string().nullable().optional().default(null),
         linkedAccountId: z.string().nullable().optional().default(null),
+        autoSyncBalance: z.boolean().optional().default(false),
         priority: z.number().optional().default(1),
         createdAt: z.string(),
         updatedAt: z.string(),
@@ -930,6 +1241,7 @@ const backupPayloadSchema = z.object({
         carryForwardRoom: z.number().optional().default(0),
         ytdContributions: z.number().optional().default(0),
         ytdWithdrawals: z.number().optional().default(0),
+        ytdMode: z.enum(['auto', 'manual']).optional().default('auto'),
         notes: z.string().nullable().optional().default(null),
         updatedAt: z.string(),
       }),
@@ -958,6 +1270,8 @@ const backupPayloadSchema = z.object({
         tfsaAnnualContribution: z.number().optional().default(0),
         rrspAnnualContribution: z.number().optional().default(0),
         fhsaAnnualContribution: z.number().optional().default(0),
+        safeWithdrawalRatePct: z.number().optional().default(4),
+        annualRetirementSpending: z.number().nullable().optional().default(null),
         retirementAge: z.number().int().nullable().optional().default(null),
         currentAge: z.number().int().nullable().optional().default(null),
         createdAt: z.string(),
@@ -965,6 +1279,49 @@ const backupPayloadSchema = z.object({
       }),
     )
     .default([]),
+  postRetirementConfig: z
+    .custom<PostRetirementConfig>(
+      (val) => Boolean(val && typeof val === 'object' && 'inputs' in val),
+    )
+    .nullable()
+    .optional(),
+  stockPlans: z
+    .array(
+      z.object({
+        symbol: z.string().min(1),
+        targetBuy: z.number().nullable().optional().default(null),
+        targetSell: z.number().nullable().optional().default(null),
+        thesis: z.string().optional().default(''),
+        tags: z.array(z.string()).optional().default([]),
+        updatedAt: z.string(),
+      }),
+    )
+    .optional()
+    .default([]),
+  stockAlerts: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        symbol: z.string().min(1),
+        kind: z.enum(['above', 'below', 'move_pct', 'near_52w_high', 'near_52w_low']),
+        threshold: z.number(),
+        triggeredAt: z.string().nullable().optional().default(null),
+        triggeredDetail: z.string().nullable().optional().default(null),
+        createdAt: z.string(),
+      }),
+    )
+    .optional()
+    .default([]),
+  stockWatchlist: z.array(z.string()).nullable().optional(),
+  savedTransactionViews: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        name: z.string().min(1),
+        filters: z.record(z.string(), z.union([z.string(), z.boolean(), z.undefined()])),
+      }),
+    )
+    .optional(),
 });
 
 function pickSafeRowId(
@@ -993,12 +1350,11 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
   router.get('/alerts', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const { month: currentMonth, asOfDate } = resolveBudgetMonthAndAsOf(db, workspace);
     const now = new Date();
-    const todayIso = now.toISOString().slice(0, 10);
-    const currentMonth = todayIso.slice(0, 7);
-    const sevenDaysLater = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000)
-      .toISOString()
-      .slice(0, 10);
+    const sevenDaysLater = addDaysIso(asOfDate, 7);
     const alerts: AlertItem[] = [];
 
     // 1. Bank/brokerage connections needing re-auth or in error state
@@ -1022,52 +1378,78 @@ export function createSystemRouter(db: DatabaseSync): Router {
         id: `sync:${conn.id}`,
         severity: conn.status === 'needs_reauth' ? 'warning' : 'danger',
         category: 'sync',
+        entityType: 'connection',
+        entityId: conn.id,
         title:
           conn.status === 'needs_reauth'
             ? `${conn.institution_name} needs re-authentication`
             : `${conn.institution_name} sync error`,
         detail: conn.last_error || 'Reconnect your institution to resume syncing.',
-        href: '/accounts?tab=sync',
+        href: `/accounts?tab=sync&connectionId=${encodeURIComponent(conn.id)}`,
       });
     }
 
-    // 2. Budget categories >= 90% utilized this month
-    const categories = normalizeRows<{
-      id: string;
-      name: string;
-      monthly_limit: number;
-    }>(
+    // 2. Budget categories >= 90% utilized this month (with monthly overrides, parent_id rollups & signed net spend)
+    const baseCategories = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT id, name, monthly_limit
-           FROM budget_categories
-           WHERE workspace = ? AND monthly_limit > 0
-             AND bucket NOT IN ('income', 'transfer')
-           ORDER BY sort_order ASC, name ASC`,
+          `SELECT * FROM budget_categories WHERE workspace = ? ORDER BY sort_order ASC, name ASC`,
         )
         .all(workspace) as Record<string, unknown>[],
+    ).map(
+      (r): BudgetCategory => ({
+        id: String(r.id),
+        workspace: r.workspace as Workspace,
+        name: String(r.name),
+        bucket: r.bucket as TransactionBucket,
+        parentId: r.parent_id ? String(r.parent_id) : null,
+        monthlyLimit: Number(r.monthly_limit),
+        color: String(r.color),
+        sortOrder: Number(r.sort_order),
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      }),
     );
-    const spendingRows = normalizeRows<{ category: string; spent: number }>(
+
+    const limitOverrides = normalizeRows<{ category_id: string; monthly_limit: number }>(
       db
         .prepare(
-          `SELECT LOWER(category) AS category, SUM(ABS(amount_cad)) AS spent
-           FROM transactions
-           WHERE workspace = ?
-             AND date LIKE ?
-             AND amount_cad < 0
-             AND is_transfer = 0
-             AND bucket != 'transfer'
-           GROUP BY LOWER(category)`,
+          `SELECT category_id, monthly_limit
+           FROM budget_category_limits
+           WHERE workspace = ? AND month = ?`,
         )
-        .all(workspace, `${currentMonth}-%`) as Record<string, unknown>[],
+        .all(workspace, currentMonth) as Record<string, unknown>[],
     );
-    const spentByCat = new Map<string, number>();
-    for (const row of spendingRows) {
-      spentByCat.set(String(row.category), Number(row.spent) || 0);
+    const limitByCatId = new Map<string, number>();
+    for (const row of limitOverrides) {
+      limitByCatId.set(String(row.category_id), Number(row.monthly_limit) || 0);
     }
-    for (const cat of categories) {
-      const limit = Number(cat.monthly_limit);
-      const spent = spentByCat.get(cat.name.toLowerCase()) ?? 0;
+    const effectiveCategories = baseCategories.map((cat) => {
+      const ov = limitByCatId.get(cat.id);
+      return ov !== undefined ? { ...cat, monthlyLimit: ov } : cat;
+    });
+
+    const monthTxs = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM transactions WHERE workspace = ? AND date LIKE ?`)
+        .all(workspace, `${currentMonth}-%`) as Record<string, unknown>[],
+    ).map(mapTransactionRow);
+
+    const budgetSplit = readBudgetSplit(db, workspace);
+    const budgetSummary = computeMonthlyBudgetSummary(
+      monthTxs,
+      effectiveCategories,
+      currentMonth,
+      asOfDate,
+      budgetSplit,
+    );
+
+    for (const cat of budgetSummary.categories) {
+      if (cat.monthlyLimit <= 0 || cat.bucket === 'income' || cat.bucket === 'transfer') {
+        continue;
+      }
+      const limit = Number(cat.monthlyLimit);
+      const spent = Number(cat.spentCad);
       const pct = limit > 0 ? (spent / limit) * 100 : 0;
       if (pct >= 90) {
         const over = pct > 100;
@@ -1075,16 +1457,18 @@ export function createSystemRouter(db: DatabaseSync): Router {
           id: `budget:${cat.id}`,
           severity: over ? 'danger' : 'warning',
           category: 'budget',
+          entityType: 'budget',
+          entityId: cat.id,
           title: over
             ? `${cat.name} is over budget (${Math.round(pct)}%)`
             : `${cat.name} is at ${Math.round(pct)}% of budget`,
           detail: `$${spent.toFixed(0)} spent of $${limit.toFixed(0)} monthly limit.`,
-          href: '/budget',
+          href: `/budget?tab=categories&month=${currentMonth}&categoryId=${encodeURIComponent(cat.id)}`,
         });
       }
     }
 
-    // 3. Upcoming or overdue recurring bills (within 7 days)
+    // 3. Upcoming or overdue recurring bills (within 7 days of workspace as-of date)
     const dueBills = normalizeRows<{
       id: string;
       name: string;
@@ -1103,11 +1487,11 @@ export function createSystemRouter(db: DatabaseSync): Router {
         )
         .all(workspace, sevenDaysLater) as Record<string, unknown>[],
     );
-    const todayMs = Date.parse(`${todayIso}T00:00:00Z`);
+    const asOfMs = Date.parse(`${asOfDate}T00:00:00Z`);
     for (const bill of dueBills) {
       const dueMs = Date.parse(`${bill.next_due_date}T00:00:00Z`);
       const diffDays = Number.isFinite(dueMs)
-        ? Math.round((dueMs - todayMs) / (24 * 60 * 60 * 1000))
+        ? Math.round((dueMs - asOfMs) / (24 * 60 * 60 * 1000))
         : 0;
       const isOverdue = diffDays < 0;
       const whenLabel = isOverdue
@@ -1119,9 +1503,11 @@ export function createSystemRouter(db: DatabaseSync): Router {
         id: `bill:${bill.id}`,
         severity: isOverdue ? 'danger' : 'warning',
         category: 'bill',
+        entityType: 'bill',
+        entityId: bill.id,
         title: `${bill.name} · ${whenLabel}`,
         detail: `$${Math.abs(Number(bill.amount)).toFixed(2)} scheduled for ${bill.next_due_date}.`,
-        href: '/budget',
+        href: `/budget?tab=bills&billId=${encodeURIComponent(bill.id)}`,
       });
     }
 
@@ -1129,11 +1515,12 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const firedStockAlerts = normalizeRows<{
       id: string;
       symbol: string;
+      triggered_at: string | null;
       triggered_detail: string | null;
     }>(
       db
         .prepare(
-          `SELECT id, symbol, triggered_detail
+          `SELECT id, symbol, triggered_at, triggered_detail
            FROM stock_alerts
            WHERE workspace = ? AND triggered_at IS NOT NULL
            ORDER BY triggered_at DESC`,
@@ -1145,10 +1532,119 @@ export function createSystemRouter(db: DatabaseSync): Router {
         id: `stock:${fired.id}`,
         severity: 'info',
         category: 'stock',
+        entityType: 'stock',
+        entityId: fired.id,
+        triggeredAt: fired.triggered_at,
         title: `${fired.symbol} price alert`,
         detail: fired.triggered_detail || 'Your alert condition was met.',
-        href: `/stocks?symbol=${encodeURIComponent(fired.symbol)}`,
+        href: `/stocks?symbol=${encodeURIComponent(fired.symbol)}&tab=plan`,
       });
+    }
+
+    // 5. Pending transaction review queue
+    const pendingReviewRow = normalizeRow<{ c: number }>(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM transactions
+           WHERE workspace = ? AND review_state = 'pending' AND is_transfer = 0 AND bucket != 'transfer'`,
+        )
+        .get(workspace) as Record<string, unknown> | undefined,
+    );
+    const pendingReviewCount = Number(pendingReviewRow?.c ?? 0);
+    if (pendingReviewCount > 0) {
+      alerts.push({
+        id: 'review:pending',
+        severity: 'info',
+        category: 'review',
+        entityType: 'review',
+        title: `${pendingReviewCount} transaction${pendingReviewCount === 1 ? '' : 's'} to review`,
+        detail: 'Uncategorized transactions are waiting in your review queue.',
+        href: '/transactions?review=1',
+      });
+    }
+
+    // 6. Possible duplicate transactions
+    const dupSince = subtractDaysIso(asOfDate, 365);
+    const dupRows = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(
+          `SELECT * FROM transactions
+           WHERE workspace = ? AND is_transfer = 0 AND bucket != 'transfer' AND date >= ?
+           ORDER BY date DESC, id DESC`,
+        )
+        .all(workspace, dupSince) as Record<string, unknown>[],
+    ).map(mapTransactionRow);
+    const dupPairsCount = findPossibleDuplicates(dupRows).length;
+    if (dupPairsCount > 0) {
+      alerts.push({
+        id: 'duplicates:possible',
+        severity: 'warning',
+        category: 'duplicates',
+        entityType: 'duplicates',
+        title: `${dupPairsCount} possible duplicate pair${dupPairsCount === 1 ? '' : 's'}`,
+        detail: 'Review potential duplicate transactions and dismiss or remove copies.',
+        href: '/transactions?duplicates=1',
+      });
+    }
+
+    // 7. Over-contributed CRA registered room
+    const fhsaSettingKey = user ? `fhsa_eligible_${user.id}` : 'fhsa_eligible';
+    const fhsaRaw = readSetting(db, fhsaSettingKey);
+    const roomFhsaEligible = fhsaRaw === null ? true : resolveFhsaEligibility(db, user?.id);
+    const unifiedRooms = listUnifiedRooms(db, workspace, {
+      fhsaEligible: roomFhsaEligible,
+      fxRate,
+    });
+    const roomSummary = toContributionRoomResponse(unifiedRooms);
+    for (const bucket of roomSummary.buckets) {
+      if (bucket.remainingRoom < 0) {
+        const overAmt = Math.abs(bucket.remainingRoom);
+        alerts.push({
+          id: `room:${bucket.accountType}`,
+          severity: 'danger',
+          category: 'room',
+          entityType: 'room',
+          entityId: bucket.accountType,
+          title: `${bucket.label} over-contributed by $${overAmt.toFixed(0)}`,
+          detail: `$${bucket.ytdContributed.toFixed(0)} contributed vs $${bucket.totalRoom.toFixed(0)} available ${roomSummary.taxYear} room.`,
+          href: `/investments?tab=contribution&accountType=${bucket.accountType}`,
+        });
+      }
+    }
+
+    // 8. External drive auto-backup disconnected or stale (never expose server paths to demo guests)
+    if (!isDemoGuestSession(req)) {
+      const driveStatus = getDriveBackupStatus();
+      if (driveStatus.configured) {
+        if (!driveStatus.driveMounted) {
+          alerts.push({
+            id: 'backup:drive',
+            severity: 'warning',
+            category: 'backup',
+            entityType: 'backup',
+            title: 'External backup drive not connected',
+            detail: `Configured backup folder (${driveStatus.backupDir}) is currently unavailable.`,
+            href: '/settings?section=drive',
+          });
+        } else {
+          const lastMs = driveStatus.lastBackupAt ? Date.parse(driveStatus.lastBackupAt) : Number.NaN;
+          const staleMs = 26 * 60 * 60 * 1000;
+          if (!Number.isFinite(lastMs) || Date.now() - lastMs > staleMs) {
+            alerts.push({
+              id: 'backup:drive',
+              severity: 'warning',
+              category: 'backup',
+              entityType: 'backup',
+              title: 'External drive backup is overdue',
+              detail: driveStatus.lastBackupAt
+                ? `Last snapshot was saved on ${driveStatus.lastBackupAt.slice(0, 10)}.`
+                : 'No backup snapshot has been saved to the mounted drive yet.',
+              href: '/settings?section=drive',
+            });
+          }
+        }
+      }
     }
 
     const severityOrder = { danger: 0, warning: 1, info: 2 };
@@ -1195,9 +1691,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
     if (!user) {
       throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to view the shared household.');
     }
-    const monthParam = typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
-      ? req.query.month
-      : new Date().toISOString().slice(0, 7);
+    const monthParam =
+      typeof req.query.month === 'string' && /^\d{4}-\d{2}$/.test(req.query.month)
+        ? req.query.month
+        : getLocalIsoDate().slice(0, 7);
 
     const selfRow = normalizeRow<{ household_opt_in: number }>(
       db
@@ -1218,7 +1715,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       return;
     }
 
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, user.fxOverride).rate;
     const optedInUsers = normalizeRows<{
       id: string;
       username: string;
@@ -1234,11 +1731,30 @@ export function createSystemRouter(db: DatabaseSync): Router {
         .all() as Record<string, unknown>[],
     );
 
+    const selfWs = userLiveWorkspace(user.id);
+    const selfCategories = normalizeRows<{ id: string; name: string }>(
+      db
+        .prepare(`SELECT id, name FROM budget_categories WHERE workspace = ?`)
+        .all(selfWs) as Record<string, unknown>[],
+    );
+    const selfCategoryIdByKey = new Map<string, string>();
+    for (const c of selfCategories) {
+      selfCategoryIdByKey.set(c.name.trim().toLowerCase(), c.id);
+    }
+
     const round2 = (n: number) => Math.round(n * 100) / 100;
     const members: HouseholdMemberSummary[] = [];
     const catMap = new Map<
       string,
-      { name: string; bucket: TransactionBucket; spentCad: number; budgetedCad: number; members: Set<string> }
+      {
+        name: string;
+        categoryId: string | null;
+        bucket: TransactionBucket;
+        spentCad: number;
+        selfSpentCad: number;
+        budgetedCad: number;
+        members: Set<string>;
+      }
     >();
 
     let totalAssets = 0;
@@ -1249,14 +1765,16 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
     for (const member of optedInUsers) {
       const ws = `u:${member.id}:live`;
+      const isSelf = member.id === user.id;
       const accounts = normalizeRows<{
+        id: string;
         account_class: string;
         currency: string;
         balance: number;
       }>(
         db
           .prepare(
-            `SELECT account_class, currency, balance
+            `SELECT id, account_class, currency, balance
              FROM accounts
              WHERE workspace = ? AND is_hidden = 0`,
           )
@@ -1270,9 +1788,33 @@ export function createSystemRouter(db: DatabaseSync): Router {
         const valCad = (Number(acc.balance) || 0) * mult;
         if (acc.account_class === 'credit' || acc.account_class === 'liability') {
           liabilitiesCad += Math.abs(valCad);
-        } else {
+        } else if (valCad >= 0) {
           assetsCad += valCad;
+        } else {
+          liabilitiesCad += Math.abs(valCad);
         }
+      }
+
+      const holdingRows = normalizeRows<{
+        quantity: number;
+        currency: string;
+        effective_price: number;
+      }>(
+        db
+          .prepare(
+            `SELECT h.quantity, h.currency, COALESCE(q.price, h.avg_cost) AS effective_price
+             FROM holdings h
+             INNER JOIN accounts a ON a.id = h.account_id
+             LEFT JOIN market_quotes q ON UPPER(q.symbol) = UPPER(h.symbol)
+             WHERE h.workspace = ? AND a.workspace = ? AND a.is_hidden = 0`,
+          )
+          .all(ws, ws) as Record<string, unknown>[],
+      );
+      for (const h of holdingRows) {
+        const qty = Number(h.quantity) || 0;
+        const price = Number(h.effective_price) || 0;
+        const mult = h.currency === 'USD' ? fxRate : 1;
+        assetsCad += qty * price * mult;
       }
 
       const flowRows = normalizeRows<{
@@ -1286,8 +1828,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
             `SELECT
                category,
                bucket,
-               SUM(CASE WHEN amount_cad > 0 THEN amount_cad ELSE 0 END) AS inflow,
-               SUM(CASE WHEN amount_cad < 0 THEN ABS(amount_cad) ELSE 0 END) AS outflow
+               SUM(CASE WHEN bucket = 'income' AND amount_cad > 0 THEN amount_cad ELSE 0 END) AS inflow,
+               SUM(CASE WHEN bucket != 'income' THEN -amount_cad ELSE 0 END) AS outflow
              FROM transactions
              WHERE workspace = ?
                AND date LIKE ?
@@ -1301,20 +1843,25 @@ export function createSystemRouter(db: DatabaseSync): Router {
       let monthlyIncomeCad = 0;
       let monthlySpentCad = 0;
       for (const row of flowRows) {
-        const inflow = Number(row.inflow) || 0;
-        const outflow = Number(row.outflow) || 0;
+        const inflow = Math.max(0, Number(row.inflow) || 0);
+        const outflow = Math.max(0, Number(row.outflow) || 0);
         monthlyIncomeCad += inflow;
         monthlySpentCad += outflow;
         if (outflow > 0) {
-          const key = String(row.category).toLowerCase();
+          const key = String(row.category).trim().toLowerCase();
           const entry = catMap.get(key) ?? {
             name: String(row.category),
+            categoryId: selfCategoryIdByKey.get(key) ?? null,
             bucket: row.bucket,
             spentCad: 0,
+            selfSpentCad: 0,
             budgetedCad: 0,
             members: new Set<string>(),
           };
           entry.spentCad += outflow;
+          if (isSelf) {
+            entry.selfSpentCad += outflow;
+          }
           entry.members.add(member.id);
           catMap.set(key, entry);
         }
@@ -1327,24 +1874,28 @@ export function createSystemRouter(db: DatabaseSync): Router {
       }>(
         db
           .prepare(
-            `SELECT name, bucket, monthly_limit
-             FROM budget_categories
-             WHERE workspace = ?
-               AND monthly_limit > 0
-               AND bucket NOT IN ('income', 'transfer')`,
+            `SELECT bc.name, bc.bucket, COALESCE(bcl.monthly_limit, bc.monthly_limit) AS monthly_limit
+             FROM budget_categories bc
+             LEFT JOIN budget_category_limits bcl
+               ON bcl.workspace = bc.workspace AND bcl.category_id = bc.id AND bcl.month = ?
+             WHERE bc.workspace = ?
+               AND COALESCE(bcl.monthly_limit, bc.monthly_limit) > 0
+               AND bc.bucket NOT IN ('income', 'transfer')`,
           )
-          .all(ws) as Record<string, unknown>[],
+          .all(monthParam, ws) as Record<string, unknown>[],
       );
 
       let monthlyBudgetLimitCad = 0;
       for (const cat of budgetRows) {
         const limit = Number(cat.monthly_limit) || 0;
         monthlyBudgetLimitCad += limit;
-        const key = String(cat.name).toLowerCase();
+        const key = String(cat.name).trim().toLowerCase();
         const entry = catMap.get(key) ?? {
           name: String(cat.name),
+          categoryId: selfCategoryIdByKey.get(key) ?? null,
           bucket: cat.bucket,
           spentCad: 0,
+          selfSpentCad: 0,
           budgetedCad: 0,
           members: new Set<string>(),
         };
@@ -1382,8 +1933,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const categoryTotals: HouseholdCategorySummary[] = Array.from(catMap.values())
       .map((c) => ({
         name: c.name,
+        categoryId: c.categoryId,
         bucket: c.bucket,
         spentCad: round2(c.spentCad),
+        selfSpentCad: round2(c.selfSpentCad),
         budgetedCad: round2(c.budgetedCad),
         memberCount: c.members.size,
       }))
@@ -1442,32 +1995,52 @@ export function createSystemRouter(db: DatabaseSync): Router {
         privacyBlur: z.boolean().optional(),
         fxOverride: z.number().positive().max(100).nullable().optional(),
         fhsaEligible: z.boolean().optional(),
+        province: provinceSchema.optional(),
       })
       .parse(req.body);
 
+    const activeWs = resolveWorkspace(db, req);
+    const nowIso = new Date().toISOString();
     const user = getAuthenticatedUser(req, db);
     if (user) {
       const nextDbTheme: 'light' | 'dark' =
         body.theme === 'light' || body.theme === 'dark' ? body.theme : user.theme;
       const nextBlur = body.privacyBlur ?? user.privacyBlur;
       const nextFx = body.fxOverride !== undefined ? body.fxOverride : user.fxOverride;
-      db.prepare(
-        `UPDATE users
-         SET theme = ?, privacy_blur = ?, fx_override = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(nextDbTheme, nextBlur ? 1 : 0, nextFx, new Date().toISOString(), user.id);
+      runInTransaction(db, () => {
+        if (body.province !== undefined && activeWs !== 'demo') {
+          db.prepare(
+            `UPDATE users
+             SET theme = ?, privacy_blur = ?, fx_override = ?, province = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(nextDbTheme, nextBlur ? 1 : 0, nextFx, body.province, nowIso, user.id);
+        } else {
+          db.prepare(
+            `UPDATE users
+             SET theme = ?, privacy_blur = ?, fx_override = ?, updated_at = ?
+             WHERE id = ?`,
+          ).run(nextDbTheme, nextBlur ? 1 : 0, nextFx, nowIso, user.id);
+        }
 
-      if (body.theme !== undefined) {
-        upsertSetting(db, `theme_mode_${user.id}`, body.theme);
-      }
+        if (body.theme !== undefined) {
+          upsertSetting(db, `theme_mode_${user.id}`, body.theme);
+        }
 
-      if (body.fhsaEligible !== undefined) {
-        upsertSetting(db, `fhsa_eligible_${user.id}`, body.fhsaEligible ? '1' : '0');
-        db.prepare(
-          `UPDATE accounts SET is_hidden = ?, updated_at = ?
-           WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
-        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString(), userLiveWorkspace(user.id));
-      }
+        if (body.fhsaEligible !== undefined) {
+          upsertSetting(db, `fhsa_eligible_${user.id}`, body.fhsaEligible ? '1' : '0');
+          db.prepare(
+            `UPDATE accounts SET is_hidden = ?, updated_at = ?
+             WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
+          ).run(body.fhsaEligible ? 0 : 1, nowIso, activeWs);
+        }
+
+        if (body.province !== undefined) {
+          upsertSetting(db, `province:${activeWs}`, body.province);
+          db.prepare(
+            `UPDATE salary_profiles SET province = ?, updated_at = ? WHERE workspace = ?`,
+          ).run(body.province, nowIso, activeWs);
+        }
+      });
 
       const updatedUser: AuthenticatedUser = {
         ...user,
@@ -1490,12 +2063,17 @@ export function createSystemRouter(db: DatabaseSync): Router {
         upsertSetting(db, 'fx_override', body.fxOverride === null ? 'null' : String(body.fxOverride));
       }
       if (body.fhsaEligible !== undefined) {
-        const ws = resolveWorkspace(db, req);
         upsertSetting(db, 'fhsa_eligible', body.fhsaEligible ? '1' : '0');
         db.prepare(
           `UPDATE accounts SET is_hidden = ?, updated_at = ?
            WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
-        ).run(body.fhsaEligible ? 0 : 1, new Date().toISOString(), ws);
+        ).run(body.fhsaEligible ? 0 : 1, nowIso, activeWs);
+      }
+      if (body.province !== undefined) {
+        upsertSetting(db, `province:${activeWs}`, body.province);
+        db.prepare(
+          `UPDATE salary_profiles SET province = ?, updated_at = ? WHERE workspace = ?`,
+        ).run(body.province, nowIso, activeWs);
       }
     });
 
@@ -1698,12 +2276,27 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const passwordHash = trimmedPassword.length > 0 ? hashPin(body.password) : '';
     const targetWs = userLiveWorkspace(id);
 
+    let migratedTheme: 'light' | 'dark' = 'light';
+    let migratedPrivacyBlur = false;
+    let migratedFxOverride: number | null = null;
+
     runInTransaction(db, () => {
+      let initialProvince: ProvinceCode = 'QC';
+      if (isAdmin) {
+        const rawTheme = readSetting(db, 'theme');
+        if (rawTheme === 'dark') migratedTheme = 'dark';
+        migratedPrivacyBlur = readSetting(db, 'privacy_blur') === '1';
+        const rawFx = readSetting(db, 'fx_override');
+        const parsedFx = rawFx && rawFx !== 'null' ? Number(rawFx) : NaN;
+        migratedFxOverride = Number.isFinite(parsedFx) && parsedFx > 0 ? parsedFx : null;
+        initialProvince = parseProvinceCode(readSetting(db, 'province:live')) ?? 'QC';
+      }
+
       db.prepare(
         `INSERT INTO users (
           id, username, display_name, password_hash, recovery_phone, recovery_email, is_admin,
-          active_workspace, theme, privacy_blur, fx_override, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'live', 'light', 0, NULL, ?, ?)`,
+          active_workspace, theme, privacy_blur, fx_override, province, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'live', ?, ?, ?, ?, ?, ?)`,
       ).run(
         id,
         username,
@@ -1712,6 +2305,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
         recoveryPhone,
         recoveryEmail,
         isAdmin ? 1 : 0,
+        migratedTheme,
+        migratedPrivacyBlur ? 1 : 0,
+        migratedFxOverride,
+        initialProvince,
         nowIso,
         nowIso,
       );
@@ -1726,23 +2323,43 @@ export function createSystemRouter(db: DatabaseSync): Router {
           'connections',
           'portfolio_snapshots',
           'salary_profiles',
+          'budget_category_limits',
           'budget_categories',
           'categorization_rules',
           'recurring_items',
           'savings_goals',
           'registered_rooms',
           'planning_scenarios',
+          'stock_alerts',
+          'stock_plans',
         ];
         for (const table of scopedTables) {
           db.prepare(`UPDATE ${table} SET workspace = ? WHERE workspace = 'live'`).run(targetWs);
         }
-        const snapSetting = db
-          .prepare(`SELECT value FROM app_settings WHERE key = 'snaptrade_user_live'`)
-          .get() as { value: string } | undefined;
-        if (snapSetting) {
-          db.prepare(
-            `INSERT OR IGNORE INTO app_settings (key, value) VALUES (?, ?)`,
-          ).run(`snaptrade_user_${targetWs}`, snapSetting.value);
+
+        const keyMigrations: Array<[string, string]> = [
+          ['snaptrade_user_live', `snaptrade_user_${targetWs}`],
+          ['stock_watchlist_live', `stock_watchlist_${targetWs}`],
+          ['tx_saved_views_live', `tx_saved_views_${targetWs}`],
+          ['budget_split:live', `budget_split:${targetWs}`],
+          ['post_retirement:live', `post_retirement:${targetWs}`],
+          ['province:live', `province:${targetWs}`],
+          ['contribution_room_live', `contribution_room_${targetWs}`],
+          ['contribution_room_migrated_live', `contribution_room_migrated_${targetWs}`],
+          ['auto_sync_enabled', `auto_sync_enabled_${targetWs}`],
+          ['auto_sync_interval_hours', `auto_sync_interval_hours_${targetWs}`],
+          ['auto_sync_last_run_at', `auto_sync_last_run_at_${targetWs}`],
+          ['auto_sync_last_summary', `auto_sync_last_summary_${targetWs}`],
+          ['theme', `theme_mode_${id}`],
+          ['fhsa_eligible', `fhsa_eligible_${id}`],
+        ];
+        for (const [fromKey, toKey] of keyMigrations) {
+          const val = readSetting(db, fromKey);
+          if (val !== null) {
+            db.prepare(
+              `INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES (?, ?, ?)`,
+            ).run(toKey, val, nowIso);
+          }
         }
       }
     });
@@ -1755,9 +2372,9 @@ export function createSystemRouter(db: DatabaseSync): Router {
       recoveryEmail,
       isAdmin,
       activeWorkspace: 'live',
-      theme: 'light',
-      privacyBlur: false,
-      fxOverride: null,
+      theme: migratedTheme,
+      privacyBlur: migratedPrivacyBlur,
+      fxOverride: migratedFxOverride,
       createdAt: nowIso,
     };
 
@@ -2449,23 +3066,38 @@ export function createSystemRouter(db: DatabaseSync): Router {
         'connections',
         'portfolio_snapshots',
         'salary_profiles',
+        'budget_category_limits',
         'budget_categories',
         'categorization_rules',
         'recurring_items',
         'savings_goals',
         'registered_rooms',
         'planning_scenarios',
+        'stock_alerts',
+        'stock_plans',
       ];
       for (const table of scopedTables) {
         db.prepare(`DELETE FROM ${table} WHERE workspace = ?`).run(targetWs);
       }
-      db.prepare(`DELETE FROM app_settings WHERE key IN (?, ?, ?, ?, ?)`).run(
+      const keysToDelete = [
         `snaptrade_user_${targetWs}`,
         `theme_mode_${targetId}`,
         `fhsa_eligible_${targetId}`,
         `stock_watchlist_${targetWs}`,
         `tx_saved_views_${targetWs}`,
-      );
+        `budget_split:${targetWs}`,
+        `post_retirement:${targetWs}`,
+        `province:${targetWs}`,
+        `contribution_room_${targetWs}`,
+        `contribution_room_migrated_${targetWs}`,
+        `auto_sync_enabled_${targetWs}`,
+        `auto_sync_interval_hours_${targetWs}`,
+        `auto_sync_last_run_at_${targetWs}`,
+        `auto_sync_last_summary_${targetWs}`,
+      ];
+      db.prepare(
+        `DELETE FROM app_settings WHERE key IN (${keysToDelete.map(() => '?').join(', ')})`,
+      ).run(...keysToDelete);
       db.prepare(`DELETE FROM users WHERE id = ?`).run(targetId);
       db.prepare(
         `INSERT INTO audit_logs (id, actor_user_id, actor_username, action, target_type, target_id, detail, created_at)
@@ -2605,7 +3237,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
   router.get('/backup/export', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const payload = exportWorkspaceBackup(db, workspace);
+    const user = getAuthenticatedUser(req, db);
+    const payload = exportWorkspaceBackup(db, workspace, user);
     res.json(payload);
   });
 
@@ -2624,7 +3257,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
         ? userLiveWorkspace(user.id)
         : (body.targetWorkspace ?? resolveWorkspace(db, req));
     const { payload, mode } = body;
-    const crossWorkspace = targetWorkspace !== payload.workspace;
+    const crossWorkspace =
+      toPublicWorkspace(targetWorkspace) !== toPublicWorkspace(payload.workspace);
 
     const counts = runInTransaction(db, () => {
       if (mode === 'replace') {
@@ -2635,11 +3269,14 @@ export function createSystemRouter(db: DatabaseSync): Router {
           'portfolio_snapshots',
           'recurring_items',
           'savings_goals',
+          'budget_category_limits',
           'budget_categories',
           'categorization_rules',
           'salary_profiles',
           'registered_rooms',
           'planning_scenarios',
+          'stock_alerts',
+          'stock_plans',
           'accounts',
         ];
         for (const table of deleteOrder) {
@@ -2763,9 +3400,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
         db.prepare(
           `INSERT INTO transactions (
              id, workspace, account_id, external_tx_id, date, description, merchant,
-             amount, currency, amount_cad, category, bucket, is_transfer, transfer_pair_id,
-             is_recurring, pending, notes, source, import_batch_id, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             amount, currency, amount_cad, category, bucket, audit_tag, is_transfer, transfer_pair_id,
+             is_recurring, pending, notes, source, import_batch_id, created_at, updated_at,
+             display_merchant, review_state, duplicate_dismissed
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              account_id = excluded.account_id,
              external_tx_id = excluded.external_tx_id,
@@ -2777,6 +3415,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
              amount_cad = excluded.amount_cad,
              category = excluded.category,
              bucket = excluded.bucket,
+             audit_tag = excluded.audit_tag,
              is_transfer = excluded.is_transfer,
              transfer_pair_id = excluded.transfer_pair_id,
              is_recurring = excluded.is_recurring,
@@ -2784,6 +3423,9 @@ export function createSystemRouter(db: DatabaseSync): Router {
              notes = excluded.notes,
              source = excluded.source,
              import_batch_id = excluded.import_batch_id,
+             display_merchant = excluded.display_merchant,
+             review_state = excluded.review_state,
+             duplicate_dismissed = excluded.duplicate_dismissed,
              updated_at = excluded.updated_at`,
         ).run(
           mappedId,
@@ -2798,6 +3440,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
           tx.amountCad,
           tx.category,
           tx.bucket,
+          tx.auditTag ?? null,
           tx.isTransfer ? 1 : 0,
           mappedPairId,
           tx.isRecurring ? 1 : 0,
@@ -2807,6 +3450,9 @@ export function createSystemRouter(db: DatabaseSync): Router {
           tx.importBatchId ?? null,
           tx.createdAt,
           tx.updatedAt,
+          tx.displayMerchant !== undefined ? tx.displayMerchant : null,
+          tx.reviewState !== undefined ? tx.reviewState : null,
+          tx.duplicateDismissed ? 1 : 0,
         );
         importedTransactions += 1;
       }
@@ -2860,6 +3506,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
         importedHoldings += 1;
       }
 
+      let importedActivities = 0;
       for (const act of payload.investmentActivities) {
         const targetAccId = resolveTargetAccountId(act.accountId);
         if (!targetAccId) {
@@ -2917,6 +3564,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
           act.source,
           act.createdAt,
         );
+        importedActivities += 1;
       }
 
       for (const snap of payload.portfolioSnapshots) {
@@ -2947,6 +3595,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
         );
       }
 
+      let importedSalary = 0;
       for (const sp of payload.salaryProfiles) {
         const mappedId = pickSafeRowId(db, 'salary_profiles', sp.id, targetWorkspace, crossWorkspace);
         db.prepare(
@@ -2975,8 +3624,11 @@ export function createSystemRouter(db: DatabaseSync): Router {
           sp.province,
           sp.updatedAt,
         );
+        importedSalary += 1;
       }
 
+      const categoryIdMap = new Map<string, string>();
+      let importedCategories = 0;
       for (const cat of payload.budgetCategories) {
         const mappedId = pickSafeRowId(
           db,
@@ -2987,8 +3639,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
         );
         db.prepare(
           `INSERT INTO budget_categories (
-             id, workspace, name, bucket, monthly_limit, color, sort_order, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             id, workspace, name, bucket, parent_id, monthly_limit, color, sort_order, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, ?)
            ON CONFLICT(workspace, name) DO UPDATE SET
              bucket = excluded.bucket,
              monthly_limit = excluded.monthly_limit,
@@ -3006,8 +3658,47 @@ export function createSystemRouter(db: DatabaseSync): Router {
           cat.createdAt,
           cat.updatedAt,
         );
+        const actualRow = normalizeRow<{ id: string }>(
+          db
+            .prepare(`SELECT id FROM budget_categories WHERE workspace = ? AND name = ?`)
+            .get(targetWorkspace, cat.name) as Record<string, unknown> | undefined,
+        );
+        categoryIdMap.set(cat.id, actualRow?.id ?? mappedId);
+        importedCategories += 1;
       }
 
+      for (const cat of payload.budgetCategories) {
+        if (!cat.parentId) continue;
+        const selfId = categoryIdMap.get(cat.id);
+        const mappedParentId = categoryIdMap.get(cat.parentId);
+        if (selfId && mappedParentId && selfId !== mappedParentId) {
+          db.prepare(
+            `UPDATE budget_categories SET parent_id = ? WHERE id = ? AND workspace = ?`,
+          ).run(mappedParentId, selfId, targetWorkspace);
+        }
+      }
+
+      for (const lim of payload.budgetCategoryLimits ?? []) {
+        let targetCatId = categoryIdMap.get(lim.categoryId);
+        if (!targetCatId) {
+          const existingCat = normalizeRow<{ id: string }>(
+            db
+              .prepare(`SELECT id FROM budget_categories WHERE id = ? AND workspace = ?`)
+              .get(lim.categoryId, targetWorkspace) as Record<string, unknown> | undefined,
+          );
+          targetCatId = existingCat?.id;
+        }
+        if (!targetCatId) continue;
+        db.prepare(
+          `INSERT INTO budget_category_limits (workspace, category_id, month, monthly_limit, updated_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(workspace, category_id, month) DO UPDATE SET
+             monthly_limit = excluded.monthly_limit,
+             updated_at = excluded.updated_at`,
+        ).run(targetWorkspace, targetCatId, lim.month, lim.monthlyLimit, lim.updatedAt);
+      }
+
+      let importedRules = 0;
       for (const rule of payload.categorizationRules) {
         const mappedId = pickSafeRowId(
           db,
@@ -3043,8 +3734,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
           rule.enabled ? 1 : 0,
           rule.createdAt,
         );
+        importedRules += 1;
       }
 
+      let importedRecurring = 0;
       for (const rec of payload.recurringItems) {
         const mappedId = pickSafeRowId(db, 'recurring_items', rec.id, targetWorkspace, crossWorkspace);
         const mappedAccId = resolveTargetAccountId(rec.accountId);
@@ -3085,16 +3778,18 @@ export function createSystemRouter(db: DatabaseSync): Router {
           rec.createdAt,
           rec.updatedAt,
         );
+        importedRecurring += 1;
       }
 
+      let importedGoals = 0;
       for (const goal of payload.savingsGoals) {
         const mappedId = pickSafeRowId(db, 'savings_goals', goal.id, targetWorkspace, crossWorkspace);
         const mappedAccId = resolveTargetAccountId(goal.linkedAccountId);
         db.prepare(
           `INSERT INTO savings_goals (
              id, workspace, name, target_amount, current_amount, monthly_contribution,
-             target_date, linked_account_id, priority, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             target_date, linked_account_id, auto_sync_balance, priority, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              target_amount = excluded.target_amount,
@@ -3102,6 +3797,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
              monthly_contribution = excluded.monthly_contribution,
              target_date = excluded.target_date,
              linked_account_id = excluded.linked_account_id,
+             auto_sync_balance = excluded.auto_sync_balance,
              priority = excluded.priority,
              updated_at = excluded.updated_at`,
         ).run(
@@ -3113,12 +3809,15 @@ export function createSystemRouter(db: DatabaseSync): Router {
           goal.monthlyContribution,
           goal.targetDate ?? null,
           mappedAccId,
+          goal.autoSyncBalance ? 1 : 0,
           goal.priority,
           goal.createdAt,
           goal.updatedAt,
         );
+        importedGoals += 1;
       }
 
+      let importedRooms = 0;
       for (const room of payload.registeredRooms) {
         const mappedId = pickSafeRowId(
           db,
@@ -3130,13 +3829,14 @@ export function createSystemRouter(db: DatabaseSync): Router {
         db.prepare(
           `INSERT INTO registered_rooms (
              id, workspace, tax_year, account_type, annual_limit, carry_forward_room,
-             ytd_contributions, ytd_withdrawals, notes, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ytd_contributions, ytd_withdrawals, ytd_mode, notes, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(workspace, tax_year, account_type) DO UPDATE SET
              annual_limit = excluded.annual_limit,
              carry_forward_room = excluded.carry_forward_room,
              ytd_contributions = excluded.ytd_contributions,
              ytd_withdrawals = excluded.ytd_withdrawals,
+             ytd_mode = excluded.ytd_mode,
              notes = excluded.notes,
              updated_at = excluded.updated_at`,
         ).run(
@@ -3148,11 +3848,14 @@ export function createSystemRouter(db: DatabaseSync): Router {
           room.carryForwardRoom,
           room.ytdContributions,
           room.ytdWithdrawals,
+          room.ytdMode ?? 'auto',
           room.notes ?? null,
           room.updatedAt,
         );
+        importedRooms += 1;
       }
 
+      let importedScenarios = 0;
       for (const scen of payload.planningScenarios) {
         const mappedId = pickSafeRowId(
           db,
@@ -3168,8 +3871,9 @@ export function createSystemRouter(db: DatabaseSync): Router {
              debt_apr, monthly_debt_payment, expected_return_pct, inflation_pct,
              horizon_years, extra_monthly_savings, extra_debt_payment,
              tfsa_annual_contribution, rrsp_annual_contribution, fhsa_annual_contribution,
+             safe_withdrawal_rate_pct, annual_retirement_spending,
              retirement_age, current_age, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(id) DO UPDATE SET
              name = excluded.name,
              description = excluded.description,
@@ -3189,6 +3893,8 @@ export function createSystemRouter(db: DatabaseSync): Router {
              tfsa_annual_contribution = excluded.tfsa_annual_contribution,
              rrsp_annual_contribution = excluded.rrsp_annual_contribution,
              fhsa_annual_contribution = excluded.fhsa_annual_contribution,
+             safe_withdrawal_rate_pct = excluded.safe_withdrawal_rate_pct,
+             annual_retirement_spending = excluded.annual_retirement_spending,
              retirement_age = excluded.retirement_age,
              current_age = excluded.current_age,
              updated_at = excluded.updated_at`,
@@ -3213,33 +3919,187 @@ export function createSystemRouter(db: DatabaseSync): Router {
           scen.tfsaAnnualContribution,
           scen.rrspAnnualContribution,
           scen.fhsaAnnualContribution,
+          scen.safeWithdrawalRatePct ?? 4,
+          scen.annualRetirementSpending ?? null,
           scen.retirementAge ?? null,
           scen.currentAge ?? null,
           scen.createdAt,
           scen.updatedAt,
         );
+        importedScenarios += 1;
       }
 
-      if (mode === 'replace' && payload.preferences && targetWorkspace === 'live') {
-        upsertSetting(db, 'theme', payload.preferences.theme);
-        upsertSetting(db, 'privacy_blur', payload.preferences.privacyBlur ? '1' : '0');
+      let importedStockPlans = 0;
+      for (const plan of payload.stockPlans ?? []) {
+        const symbol = plan.symbol.trim().toUpperCase();
+        if (!symbol) continue;
+        db.prepare(
+          `INSERT INTO stock_plans (workspace, symbol, target_buy, target_sell, thesis, tags, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(workspace, symbol) DO UPDATE SET
+             target_buy = excluded.target_buy,
+             target_sell = excluded.target_sell,
+             thesis = excluded.thesis,
+             tags = excluded.tags,
+             updated_at = excluded.updated_at`,
+        ).run(
+          targetWorkspace,
+          symbol,
+          plan.targetBuy ?? null,
+          plan.targetSell ?? null,
+          plan.thesis,
+          JSON.stringify(plan.tags ?? []),
+          plan.updatedAt,
+        );
+        importedStockPlans += 1;
+      }
+
+      let importedStockAlerts = 0;
+      for (const alert of payload.stockAlerts ?? []) {
+        const symbol = alert.symbol.trim().toUpperCase();
+        if (!symbol) continue;
+        const mappedId = pickSafeRowId(db, 'stock_alerts', alert.id, targetWorkspace, crossWorkspace);
+        db.prepare(
+          `INSERT INTO stock_alerts (
+             id, workspace, symbol, kind, threshold, triggered_at, triggered_detail, created_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(id) DO UPDATE SET
+             symbol = excluded.symbol,
+             kind = excluded.kind,
+             threshold = excluded.threshold,
+             triggered_at = excluded.triggered_at,
+             triggered_detail = excluded.triggered_detail`,
+        ).run(
+          mappedId,
+          targetWorkspace,
+          symbol,
+          alert.kind,
+          alert.threshold,
+          alert.triggeredAt ?? null,
+          alert.triggeredDetail ?? null,
+          alert.createdAt,
+        );
+        importedStockAlerts += 1;
+      }
+
+      if (payload.postRetirementConfig !== undefined) {
+        if (payload.postRetirementConfig === null) {
+          if (mode === 'replace') {
+            db.prepare(`DELETE FROM app_settings WHERE key = ?`).run(
+              `post_retirement:${targetWorkspace}`,
+            );
+          }
+        } else {
+          upsertSetting(
+            db,
+            `post_retirement:${targetWorkspace}`,
+            JSON.stringify(payload.postRetirementConfig),
+          );
+        }
+      }
+
+      if (payload.stockWatchlist !== undefined && payload.stockWatchlist !== null) {
         upsertSetting(
           db,
-          'fx_override',
-          payload.preferences.fxOverride === null ? 'null' : String(payload.preferences.fxOverride),
+          `stock_watchlist_${targetWorkspace}`,
+          JSON.stringify(payload.stockWatchlist),
         );
+      }
+
+      if (Array.isArray(payload.savedTransactionViews)) {
+        upsertSetting(
+          db,
+          `tx_saved_views_${targetWorkspace}`,
+          JSON.stringify(payload.savedTransactionViews),
+        );
+      }
+
+      if (mode === 'replace' && payload.preferences) {
+        const nowIso = new Date().toISOString();
+        if (targetWorkspace !== 'demo') {
+          if (user && targetWorkspace === userLiveWorkspace(user.id)) {
+            const nextDbTheme: 'light' | 'dark' =
+              payload.preferences.theme === 'dark' ? 'dark' : 'light';
+            db.prepare(
+              `UPDATE users
+               SET theme = ?, privacy_blur = ?, fx_override = ?, province = COALESCE(?, province), updated_at = ?
+               WHERE id = ?`,
+            ).run(
+              nextDbTheme,
+              payload.preferences.privacyBlur ? 1 : 0,
+              payload.preferences.fxOverride,
+              payload.preferences.province ?? null,
+              nowIso,
+              user.id,
+            );
+            upsertSetting(db, `theme_mode_${user.id}`, payload.preferences.theme);
+            if (payload.preferences.fhsaEligible !== undefined) {
+              upsertSetting(
+                db,
+                `fhsa_eligible_${user.id}`,
+                payload.preferences.fhsaEligible ? '1' : '0',
+              );
+              db.prepare(
+                `UPDATE accounts SET is_hidden = ?, updated_at = ?
+                 WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
+              ).run(payload.preferences.fhsaEligible ? 0 : 1, nowIso, targetWorkspace);
+            }
+          } else if (!user && targetWorkspace === 'live') {
+            upsertSetting(db, 'theme', payload.preferences.theme);
+            upsertSetting(db, 'privacy_blur', payload.preferences.privacyBlur ? '1' : '0');
+            upsertSetting(
+              db,
+              'fx_override',
+              payload.preferences.fxOverride === null
+                ? 'null'
+                : String(payload.preferences.fxOverride),
+            );
+            if (payload.preferences.fhsaEligible !== undefined) {
+              upsertSetting(
+                db,
+                'fhsa_eligible',
+                payload.preferences.fhsaEligible ? '1' : '0',
+              );
+              db.prepare(
+                `UPDATE accounts SET is_hidden = ?, updated_at = ?
+                 WHERE workspace = ? AND (subtype = 'fhsa' OR LOWER(name) LIKE '%fhsa%')`,
+              ).run(payload.preferences.fhsaEligible ? 0 : 1, nowIso, targetWorkspace);
+            }
+          }
+        }
+
+        if (payload.preferences.province) {
+          upsertSetting(db, `province:${targetWorkspace}`, payload.preferences.province);
+        }
+        if (payload.preferences.budgetSplit) {
+          upsertSetting(
+            db,
+            `budget_split:${targetWorkspace}`,
+            JSON.stringify(resolveBudgetSplit(payload.preferences.budgetSplit)),
+          );
+        }
       }
 
       return {
         accounts: payload.accounts.length,
         transactions: importedTransactions,
         holdings: importedHoldings,
+        categories: importedCategories,
+        rules: importedRules,
+        recurring: importedRecurring,
+        goals: importedGoals,
+        scenarios: importedScenarios,
+        rooms: importedRooms,
+        activities: importedActivities,
+        salary: importedSalary,
+        stockPlans: importedStockPlans,
+        stockAlerts: importedStockAlerts,
       };
     });
 
     const response: BackupImportResponse = {
       ok: true,
-      workspace: targetWorkspace,
+      workspace: toPublicWorkspace(targetWorkspace),
       imported: counts,
     };
     res.json(response);

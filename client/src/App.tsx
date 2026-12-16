@@ -33,6 +33,9 @@ const PlannerPage = lazy(() =>
 const SettingsPage = lazy(() =>
   import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })),
 );
+const FeaturesPage = lazy(() =>
+  import('./pages/FeaturesPage').then((m) => ({ default: m.FeaturesPage })),
+);
 
 function AppShell() {
   const {
@@ -146,6 +149,7 @@ function AppShell() {
             <Route path="/stocks" element={<StocksPage />} />
             <Route path="/planner" element={<PlannerPage />} />
             <Route path="/settings" element={<SettingsPage />} />
+            <Route path="/features" element={<FeaturesPage />} />
             <Route path="*" element={<Navigate to="/" replace />} />
           </Routes>
         </Suspense>

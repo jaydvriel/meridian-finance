@@ -18,6 +18,7 @@ import type {
   BackupImportRequest,
   BackupImportResponse,
   BudgetOverviewResponse,
+  BudgetSplitResponse,
   BulkAuditRequest,
   BulkAuditResponse,
   BulkCategorizeRequest,
@@ -62,6 +63,7 @@ import type {
   PlaidLinkTokenResponse,
   PlannerDefaultsResponse,
   PlanningScenarioResponse,
+  PostRetirementConfigResponse,
   RebalanceCalculateRequest,
   RecoverUsernameRequest,
   RecoverUsernameResponse,
@@ -101,6 +103,8 @@ import type {
 import type {
   BackupPayload,
   BudgetCategory,
+  BudgetSplitConfig,
+  PostRetirementConfig,
   RecurringItem,
   SalaryProfile,
   SavingsGoal,
@@ -274,15 +278,47 @@ function notifyPinLocked(): void {
   }
 }
 
-function buildQuery(params?: Record<string, string | number | boolean | undefined | null>): string {
+function buildQuery(
+  params?: Record<string, string | number | boolean | string[] | undefined | null>,
+): string {
   if (!params) return '';
   const sp = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null || value === '') continue;
+    if (Array.isArray(value)) {
+      const items = value.map((item) => item.trim()).filter(Boolean);
+      if (items.length > 0) {
+        sp.set(key, items.join(','));
+      }
+      continue;
+    }
     sp.set(key, String(value));
   }
   const qs = sp.toString();
   return qs ? `?${qs}` : '';
+}
+
+function buildTransactionsQuery(query?: TransactionsQuery): string {
+  if (!query) return '';
+  return buildQuery({
+    search: query.search,
+    accountId: query.accountId,
+    category: query.category,
+    categories: query.categories,
+    bucket: query.bucket,
+    auditTag: query.auditTag,
+    reviewState: query.reviewState,
+    txId: query.txId,
+    direction: query.direction,
+    pendingOnly: query.pendingOnly,
+    recurringOnly: query.recurringOnly,
+    importBatchId: query.importBatchId,
+    includeTransfers: query.includeTransfers,
+    from: query.from,
+    to: query.to,
+    limit: query.limit,
+    offset: query.offset,
+  });
 }
 
 const DEFAULT_TIMEOUT_MS = 12_000;
@@ -380,6 +416,11 @@ export const api = {
       request<SystemStatusResponse>('/api/system/preferences', {
         method: 'PATCH',
         body: JSON.stringify(req),
+      }),
+    updatePreferences: (patch: PatchPreferencesRequest) =>
+      request<SystemStatusResponse>('/api/system/preferences', {
+        method: 'PATCH',
+        body: JSON.stringify(patch),
       }),
     setPin: (req: SetPinRequest) =>
       request<PinActionResponse>('/api/system/pin/set', {
@@ -522,11 +563,11 @@ export const api = {
 
   transactions: {
     list: (query?: TransactionsQuery) =>
-      request<TransactionsListResponse>(
-        `/api/transactions${buildQuery(query as Record<string, string | number | boolean | undefined>)}`,
-      ),
+      request<TransactionsListResponse>(`/api/transactions${buildTransactionsQuery(query)}`),
     exportCsvUrl: (query?: TransactionsQuery) =>
-      `/api/transactions/export${buildQuery(query as Record<string, string | number | boolean | undefined>)}`,
+      `/api/transactions/export${buildTransactionsQuery(query)}`,
+    getById: (id: string) =>
+      request<TransactionResponse>(`/api/transactions/${encodeURIComponent(id)}`),
     create: (req: CreateTransactionRequest) =>
       request<TransactionResponse>('/api/transactions', {
         method: 'POST',
@@ -673,6 +714,19 @@ export const api = {
       request<{ ok?: boolean }>(`/api/budget/goals/${encodeURIComponent(id)}`, {
         method: 'DELETE',
       }),
+    syncGoalBalance: (id: string) =>
+      request<{ goal: SavingsGoal }>(
+        `/api/budget/goals/${encodeURIComponent(id)}/sync-balance`,
+        {
+          method: 'POST',
+        },
+      ),
+    getSplit: () => request<BudgetSplitResponse>('/api/budget/split'),
+    updateSplit: (split: BudgetSplitConfig) =>
+      request<BudgetSplitResponse>('/api/budget/split', {
+        method: 'PUT',
+        body: JSON.stringify(split),
+      }),
   },
 
   investments: {
@@ -714,8 +768,10 @@ export const api = {
         method: 'PUT',
         body: JSON.stringify(req),
       }),
-    getContributionRoom: () =>
-      request<ContributionRoomResponse>('/api/investments/contribution-room'),
+    getContributionRoom: (taxYear?: number) =>
+      request<ContributionRoomResponse>(
+        `/api/investments/contribution-room${buildQuery({ taxYear })}`,
+      ),
     saveContributionRoom: (req: UpdateContributionRoomRequest) =>
       request<ContributionRoomResponse>('/api/investments/contribution-room', {
         method: 'PUT',
@@ -795,6 +851,13 @@ export const api = {
     deleteScenario: (id: string) =>
       request<{ ok?: boolean }>(`/api/planner/scenarios/${encodeURIComponent(id)}`, {
         method: 'DELETE',
+      }),
+    getPostRetirement: () =>
+      request<PostRetirementConfigResponse>('/api/planner/post-retirement'),
+    savePostRetirement: (config: PostRetirementConfig) =>
+      request<PostRetirementConfigResponse>('/api/planner/post-retirement', {
+        method: 'PUT',
+        body: JSON.stringify(config),
       }),
   },
 

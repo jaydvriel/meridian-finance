@@ -144,6 +144,23 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
   router.get('/', (req, res) => {
     try {
       const workspace = resolveWorkspace(db, req);
+      const accRows = normalizeRows<{ id: string; connection_id: string }>(
+        db
+          .prepare(
+            `SELECT id, connection_id
+             FROM accounts
+             WHERE workspace = ? AND connection_id IS NOT NULL
+             ORDER BY created_at ASC, id ASC`,
+          )
+          .all(workspace) as Record<string, unknown>[],
+      );
+      const accountIdsByConn = new Map<string, string[]>();
+      for (const acc of accRows) {
+        const list = accountIdsByConn.get(acc.connection_id) ?? [];
+        list.push(acc.id);
+        accountIdsByConn.set(acc.connection_id, list);
+      }
+
       const rows = normalizeRows<ConnectionDbRow>(
         db
           .prepare(`
@@ -178,6 +195,7 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
         lastSyncAt: r.last_sync_at,
         lastError: r.last_error,
         accountCount: Number(r.account_count ?? 0),
+        accountIds: accountIdsByConn.get(r.id) ?? [],
         createdAt: r.created_at,
         updatedAt: r.updated_at,
       }));
@@ -233,7 +251,8 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
       const parsed = parseBody(PlaidExchangeSchema, req, res);
       if (!parsed) return;
       const workspace = resolveWorkspace(db, req);
-      const response = await exchangePublicToken(db, { ...parsed, workspace });
+      const fxOverride = getAuthenticatedUser(req, db)?.fxOverride;
+      const response = await exchangePublicToken(db, { ...parsed, workspace, fxOverride });
       res.json(response);
     } catch (err) {
       handleError(res, err);
@@ -244,6 +263,7 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
   router.post('/plaid/:id/sync', async (req, res) => {
     try {
       const workspace = resolveWorkspace(db, req);
+      const fxOverride = getAuthenticatedUser(req, db)?.fxOverride;
       const connId = String(req.params.id);
       const existing = normalizeRow<{ id: string }>(
         db
@@ -254,7 +274,7 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
         res.status(404).json({ error: 'CONNECTION_NOT_FOUND', message: 'Plaid connection not found.' });
         return;
       }
-      const response = await syncPlaidConnection(db, connId);
+      const response = await syncPlaidConnection(db, connId, { fxOverride });
       res.json(response);
     } catch (err) {
       handleError(res, err);
@@ -278,7 +298,8 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
   router.post('/snaptrade/sync', async (req, res) => {
     try {
       const workspace = resolveWorkspace(db, req);
-      const response = await syncSnapTradeAccount(db, workspace);
+      const fxOverride = getAuthenticatedUser(req, db)?.fxOverride;
+      const response = await syncSnapTradeAccount(db, workspace, { fxOverride });
       res.json(response);
     } catch (err) {
       handleError(res, err);
@@ -304,13 +325,14 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
       const parsed = parseBody(ImportConfirmSchema, req, res);
       if (!parsed) return;
       const workspace = resolveWorkspace(db, req);
+      const fxOverride = getAuthenticatedUser(req, db)?.fxOverride;
       const confirmReq: ImportConfirmRequest = {
         accountId: parsed.accountId,
         sourceType: parsed.sourceType,
         rows: parsed.rows,
         skipDuplicates: parsed.skipDuplicates,
       };
-      const response = confirmImport(db, workspace, confirmReq);
+      const response = confirmImport(db, workspace, confirmReq, { fxOverride });
       res.json(response);
     } catch (err) {
       handleError(res, err);
@@ -343,7 +365,8 @@ export function createConnectionsRouter(db: DatabaseSync): Router {
   router.post('/auto-sync/run', async (req, res) => {
     try {
       const workspace = resolveWorkspace(db, req);
-      const result = await runAutoSyncNow(db, { workspace });
+      const fxOverride = getAuthenticatedUser(req, db)?.fxOverride;
+      const result = await runAutoSyncNow(db, { workspace, fxOverride });
       res.json(result);
     } catch (err) {
       handleError(res, err);

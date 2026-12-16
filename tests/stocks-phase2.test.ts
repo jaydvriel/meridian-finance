@@ -94,7 +94,7 @@ describe('stock alerts, plans, and bell integration', () => {
     const bell = (await request(app).get('/api/system/alerts').expect(200)).body as AlertsResponse;
     const stockAlert = bell.alerts.find((a) => a.category === 'stock');
     expect(stockAlert?.title).toBe('AAPL price alert');
-    expect(stockAlert?.href).toBe('/stocks?symbol=AAPL');
+    expect(stockAlert?.href).toBe('/stocks?symbol=AAPL&tab=plan');
 
     // Fired alerts are not re-evaluated until re-armed.
     expect(

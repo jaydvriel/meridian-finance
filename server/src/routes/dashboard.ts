@@ -1,19 +1,23 @@
 import { Router } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
-import { normalizeRows } from '../db/connection.js';
+import { normalizeRow, normalizeRows } from '../db/connection.js';
 import { getEffectiveFxRate } from '../services/marketDataService.js';
-import {
-  getRegisteredRoomsSummary,
-  loadWorkspaceAccountsAndSummary,
-  round2,
-} from './accounts.js';
+import { listUnifiedRooms, resolveFhsaEligibility } from '../services/contributionRooms.js';
+import { loadWorkspaceAccountsAndSummary, round2 } from './accounts.js';
 import { resolveBudgetMonthAndAsOf } from './budget.js';
 import { getAuthenticatedUser } from '../middleware/pinAuth.js';
-import { getLocalIsoDate, resolveWorkspace } from './system.js';
+import {
+  getLocalIsoDate,
+  readSetting,
+  resolveWorkspace,
+  toPublicWorkspace,
+} from './system.js';
 import { mapTransactionRow } from './transactions.js';
-import { computeMonthlyBudgetSummary } from '@shared/analytics/budget';
+import { computeMonthlyBudgetSummary, resolveBudgetSplit } from '@shared/analytics/budget';
+import { findPossibleDuplicates } from '@shared/analytics/duplicates';
 import type {
   BudgetCategory,
+  BudgetSplitConfig,
   ConnectionItem,
   ConnectionProvider,
   ConnectionStatus,
@@ -22,6 +26,12 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 import type { DashboardResponse, NetWorthHistoryPoint } from '@shared/types/api';
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
 
 function subtractDaysIso(isoDate: string, days: number): string {
   const d = new Date(`${isoDate}T00:00:00Z`);
@@ -47,7 +57,8 @@ export function createDashboardRouter(db: DatabaseSync): Router {
 
   router.get('/', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
 
     const { accountsSummary, enrichedHoldings, accountsById } = loadWorkspaceAccountsAndSummary(
       db,
@@ -124,7 +135,7 @@ export function createDashboardRouter(db: DatabaseSync): Router {
     ).map(
       (r): PortfolioSnapshot => ({
         id: String(r.id),
-        workspace: r.workspace as Workspace,
+        workspace: toPublicWorkspace(String(r.workspace)),
         date: String(r.date),
         totalValueCad: Number(r.total_value_cad),
         contributionsCad: Number(r.contributions_cad),
@@ -203,12 +214,26 @@ export function createDashboardRouter(db: DatabaseSync): Router {
     const allTransactions = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT * FROM transactions WHERE workspace = ? ORDER BY date DESC, created_at DESC, id DESC`,
+          `SELECT t.*,
+                  a.name AS account_name,
+                  tp.date AS transfer_pair_date,
+                  tp.account_id AS transfer_pair_account_id
+           FROM transactions t
+           LEFT JOIN accounts a ON a.id = t.account_id
+           LEFT JOIN transactions tp ON tp.id = t.transfer_pair_id
+           WHERE t.workspace = ?
+           ORDER BY t.date DESC, t.created_at DESC, t.id DESC`,
         )
         .all(workspace) as Record<string, unknown>[],
-    ).map(mapTransactionRow);
+    ).map((row) => {
+      const tx = mapTransactionRow(row);
+      if (!tx.accountName && accountsById[tx.accountId]) {
+        tx.accountName = accountsById[tx.accountId].name;
+      }
+      return tx;
+    });
 
-    const categories = normalizeRows<Record<string, unknown>>(
+    const baseCategories = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
           `SELECT * FROM budget_categories WHERE workspace = ? ORDER BY sort_order ASC, name ASC`,
@@ -220,6 +245,7 @@ export function createDashboardRouter(db: DatabaseSync): Router {
         workspace: r.workspace as Workspace,
         name: String(r.name),
         bucket: r.bucket as TransactionBucket,
+        parentId: r.parent_id ? String(r.parent_id) : null,
         monthlyLimit: Number(r.monthly_limit),
         color: String(r.color),
         sortOrder: Number(r.sort_order),
@@ -228,14 +254,74 @@ export function createDashboardRouter(db: DatabaseSync): Router {
       }),
     );
 
+    const limitOverrides = normalizeRows<{ category_id: string; monthly_limit: number }>(
+      db
+        .prepare(
+          `SELECT category_id, monthly_limit
+           FROM budget_category_limits
+           WHERE workspace = ? AND month = ?`,
+        )
+        .all(workspace, month) as Record<string, unknown>[],
+    );
+    const limitByCategoryId = new Map<string, number>();
+    for (const row of limitOverrides) {
+      limitByCategoryId.set(String(row.category_id), Number(row.monthly_limit) || 0);
+    }
+    const categories = baseCategories.map((cat) => {
+      const override = limitByCategoryId.get(cat.id);
+      return override !== undefined ? { ...cat, monthlyLimit: override } : cat;
+    });
+
+    let splitTargets: BudgetSplitConfig | undefined;
+    const rawSplit = readSetting(db, `budget_split:${workspace}`);
+    if (rawSplit) {
+      try {
+        const parsed = JSON.parse(rawSplit) as Partial<BudgetSplitConfig> & {
+          split?: Partial<BudgetSplitConfig>;
+        };
+        splitTargets = resolveBudgetSplit(parsed.split ?? parsed);
+      } catch {
+        splitTargets = undefined;
+      }
+    }
+
     const budgetSummaryCalc = computeMonthlyBudgetSummary(
       allTransactions,
       categories,
       month,
       asOfDate,
+      splitTargets,
     );
 
-    const registeredRooms = getRegisteredRoomsSummary(db, workspace);
+    const categoryByLowerName = new Map(
+      budgetSummaryCalc.categories.map((c) => [c.name.trim().toLowerCase(), c]),
+    );
+    const topOverspent = budgetSummaryCalc.topOverspent.map((item) => {
+      const cat = categoryByLowerName.get(item.category.trim().toLowerCase());
+      return {
+        ...item,
+        categoryId: cat?.id,
+        bucket: cat?.bucket,
+        month,
+      };
+    });
+
+    const fhsaSettingKey = user ? `fhsa_eligible_${user.id}` : 'fhsa_eligible';
+    const fhsaRaw = readSetting(db, fhsaSettingKey);
+    const fhsaEligible = fhsaRaw === null ? true : resolveFhsaEligibility(db, user?.id);
+    const registeredRooms = listUnifiedRooms(db, workspace, {
+      fhsaEligible,
+      fxRate,
+    });
+
+    const accountIdsByConn = new Map<string, string[]>();
+    for (const acc of accountsSummary) {
+      if (acc.connectionId) {
+        const list = accountIdsByConn.get(acc.connectionId) ?? [];
+        list.push(acc.id);
+        accountIdsByConn.set(acc.connectionId, list);
+      }
+    }
 
     const connectionRows = normalizeRows<Record<string, unknown>>(
       db
@@ -253,22 +339,58 @@ export function createDashboardRouter(db: DatabaseSync): Router {
         .all(workspace) as Record<string, unknown>[],
     );
 
-    const connectionItems: ConnectionItem[] = connectionRows.map((r) => ({
-      id: String(r.id),
-      workspace: r.workspace as Workspace,
-      provider: r.provider as ConnectionProvider,
-      institutionName: String(r.institution_name),
-      institutionId: r.institution_id ? String(r.institution_id) : null,
-      status: r.status as ConnectionStatus,
-      lastSyncAt: r.last_sync_at ? String(r.last_sync_at) : null,
-      lastError: r.last_error ? String(r.last_error) : null,
-      accountCount: Number(r.account_count ?? 0),
-      createdAt: String(r.created_at),
-      updatedAt: String(r.updated_at),
-    }));
+    const connectionItems: ConnectionItem[] = connectionRows.map((r) => {
+      const connId = String(r.id);
+      const accountIds = accountIdsByConn.get(connId) ?? [];
+      return {
+        id: connId,
+        workspace: toPublicWorkspace(String(r.workspace)),
+        provider: r.provider as ConnectionProvider,
+        institutionName: String(r.institution_name),
+        institutionId: r.institution_id ? String(r.institution_id) : null,
+        status: r.status as ConnectionStatus,
+        lastSyncAt: r.last_sync_at ? String(r.last_sync_at) : null,
+        lastError: r.last_error ? String(r.last_error) : null,
+        accountCount: Number(r.account_count ?? 0),
+        accountIds,
+        createdAt: String(r.created_at),
+        updatedAt: String(r.updated_at),
+      };
+    });
+
+    const pendingReviewCount = allTransactions.filter(
+      (t) => t.reviewState === 'pending' && !t.isTransfer && t.bucket !== 'transfer',
+    ).length;
+
+    const dupCutoff = subtractDaysIso(asOfDate, 365);
+    const dupCandidates = allTransactions.filter(
+      (t) => !t.isTransfer && t.bucket !== 'transfer' && t.date >= dupCutoff,
+    );
+    const possibleDuplicatesCount = findPossibleDuplicates(dupCandidates).length;
+
+    const firedStockRow = normalizeRow<{ c: number }>(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c FROM stock_alerts WHERE workspace = ? AND triggered_at IS NOT NULL`,
+        )
+        .get(workspace) as Record<string, unknown> | undefined,
+    );
+    const firedStockAlertsCount = Number(firedStockRow?.c ?? 0);
+
+    const upcomingCutoff = addDaysIso(asOfDate, 7);
+    const upcomingBillsRow = normalizeRow<{ c: number }>(
+      db
+        .prepare(
+          `SELECT COUNT(*) AS c
+           FROM recurring_items
+           WHERE workspace = ? AND active = 1 AND is_income = 0 AND next_due_date <= ?`,
+        )
+        .get(workspace, upcomingCutoff) as Record<string, unknown> | undefined,
+    );
+    const upcomingBillsCount = Number(upcomingBillsRow?.c ?? 0);
 
     const response: DashboardResponse = {
-      workspace,
+      workspace: toPublicWorkspace(workspace),
       netWorthCad,
       totalAssetsCad,
       totalLiabilitiesCad,
@@ -289,7 +411,7 @@ export function createDashboardRouter(db: DatabaseSync): Router {
         totalBudgetedCad: budgetSummaryCalc.totalBudgetedCad,
         totalSpentCad: budgetSummaryCalc.totalSpentCad,
         buckets: budgetSummaryCalc.bucketBreakdown,
-        topOverspent: budgetSummaryCalc.topOverspent,
+        topOverspent,
       },
       registeredRooms,
       accountsSummary: visibleAccounts,
@@ -302,6 +424,10 @@ export function createDashboardRouter(db: DatabaseSync): Router {
         items: connectionItems,
       },
       fxRate,
+      pendingReviewCount,
+      possibleDuplicatesCount,
+      firedStockAlertsCount,
+      upcomingBillsCount,
     };
 
     res.json(response);

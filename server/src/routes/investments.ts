@@ -11,8 +11,14 @@ import { classifySecurity } from '../services/securityClassifier.js';
 import {
   loadWorkspaceAccountsAndSummary,
   mapHoldingRow,
+  resolveRouteFhsaEligibility,
   round2,
 } from './accounts.js';
+import {
+  listUnifiedRooms,
+  toContributionRoomResponse,
+  upsertUnifiedRoomsBatch,
+} from '../services/contributionRooms.js';
 import { getAuthenticatedUser } from '../middleware/pinAuth.js';
 import { getLocalIsoDate, HttpError, resolveWorkspace } from './system.js';
 import {
@@ -32,7 +38,6 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 import type {
-  ContributionRoomBucket,
   ContributionRoomResponse,
   HoldingResponse,
   InvestmentsOverviewResponse,
@@ -120,7 +125,7 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
     const taxYear =
       Number.isInteger(rawYear) && rawYear >= 1990 && rawYear <= 2100 ? rawYear : currentYear;
 
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
     const { accounts } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
     const activities = normalizeRows<Record<string, unknown>>(
       db
@@ -451,7 +456,7 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
   router.post('/rebalance/calculate', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const body = rebalanceSchema.parse(req.body);
-    const fxRate = getEffectiveFxRate(db).rate;
+    const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
     const { enrichedHoldings, quotesBySymbol, accountsById } = loadWorkspaceAccountsAndSummary(
       db,
@@ -515,184 +520,59 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
         accountType: z.enum(['tfsa', 'rrsp', 'fhsa']),
         annualLimit: z.number().finite().min(0),
         carryForwardRoom: z.number().finite().min(0),
+        ytdContributions: z.number().finite().min(0).optional(),
+        ytdWithdrawals: z.number().finite().min(0).optional(),
+        ytdMode: z.enum(['auto', 'manual']).optional(),
+        notes: z.string().max(500).nullable().optional(),
       }),
     ),
   });
 
-  const DEFAULT_2026_LIMITS: Record<'tfsa' | 'rrsp' | 'fhsa', number> = {
-    tfsa: 7000,
-    fhsa: 8000,
-    rrsp: 0,
-  };
-
-  const REGISTERED_LABELS: Record<'tfsa' | 'rrsp' | 'fhsa', string> = {
-    tfsa: 'TFSA',
-    rrsp: 'RRSP',
-    fhsa: 'FHSA',
-  };
-
-  interface StoredContributionConfig {
-    taxYear: number;
-    limits: Record<'tfsa' | 'rrsp' | 'fhsa', { annualLimit: number; carryForwardRoom: number }>;
-    updatedAt: string;
-  }
-
-  function loadContributionRoomConfig(workspace: Workspace, taxYear: number): StoredContributionConfig {
-    const key = `contribution_room_${workspace}`;
-    const row = normalizeRow<{ value: string; updated_at: string }>(
-      db.prepare(`SELECT value, updated_at FROM app_settings WHERE key = ?`).get(key) as
-        | Record<string, unknown>
-        | undefined,
-    );
-    const fallback: StoredContributionConfig = {
-      taxYear,
-      limits: {
-        tfsa: { annualLimit: DEFAULT_2026_LIMITS.tfsa, carryForwardRoom: 0 },
-        rrsp: { annualLimit: DEFAULT_2026_LIMITS.rrsp, carryForwardRoom: 0 },
-        fhsa: { annualLimit: DEFAULT_2026_LIMITS.fhsa, carryForwardRoom: 0 },
-      },
-      updatedAt: new Date().toISOString(),
-    };
-    if (!row?.value) return fallback;
-    try {
-      const parsed = JSON.parse(row.value) as Partial<StoredContributionConfig>;
-      return {
-        taxYear: typeof parsed.taxYear === 'number' ? parsed.taxYear : taxYear,
-        limits: {
-          tfsa: {
-            annualLimit:
-              typeof parsed.limits?.tfsa?.annualLimit === 'number'
-                ? Math.max(0, parsed.limits.tfsa.annualLimit)
-                : DEFAULT_2026_LIMITS.tfsa,
-            carryForwardRoom:
-              typeof parsed.limits?.tfsa?.carryForwardRoom === 'number'
-                ? Math.max(0, parsed.limits.tfsa.carryForwardRoom)
-                : 0,
-          },
-          rrsp: {
-            annualLimit:
-              typeof parsed.limits?.rrsp?.annualLimit === 'number'
-                ? Math.max(0, parsed.limits.rrsp.annualLimit)
-                : DEFAULT_2026_LIMITS.rrsp,
-            carryForwardRoom:
-              typeof parsed.limits?.rrsp?.carryForwardRoom === 'number'
-                ? Math.max(0, parsed.limits.rrsp.carryForwardRoom)
-                : 0,
-          },
-          fhsa: {
-            annualLimit:
-              typeof parsed.limits?.fhsa?.annualLimit === 'number'
-                ? Math.max(0, parsed.limits.fhsa.annualLimit)
-                : DEFAULT_2026_LIMITS.fhsa,
-            carryForwardRoom:
-              typeof parsed.limits?.fhsa?.carryForwardRoom === 'number'
-                ? Math.max(0, parsed.limits.fhsa.carryForwardRoom)
-                : 0,
-          },
-        },
-        updatedAt: row.updated_at || fallback.updatedAt,
-      };
-    } catch {
-      return fallback;
-    }
-  }
-
-  function buildContributionRoomResponse(workspace: Workspace, config: StoredContributionConfig): ContributionRoomResponse {
-    const fxRate = getEffectiveFxRate(db).rate;
-    const yearPrefix = `${config.taxYear}-%`;
-    const rows = normalizeRows<{ subtype: string; amount: number; currency: Currency }>(
-      db
-        .prepare(
-          `SELECT a.subtype, ia.amount, ia.currency
-           FROM investment_activities ia
-           INNER JOIN accounts a ON a.id = ia.account_id
-           WHERE ia.workspace = ?
-             AND ia.type = 'deposit'
-             AND ia.date LIKE ?
-             AND a.subtype IN ('tfsa', 'rrsp', 'fhsa')`,
-        )
-        .all(workspace, yearPrefix) as Record<string, unknown>[],
-    );
-
-    const ytdTotals: Record<'tfsa' | 'rrsp' | 'fhsa', number> = {
-      tfsa: 0,
-      rrsp: 0,
-      fhsa: 0,
-    };
-
-    for (const r of rows) {
-      const subtype = r.subtype as 'tfsa' | 'rrsp' | 'fhsa';
-      if (subtype in ytdTotals) {
-        const amt = Math.max(0, Number(r.amount) || 0);
-        ytdTotals[subtype] += toCad(amt, r.currency === 'USD' ? 'USD' : 'CAD', fxRate);
-      }
-    }
-
-    const order: Array<'tfsa' | 'rrsp' | 'fhsa'> = ['tfsa', 'rrsp', 'fhsa'];
-    const buckets: ContributionRoomBucket[] = order.map((accountType) => {
-      const entry = config.limits[accountType];
-      const annualLimit = round2(entry.annualLimit);
-      const carryForwardRoom = round2(entry.carryForwardRoom);
-      const totalRoom = round2(annualLimit + carryForwardRoom);
-      const ytdContributed = round2(ytdTotals[accountType]);
-      const remainingRoom = round2(totalRoom - ytdContributed);
-      const utilizationPct =
-        totalRoom > 0 ? Math.min(100, round2((ytdContributed / totalRoom) * 100)) : 0;
-      return {
-        accountType,
-        label: REGISTERED_LABELS[accountType],
-        annualLimit,
-        carryForwardRoom,
-        totalRoom,
-        ytdContributed,
-        remainingRoom,
-        utilizationPct,
-      };
-    });
-
-    return {
-      taxYear: config.taxYear,
-      buckets,
-      updatedAt: config.updatedAt,
-    };
-  }
-
   router.get('/contribution-room', (req, res) => {
     const workspace = resolveWorkspace(db, req);
-    const defaultYear = Number(getLocalIsoDate().slice(0, 4)) || 2026;
-    const config = loadContributionRoomConfig(workspace, defaultYear);
-    res.json(buildContributionRoomResponse(workspace, config));
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
+
+    let taxYear: number | undefined;
+    if (typeof req.query.taxYear === 'string' && req.query.taxYear.trim() !== '') {
+      taxYear = z.coerce.number().int().min(2009).max(2100).parse(req.query.taxYear);
+    }
+
+    const rooms = listUnifiedRooms(db, workspace, {
+      fhsaEligible,
+      fxRate,
+      taxYear,
+    });
+    const response: ContributionRoomResponse = toContributionRoomResponse(rooms, taxYear);
+    res.json(response);
   });
 
   router.put('/contribution-room', (req, res) => {
     const workspace = resolveWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+    const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
     const body = contributionRoomSchema.parse(req.body);
+
+    const existingRooms = listUnifiedRooms(db, workspace, {
+      fhsaEligible,
+      fxRate,
+      taxYear: body.taxYear,
+    });
     const defaultYear = Number(getLocalIsoDate().slice(0, 4)) || 2026;
-    const current = loadContributionRoomConfig(workspace, defaultYear);
-    const nextTaxYear = body.taxYear ?? current.taxYear;
-    const nowIso = new Date().toISOString();
+    const targetYear =
+      body.taxYear ??
+      (existingRooms.length > 0
+        ? Math.max(...existingRooms.map((r) => r.taxYear))
+        : defaultYear);
 
-    const nextConfig: StoredContributionConfig = {
-      taxYear: nextTaxYear,
-      limits: { ...current.limits },
-      updatedAt: nowIso,
-    };
-
-    for (const bucket of body.buckets) {
-      nextConfig.limits[bucket.accountType] = {
-        annualLimit: round2(bucket.annualLimit),
-        carryForwardRoom: round2(bucket.carryForwardRoom),
-      };
-    }
-
-    const key = `contribution_room_${workspace}`;
-    db.prepare(
-      `INSERT INTO app_settings (key, value, updated_at)
-       VALUES (?, ?, ?)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
-    ).run(key, JSON.stringify(nextConfig), nowIso);
-
-    res.json(buildContributionRoomResponse(workspace, nextConfig));
+    const rooms = upsertUnifiedRoomsBatch(db, workspace, targetYear, body.buckets, {
+      fhsaEligible,
+      fxRate,
+    });
+    const response: ContributionRoomResponse = toContributionRoomResponse(rooms, targetYear);
+    res.json(response);
   });
 
   return router;
