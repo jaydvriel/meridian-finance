@@ -1822,8 +1822,20 @@ export function StocksPage() {
                             </div>
                             <div className="stocks-search-option-right">
                               <StatusBadge
-                                tone={item.quoteType === 'ETF' ? 'benchmark' : 'neutral'}
-                                label={item.quoteType === 'ETF' ? 'ETF' : 'Stock'}
+                                tone={
+                                  item.quoteType === 'INDEX'
+                                    ? 'warning'
+                                    : item.quoteType === 'ETF'
+                                      ? 'benchmark'
+                                      : 'neutral'
+                                }
+                                label={
+                                  item.quoteType === 'INDEX'
+                                    ? 'Index'
+                                    : item.quoteType === 'ETF'
+                                      ? 'ETF'
+                                      : 'Stock'
+                                }
                               />
                               <span className="stocks-search-exch">{item.exchangeDisplay}</span>
                             </div>

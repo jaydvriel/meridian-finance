@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
 import { ArrowRight, Compass, Play, RotateCcw, Search, Sparkles, X } from 'lucide-react';
 import { EmptyState, PageBackButton, StatusBadge, type StatusTone } from '../components/ui';
 import { FeatureMiniDemo } from '../components/features/FeatureMiniDemos';
+import { useMarketSmartSearch } from '../components/features/useMarketSmartSearch';
 import {
   FEATURE_CATEGORIES,
   FEATURES_REGISTRY,
@@ -14,6 +15,7 @@ import {
   searchFeatures,
   type FeatureSearchResult,
 } from '../utils/featureSearch';
+import { buildStocksHref } from '../utils/navigation';
 import './FeaturesPage.css';
 
 const CATEGORY_META_MAP = new Map(FEATURE_CATEGORIES.map((c) => [c.id, c]));
@@ -145,6 +147,15 @@ export function FeaturesPage() {
       }),
     [activeQuery, urlCategory, urlVisualOnly],
   );
+
+  const marketSearchEnabled =
+    isSearching &&
+    !urlVisualOnly &&
+    (urlCategory === 'all' || urlCategory === 'stocks' || urlCategory === 'investments');
+  const { items: marketItems, loading: marketLoading } = useMarketSmartSearch(activeQuery, {
+    enabled: marketSearchEnabled,
+    limit: 8,
+  });
 
   // Ensure `?feature=<id>` is visible under active filters, smooth-scroll into view, and flash-highlight
   useEffect(() => {
@@ -395,8 +406,8 @@ export function FeaturesPage() {
             className="features-search-input"
             value={queryInput}
             onChange={(e) => handleQueryChange(e.target.value)}
-            placeholder="Ask anything in English or French — e.g. hide my balances, track CELI room, import NBDB CSV…"
-            aria-label="Search Meridian features"
+            placeholder="Search features, tickers, benchmarks, or companies — e.g. AAPL, TSX, S&P 500, hide my balances, CELI room…"
+            aria-label="Search Meridian features, tickers, benchmarks, and companies"
           />
           {queryInput ? (
             <button
@@ -489,11 +500,23 @@ export function FeaturesPage() {
         </div>
       </section>
 
-      {hasActiveFilters && results.length > 0 ? (
+      {hasActiveFilters && (results.length > 0 || marketItems.length > 0) ? (
         <div className="features-search-status" role="status">
           <span>
-            Showing <strong className="tabular-nums">{results.length}</strong>{' '}
-            {results.length === 1 ? 'feature' : 'features'}
+            Showing{' '}
+            {results.length > 0 ? (
+              <>
+                <strong className="tabular-nums">{results.length}</strong>{' '}
+                {results.length === 1 ? 'feature' : 'features'}
+              </>
+            ) : null}
+            {results.length > 0 && marketItems.length > 0 ? ' and ' : null}
+            {marketItems.length > 0 ? (
+              <>
+                <strong className="tabular-nums">{marketItems.length}</strong>{' '}
+                {marketItems.length === 1 ? 'market match' : 'market matches'}
+              </>
+            ) : null}
             {isSearching ? (
               <>
                 {' '}
@@ -515,15 +538,111 @@ export function FeaturesPage() {
         </div>
       ) : null}
 
+      {/* Stocks, ETFs & Market Benchmarks Grid */}
+      {isSearching && (marketItems.length > 0 || marketLoading) ? (
+        <section className="features-section" aria-label="Stocks, ETFs and market benchmarks">
+          <div className="features-section-header">
+            <div className="features-section-title-wrap">
+              <h2 className="features-section-title">Stocks, ETFs &amp; Market Benchmarks</h2>
+              <p className="features-section-subtitle">
+                Jump straight to an interactive stock chart or overlay a benchmark line onto AAPL or any ticker.
+              </p>
+            </div>
+            <StatusBadge
+              tone={marketLoading ? 'warning' : 'benchmark'}
+              label={
+                marketLoading
+                  ? 'Searching Yahoo Finance…'
+                  : `${marketItems.length} ${marketItems.length === 1 ? 'match' : 'matches'}`
+              }
+            />
+          </div>
+
+          {marketItems.length > 0 ? (
+            <div className="features-market-grid">
+              {marketItems.map((item) => (
+                <article key={item.symbol} className="card features-market-card">
+                  <div className="features-market-top">
+                    <div className="features-market-meta">
+                      <div className="features-market-meta-left">
+                        <StatusBadge
+                          tone={
+                            item.quoteType === 'INDEX'
+                              ? 'warning'
+                              : item.quoteType === 'ETF'
+                                ? 'benchmark'
+                                : 'neutral'
+                          }
+                          label={
+                            item.quoteType === 'INDEX'
+                              ? 'Benchmark'
+                              : item.quoteType === 'ETF'
+                                ? 'ETF'
+                                : 'Stock'
+                          }
+                        />
+                        {item.benchmarkColor ? (
+                          <span
+                            className="features-market-dot"
+                            style={{ '--bench-color': item.benchmarkColor } as CSSProperties}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                      </div>
+                      <span className="features-market-exch">{item.exchangeDisplay}</span>
+                    </div>
+
+                    {item.matchReason ? (
+                      <div>
+                        <span className="feature-match-pill" title={item.matchReason}>
+                          <Sparkles size={11} aria-hidden="true" />
+                          <span>{item.matchReason}</span>
+                        </span>
+                      </div>
+                    ) : null}
+
+                    <div className="features-market-copy">
+                      <div className="features-market-symbol">{item.symbol}</div>
+                      <div className="features-market-name">{item.name}</div>
+                    </div>
+                  </div>
+
+                  <div className="features-market-footer">
+                    <span className="feature-route-label">/stocks</span>
+                    <div className="features-market-actions">
+                      {item.isChartBenchmark ? (
+                        <Link
+                          to={buildStocksHref({ tab: 'chart', benchmarks: [item.symbol] })}
+                          className="btn btn-secondary btn-sm"
+                        >
+                          <span>Compare</span>
+                        </Link>
+                      ) : null}
+                      <Link
+                        to={buildStocksHref({ symbol: item.symbol })}
+                        className="btn btn-primary btn-sm"
+                      >
+                        <span>Open Chart</span>
+                        <ArrowRight size={13} aria-hidden="true" />
+                      </Link>
+                    </div>
+                  </div>
+                </article>
+              ))}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
       {/* Empty Search / Filter State */}
-      {results.length === 0 ? (
+      {results.length === 0 && marketItems.length === 0 && !marketLoading ? (
         <section className="card" aria-label="No matching features">
           <EmptyState
             icon={<Search size={20} aria-hidden="true" />}
-            title="No matching features found"
+            title="No matching results found"
             description={
               isSearching
-                ? `Nothing matched "${activeQuery}" with your current filters. Try a plain-English or French phrase, or reset your filters.`
+                ? `Nothing matched "${activeQuery}" with your current filters. Try a ticker (AAPL, XEQT.TO), benchmark (TSX, S&P 500), company name, or a plain-English/French phrase.`
                 : 'No features match the selected category and visual filter combination.'
             }
             action={
