@@ -385,6 +385,7 @@ export function initSchema(db: DatabaseSync): void {
   migrateTransactionsReviewColumns(db);
   backfillReviewColumns(db);
   migrateBudgetCategoriesParentId(db);
+  migrateBudgetEnhancementColumns(db);
   backfillSavingsTransfersBucket(db);
   backfillHistoricalPortfolioSnapshots(db);
 }
@@ -442,6 +443,30 @@ function migrateBudgetCategoriesParentId(db: DatabaseSync): void {
     db.exec(`ALTER TABLE budget_categories ADD COLUMN parent_id TEXT REFERENCES budget_categories(id) ON DELETE CASCADE;`);
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_budget_categories_parent_id ON budget_categories(parent_id);`);
+}
+
+function migrateBudgetEnhancementColumns(db: DatabaseSync): void {
+  const budgetCols = getTableColumns(db, 'budget_categories');
+  if (!budgetCols.has('rollover_enabled')) {
+    db.exec(`ALTER TABLE budget_categories ADD COLUMN rollover_enabled INTEGER NOT NULL DEFAULT 0;`);
+  }
+
+  const ruleCols = getTableColumns(db, 'categorization_rules');
+  if (!ruleCols.has('clean_payee')) {
+    db.exec(`ALTER TABLE categorization_rules ADD COLUMN clean_payee TEXT;`);
+  }
+  if (!ruleCols.has('split_pct')) {
+    db.exec(`ALTER TABLE categorization_rules ADD COLUMN split_pct REAL;`);
+  }
+  if (!ruleCols.has('shared_label')) {
+    db.exec(`ALTER TABLE categorization_rules ADD COLUMN shared_label TEXT;`);
+  }
+  if (!ruleCols.has('priority')) {
+    db.exec(`ALTER TABLE categorization_rules ADD COLUMN priority INTEGER NOT NULL DEFAULT 0;`);
+  }
+  if (!ruleCols.has('is_shared')) {
+    db.exec(`ALTER TABLE categorization_rules ADD COLUMN is_shared INTEGER NOT NULL DEFAULT 0;`);
+  }
 }
 
 function migrateTransactionsAuditTagColumn(db: DatabaseSync): void {

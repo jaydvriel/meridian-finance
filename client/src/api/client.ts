@@ -53,6 +53,9 @@ import type {
   InvestmentsOverviewResponse,
   LoginUserRequest,
   LogoutResponse,
+  MarkRecurringPaidResponse,
+  MoveBudgetMoneyRequest,
+  MoveBudgetMoneyResponse,
   PasskeyListResponse,
   PasskeyOptionsResponse,
   PasskeyRegisterVerifyResponse,
@@ -92,6 +95,7 @@ import type {
   UpdateHoldingRequest,
   UpdatePlanningScenarioRequest,
   UpdateRecurringItemRequest,
+  UpdateRuleRequest,
   UpdateSavingsGoalRequest,
   UpdateTargetWeightsRequest,
   UpdateTransactionRequest,
@@ -726,6 +730,37 @@ export const api = {
       request<BudgetSplitResponse>('/api/budget/split', {
         method: 'PUT',
         body: JSON.stringify(split),
+      }),
+    moveMoney: (req: MoveBudgetMoneyRequest) =>
+      request<MoveBudgetMoneyResponse>('/api/budget/move-money', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    markRecurringPaid: (id: string) =>
+      request<MarkRecurringPaidResponse>(
+        `/api/budget/recurring/${encodeURIComponent(id)}/mark-paid`,
+        {
+          method: 'POST',
+        },
+      ),
+    listRules: () => request<RulesListResponse>('/api/budget/rules'),
+    createRule: (req: CreateRuleRequest) =>
+      request<RuleResponse>('/api/budget/rules', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
+    updateRule: (id: string, req: UpdateRuleRequest) =>
+      request<RuleResponse>(`/api/budget/rules/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        body: JSON.stringify(req),
+      }),
+    deleteRule: (id: string) =>
+      request<{ ok?: boolean }>(`/api/budget/rules/${encodeURIComponent(id)}`, {
+        method: 'DELETE',
+      }),
+    applyExistingRules: () =>
+      request<ApplyRulesResponse>('/api/budget/rules/apply-existing', {
+        method: 'POST',
       }),
   },
 

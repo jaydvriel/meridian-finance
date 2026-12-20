@@ -611,6 +611,24 @@ export interface BulkAuditResponse {
   updatedCount: number;
 }
 
+declare module './finance' {
+  interface CategorizationRule {
+    cleanPayee?: string | null;
+    splitPct?: number | null;
+    sharedLabel?: string | null;
+    isShared?: boolean;
+  }
+
+  interface SavingsGoal {
+    projectedHitDate?: string | null;
+    neededThisMonthCad?: number;
+    remainingAmountCad?: number;
+    progressPct?: number;
+    isOnTrack?: boolean;
+    paceStatus?: 'completed' | 'ahead' | 'on_track' | 'behind' | 'no_plan';
+  }
+}
+
 export interface RulesListResponse {
   rules: CategorizationRule[];
 }
@@ -621,10 +639,16 @@ export interface CreateRuleRequest {
   category: string;
   bucket: TransactionBucket;
   merchantOverride?: string | null;
+  cleanPayee?: string | null;
+  splitPct?: number | null;
+  sharedLabel?: string | null;
+  isShared?: boolean;
   isTransfer?: boolean;
   priority?: number;
   enabled?: boolean;
 }
+
+export type UpdateRuleRequest = Partial<CreateRuleRequest>;
 
 export interface RuleResponse {
   rule: CategorizationRule;
@@ -645,6 +669,10 @@ export interface BudgetCategoryStatus extends BudgetCategory {
   hasLimitOverride?: boolean;
   prevMonthSpentCad?: number;
   momDeltaPct?: number | null;
+  rolloverEnabled?: boolean;
+  rolloverInCad?: number;
+  availableCad?: number;
+  assignedCad?: number;
 }
 
 export interface BudgetSixMonthTrendPoint {
@@ -652,6 +680,12 @@ export interface BudgetSixMonthTrendPoint {
   label: string;
   budgetedCad: number;
   spentCad: number;
+}
+
+export interface RecurringBill extends RecurringItem {
+  daysUntilDue?: number;
+  isOverdue?: boolean;
+  isDueWithin14Days?: boolean;
 }
 
 export interface BudgetOverviewResponse {
@@ -662,13 +696,37 @@ export interface BudgetOverviewResponse {
   actualIncomeThisMonthCad: number;
   totalSpentThisMonthCad: number;
   totalBudgetedCad: number;
+  readyToAssignCad?: number;
+  totalAssignedCad?: number;
+  totalRolloverInCad?: number;
   bucketBreakdown: BudgetBucketSummary[];
   categories: BudgetCategoryStatus[];
-  recurringItems: RecurringItem[];
+  recurringItems: RecurringBill[];
   monthlyRecurringTotalCad: number;
+  upcoming14Days?: {
+    items: RecurringBill[];
+    totalCad: number;
+    count: number;
+  };
   savingsGoals: SavingsGoal[];
   auditSummary?: AuditTagSummary;
   sixMonthTrend?: BudgetSixMonthTrendPoint[];
+}
+
+export interface MoveBudgetMoneyRequest {
+  month: string;
+  fromCategoryId: string | 'ready_to_assign';
+  toCategoryId: string;
+  amount: number;
+}
+
+export interface MoveBudgetMoneyResponse {
+  ok: boolean;
+  month: string;
+  fromCategoryId: string | 'ready_to_assign';
+  toCategoryId: string;
+  amount: number;
+  readyToAssignCad: number;
 }
 
 export interface SetCategoryMonthLimitRequest {
@@ -703,6 +761,7 @@ export interface CreateBudgetCategoryRequest {
   bucket: TransactionBucket;
   parentId?: string | null;
   monthlyLimit: number;
+  rolloverEnabled?: boolean;
   color?: string;
   sortOrder?: number;
 }
@@ -723,6 +782,12 @@ export interface CreateRecurringItemRequest {
 }
 
 export type UpdateRecurringItemRequest = Partial<CreateRecurringItemRequest>;
+
+export interface MarkRecurringPaidResponse {
+  item: RecurringBill;
+  previousDueDate: string;
+  nextDueDate: string;
+}
 
 export interface AutoDetectRecurringResponse {
   detected: RecurringItem[];

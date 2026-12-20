@@ -6,6 +6,7 @@ import {
   Bell,
   Building2,
   CalendarClock,
+  CandlestickChart,
   Clock,
   Compass,
   Eye,
@@ -39,6 +40,7 @@ import {
 } from '../utils/navigation';
 import { FeatureQuickFinder } from './features/FeatureQuickFinder';
 import { PwaUpdateBanner } from './PwaUpdateBanner';
+import { PullToRefresh } from './ui';
 
 interface NavEntry {
   to: string;
@@ -73,6 +75,7 @@ const MOBILE_BOTTOM_TABS: NavEntry[] = [
   { to: '/', label: 'Overview', end: true, icon: LayoutDashboard },
   { to: '/budget', label: 'Budget', icon: PieChart },
   { to: '/investments', label: 'Invest', icon: TrendingUp },
+  { to: '/stocks', label: 'Stocks', icon: CandlestickChart },
   { to: '/transactions', label: 'Ledger', icon: ArrowLeftRight },
 ];
 
@@ -126,6 +129,7 @@ export function Layout({ children }: { children: ReactNode }) {
     refreshKey,
     toggleTheme,
     togglePrivacyBlur,
+    refreshAll,
     logout,
     notify,
   } = useApp();
@@ -329,6 +333,10 @@ export function Layout({ children }: { children: ReactNode }) {
   useEffect(() => {
     void loadAlerts();
   }, [loadAlerts, workspace, currentUser?.id, demoGuest, refreshKey]);
+
+  const triggerRefresh = useCallback(async () => {
+    await Promise.all([refreshAll(), loadAlerts()]);
+  }, [refreshAll, loadAlerts]);
 
   // Poll alerts every 180s while tab is visible so newly fired stock alerts pop actionable toasts
   useEffect(() => {
@@ -580,6 +588,9 @@ export function Layout({ children }: { children: ReactNode }) {
 
   return (
     <div className="app-shell">
+      <a href="#main-content" className="skip-to-content">
+        Skip to main content
+      </a>
       <div
         className={`sidebar-backdrop ${mobileNavOpen ? 'is-open' : ''}`}
         onClick={() => setMobileNavOpen(false)}
@@ -960,7 +971,11 @@ export function Layout({ children }: { children: ReactNode }) {
           </div>
         </header>
 
-        <main className="app-content">{children}</main>
+        <PullToRefresh onRefresh={triggerRefresh}>
+          <main id="main-content" tabIndex={-1} className="app-content">
+            {children}
+          </main>
+        </PullToRefresh>
       </div>
 
       <PwaUpdateBanner />
@@ -980,9 +995,9 @@ export function Layout({ children }: { children: ReactNode }) {
               }
             >
               <span className="mobile-bottom-nav-icon-wrap" aria-hidden="true">
-                <Icon size={19} strokeWidth={1.9} />
+                <Icon size={18} strokeWidth={1.9} />
               </span>
-              <span>{tab.label}</span>
+              <span className="mobile-bottom-nav-label">{tab.label}</span>
             </NavLink>
           );
         })}

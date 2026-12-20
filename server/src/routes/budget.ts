@@ -9,11 +9,20 @@ import { mapTransactionRow } from './transactions.js';
 import { loadWorkspaceAccountsAndSummary, round2 } from './accounts.js';
 import { getLocalIsoDate, HttpError, readSetting, resolveWorkspace } from './system.js';
 import {
+  computeCategoryAvailableCad,
+  computeCategoryRollover,
+  computeGoalPace,
   computeMonthlyBudgetSummary,
+  computeReadyToAssign,
   computeSalarySummary,
   DEFAULT_BUDGET_SPLIT,
   detectRecurringTransactions,
 } from '@shared/analytics/budget';
+import {
+  applyRulesToWorkspace,
+  getWorkspaceRules,
+  mapRuleRow,
+} from '../services/categorizer.js';
 import type {
   BudgetCategory,
   BudgetSplitConfig,
@@ -28,11 +37,18 @@ import type {
   Workspace,
 } from '@shared/types/finance';
 import type {
+  ApplyRulesResponse,
   AutoDetectRecurringResponse,
+  BudgetCategoryStatus,
   BudgetOverviewResponse,
   BudgetSixMonthTrendPoint,
   BudgetSplitResponse,
   CopyMonthLimitsResponse,
+  MarkRecurringPaidResponse,
+  MoveBudgetMoneyResponse,
+  RecurringBill,
+  RuleResponse,
+  RulesListResponse,
 } from '@shared/types/api';
 
 const PROVINCE_CODES = [
@@ -119,7 +135,9 @@ function mapSalaryProfileRow(row: Record<string, unknown>): SalaryProfile {
   };
 }
 
-function mapBudgetCategoryRow(row: Record<string, unknown>): BudgetCategory {
+function mapBudgetCategoryRow(
+  row: Record<string, unknown>,
+): BudgetCategory & { rolloverEnabled: boolean } {
   return {
     id: String(row.id),
     workspace: row.workspace as Workspace,
@@ -127,6 +145,7 @@ function mapBudgetCategoryRow(row: Record<string, unknown>): BudgetCategory {
     bucket: row.bucket as TransactionBucket,
     parentId: row.parent_id ? String(row.parent_id) : null,
     monthlyLimit: Number(row.monthly_limit),
+    rolloverEnabled: Boolean(row.rollover_enabled),
     color: String(row.color),
     sortOrder: Number(row.sort_order),
     createdAt: String(row.created_at),
@@ -155,21 +174,97 @@ function mapRecurringItemRow(row: Record<string, unknown>): RecurringItem {
   };
 }
 
+function enrichRecurringBill(item: RecurringItem, asOfDate: string): RecurringBill {
+  const dueMs = Date.parse(`${item.nextDueDate}T00:00:00Z`);
+  const refMs = Date.parse(`${asOfDate}T00:00:00Z`);
+  const daysUntilDue =
+    Number.isFinite(dueMs) && Number.isFinite(refMs)
+      ? Math.round((dueMs - refMs) / 86_400_000)
+      : 0;
+  const isOverdue = item.active && daysUntilDue < 0;
+  const isDueWithin14Days = item.active && daysUntilDue >= 0 && daysUntilDue <= 14;
+  return {
+    ...item,
+    daysUntilDue,
+    isOverdue,
+    isDueWithin14Days,
+  };
+}
+
+function addDaysIso(isoDate: string, days: number): string {
+  const d = new Date(`${isoDate}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+function addMonthsIso(isoDate: string, months: number): string {
+  const [yStr, mStr, dStr] = isoDate.split('-');
+  const year = Number(yStr);
+  const month = Number(mStr);
+  const day = Number(dStr);
+  const totalMonths = year * 12 + (month - 1) + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonthZero = ((totalMonths % 12) + 12) % 12;
+  const maxDay = new Date(Date.UTC(targetYear, targetMonthZero + 1, 0)).getUTCDate();
+  const targetDay = Math.min(day, maxDay);
+  return `${targetYear}-${String(targetMonthZero + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+function advanceIsoDateByCadence(isoDate: string, cadence: RecurringCadence): string {
+  switch (cadence) {
+    case 'weekly':
+      return addDaysIso(isoDate, 7);
+    case 'biweekly':
+      return addDaysIso(isoDate, 14);
+    case 'monthly':
+      return addMonthsIso(isoDate, 1);
+    case 'quarterly':
+      return addMonthsIso(isoDate, 3);
+    case 'annual':
+      return addMonthsIso(isoDate, 12);
+  }
+}
+
 function mapSavingsGoalRow(
   row: Record<string, unknown>,
   linkedAccountBalanceCad: number | null = null,
+  asOfDate?: string,
 ): SavingsGoal {
+  const targetAmount = Number(row.target_amount);
+  const currentAmount = Number(row.current_amount);
+  const monthlyContribution = Number(row.monthly_contribution);
+  const targetDate = row.target_date ? String(row.target_date) : null;
+  const linkedAccountId = row.linked_account_id ? String(row.linked_account_id) : null;
+  const autoSyncBalance = Boolean(row.auto_sync_balance);
+
+  const pace = computeGoalPace({
+    targetAmount,
+    currentAmount,
+    monthlyContribution,
+    targetDate,
+    linkedAccountId,
+    autoSyncBalance,
+    linkedAccountBalanceCad,
+    asOfDate,
+  });
+
   return {
     id: String(row.id),
     workspace: row.workspace as Workspace,
     name: String(row.name),
-    targetAmount: Number(row.target_amount),
-    currentAmount: Number(row.current_amount),
-    monthlyContribution: Number(row.monthly_contribution),
-    targetDate: row.target_date ? String(row.target_date) : null,
-    linkedAccountId: row.linked_account_id ? String(row.linked_account_id) : null,
-    autoSyncBalance: Boolean(row.auto_sync_balance),
+    targetAmount,
+    currentAmount,
+    monthlyContribution,
+    targetDate,
+    linkedAccountId,
+    autoSyncBalance,
     linkedAccountBalanceCad,
+    projectedHitDate: pace.projectedHitDate,
+    neededThisMonthCad: pace.neededThisMonthCad,
+    remainingAmountCad: pace.remainingAmountCad,
+    progressPct: pace.progressPct,
+    isOnTrack: pace.isOnTrack,
+    paceStatus: pace.paceStatus,
     priority: Number(row.priority),
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
@@ -366,6 +461,7 @@ const createCategorySchema = z.object({
   bucket: bucketSchema,
   parentId: z.string().min(1).nullable().optional(),
   monthlyLimit: z.number().finite().min(0),
+  rolloverEnabled: z.boolean().optional().default(false),
   color: z.string().trim().min(3).max(32).optional().default('#14634B'),
   sortOrder: z.number().int().min(0).max(1000).optional(),
 });
@@ -413,6 +509,32 @@ const copyMonthLimitsSchema = z.object({
   fromMonth: z.string().regex(yearMonthRegex, 'Expected YYYY-MM format'),
   toMonth: z.string().regex(yearMonthRegex, 'Expected YYYY-MM format'),
 });
+
+const moveMoneySchema = z.object({
+  month: z.string().regex(yearMonthRegex, 'Expected YYYY-MM format'),
+  fromCategoryId: z.string().min(1),
+  toCategoryId: z.string().min(1),
+  amount: z.number().finite().positive(),
+});
+
+const ruleMatchTypeSchema = z.enum(['contains', 'starts_with', 'regex']);
+
+const createRuleSchema = z.object({
+  pattern: z.string().trim().min(1).max(200),
+  matchType: ruleMatchTypeSchema.optional().default('contains'),
+  category: z.string().trim().min(1).max(100),
+  bucket: bucketSchema,
+  merchantOverride: z.string().trim().max(120).nullable().optional(),
+  cleanPayee: z.string().trim().max(120).nullable().optional(),
+  splitPct: z.number().finite().min(0.01).max(100).nullable().optional(),
+  sharedLabel: z.string().trim().max(80).nullable().optional(),
+  isShared: z.boolean().optional().default(false),
+  isTransfer: z.boolean().optional().default(false),
+  priority: z.number().int().min(0).max(10000).optional().default(0),
+  enabled: z.boolean().optional().default(true),
+});
+
+const updateRuleSchema = createRuleSchema.partial();
 
 const SHORT_MONTH_NAMES = [
   'Jan',
@@ -597,7 +719,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       budgetSplit,
     );
 
-    // Determine anchor month for MoM deltas and 6-month trend
+    // Determine anchor month for MoM deltas, rollover, and 6-month trend
     const anchorMonth = isSingleMonth
       ? month
       : customRangeMatch
@@ -619,17 +741,87 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       prevSpentByCatId.set(prevCat.id, prevCat.spentCad);
     }
 
-    const enrichedCategories = budgetSummary.categories.map((cat) => {
+    const rolloverEnabledByCatId = new Map<string, boolean>();
+    for (const cat of baseCategories) {
+      rolloverEnabledByCatId.set(cat.id, Boolean(cat.rolloverEnabled));
+    }
+
+    const rolloverByCatId = new Map<string, number>();
+    if (isSingleMonth) {
+      let earliestTxMonth: string | null = null;
+      for (const tx of effectiveTransactions) {
+        const ym = tx.date.slice(0, 7);
+        if (yearMonthRegex.test(ym) && (!earliestTxMonth || ym < earliestTxMonth)) {
+          earliestTxMonth = ym;
+        }
+      }
+      const twelveMonthsBack = shiftYearMonth(anchorMonth, -12);
+      const startRolloverMonth =
+        earliestTxMonth && earliestTxMonth < anchorMonth
+          ? earliestTxMonth < twelveMonthsBack
+            ? twelveMonthsBack
+            : earliestTxMonth
+          : prevMonth;
+
+      const rolloverMonths = listMonthsInRange(startRolloverMonth, prevMonth);
+      for (const rm of rolloverMonths) {
+        const rmSummary =
+          rm === prevMonth
+            ? prevMonthSummary
+            : computeMonthlyBudgetSummary(
+                effectiveTransactions,
+                applyMonthOverrides(baseCategories, rm, overridesByMonth),
+                rm,
+                asOfDate,
+                budgetSplit,
+              );
+        for (const rmCat of rmSummary.categories) {
+          const priorLimitCad = round2(rmCat.spentCad + rmCat.remainingCad);
+          const nextRollover = computeCategoryRollover({
+            rolloverEnabled: Boolean(rolloverEnabledByCatId.get(rmCat.id)),
+            priorLimitCad,
+            priorSpentCad: rmCat.spentCad,
+            priorRolloverInCad: rolloverByCatId.get(rmCat.id) ?? 0,
+          });
+          rolloverByCatId.set(rmCat.id, nextRollover);
+        }
+      }
+    }
+
+    const enrichedCategories: BudgetCategoryStatus[] = budgetSummary.categories.map((cat) => {
       const prevSpent = round2(prevSpentByCatId.get(cat.id) ?? 0);
       const momDeltaPct =
         prevSpent > 0 ? round2(((cat.spentCad - prevSpent) / prevSpent) * 100) : null;
+      const rolloverEnabled = Boolean(rolloverEnabledByCatId.get(cat.id));
+      const rolloverInCad = isSingleMonth ? round2(rolloverByCatId.get(cat.id) ?? 0) : 0;
+      const assignedCad = round2(cat.spentCad + cat.remainingCad);
+      const availableCad = computeCategoryAvailableCad(assignedCad, cat.spentCad, rolloverInCad);
       return {
         ...cat,
         hasLimitOverride: Boolean(overrideFlags.get(cat.id)),
         prevMonthSpentCad: prevSpent,
         momDeltaPct,
+        rolloverEnabled,
+        rolloverInCad,
+        assignedCad,
+        availableCad,
       };
     });
+
+    const totalRolloverInCad = round2(
+      enrichedCategories
+        .filter((c) => !c.parentId)
+        .reduce((sum, c) => sum + (c.rolloverInCad ?? 0), 0),
+    );
+
+    const monthlyIncomeForAssign =
+      budgetSummary.actualIncomeCad > 0
+        ? budgetSummary.actualIncomeCad
+        : salarySummary.monthlyNetCad;
+    const readyToAssignSummary = computeReadyToAssign(
+      monthlyIncomeForAssign,
+      budgetSummary.totalBudgetedCad,
+    );
 
     const sixMonthTrend: BudgetSixMonthTrendPoint[] = [];
     for (let offset = -5; offset <= 0; offset += 1) {
@@ -650,13 +842,26 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       });
     }
 
-    const recurringItems = normalizeRows<Record<string, unknown>>(
+    const rawRecurringItems = normalizeRows<Record<string, unknown>>(
       db
         .prepare(
           `SELECT * FROM recurring_items WHERE workspace = ? ORDER BY next_due_date ASC, name ASC`,
         )
         .all(workspace) as Record<string, unknown>[],
     ).map(mapRecurringItemRow);
+
+    const recurringItems: RecurringBill[] = rawRecurringItems.map((item) =>
+      enrichRecurringBill(item, asOfDate),
+    );
+
+    const upcomingItems = recurringItems.filter(
+      (r) => r.active && !r.isIncome && (r.isDueWithin14Days || r.isOverdue),
+    );
+    const upcoming14Days = {
+      items: upcomingItems,
+      totalCad: round2(upcomingItems.reduce((sum, r) => sum + r.amount, 0)),
+      count: upcomingItems.length,
+    };
 
     const monthlyRecurringTotalCad = round2(
       recurringItems
@@ -680,7 +885,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
         linkedAccountId && accountBalances.has(linkedAccountId)
           ? accountBalances.get(linkedAccountId)!
           : null;
-      const goal = mapSavingsGoalRow(row, linkedBalance);
+      const goal = mapSavingsGoalRow(row, linkedBalance, asOfDate);
       if (goal.autoSyncBalance && goal.linkedAccountId && linkedBalance !== null) {
         const syncedAmount = Math.max(0, round2(linkedBalance));
         if (Math.abs(syncedAmount - goal.currentAmount) > 0.005) {
@@ -732,10 +937,14 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       actualIncomeThisMonthCad: budgetSummary.actualIncomeCad,
       totalSpentThisMonthCad: budgetSummary.totalSpentCad,
       totalBudgetedCad: budgetSummary.totalBudgetedCad,
+      readyToAssignCad: readyToAssignSummary.readyToAssignCad,
+      totalAssignedCad: readyToAssignSummary.totalAssignedCad,
+      totalRolloverInCad,
       bucketBreakdown: budgetSummary.bucketBreakdown,
       categories: enrichedCategories,
       recurringItems,
       monthlyRecurringTotalCad,
+      upcoming14Days,
       savingsGoals,
       auditSummary,
       sixMonthTrend,
@@ -893,8 +1102,8 @@ export function createBudgetRouter(db: DatabaseSync): Router {
 
     db.prepare(
       `INSERT INTO budget_categories (
-         id, workspace, name, bucket, parent_id, monthly_limit, color, sort_order, created_at, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         id, workspace, name, bucket, parent_id, monthly_limit, rollover_enabled, color, sort_order, created_at, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(
       id,
       workspace,
@@ -902,6 +1111,7 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       body.bucket,
       parentId,
       body.monthlyLimit,
+      body.rolloverEnabled ? 1 : 0,
       body.color,
       sortOrder,
       nowIso,
@@ -970,17 +1180,20 @@ export function createBudgetRouter(db: DatabaseSync): Router {
 
     const nowIso = new Date().toISOString();
     const nextName = body.name ?? existing.name;
+    const nextRolloverEnabled =
+      body.rolloverEnabled !== undefined ? body.rolloverEnabled : existing.rolloverEnabled;
 
     runInTransaction(db, () => {
       db.prepare(
         `UPDATE budget_categories
-         SET name = ?, bucket = ?, parent_id = ?, monthly_limit = ?, color = ?, sort_order = ?, updated_at = ?
+         SET name = ?, bucket = ?, parent_id = ?, monthly_limit = ?, rollover_enabled = ?, color = ?, sort_order = ?, updated_at = ?
          WHERE id = ? AND workspace = ?`,
       ).run(
         nextName,
         body.bucket ?? existing.bucket,
         nextParentId,
         body.monthlyLimit ?? existing.monthlyLimit,
+        nextRolloverEnabled ? 1 : 0,
         body.color ?? existing.color,
         body.sortOrder ?? existing.sortOrder,
         nowIso,
@@ -1145,6 +1358,109 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       fromMonth: body.fromMonth,
       toMonth: body.toMonth,
       copiedCount,
+    };
+    res.json(response);
+  });
+
+  router.post('/move-money', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = moveMoneySchema.parse(req.body);
+    const amount = round2(body.amount);
+
+    if (body.fromCategoryId === body.toCategoryId) {
+      throw new HttpError(400, 'SAME_CATEGORY', 'Source and destination categories must differ');
+    }
+
+    const baseCategories = normalizeRows<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM budget_categories WHERE workspace = ?`)
+        .all(workspace) as Record<string, unknown>[],
+    ).map(mapBudgetCategoryRow);
+
+    const byId = new Map(baseCategories.map((c) => [c.id, c]));
+    const toCat = byId.get(body.toCategoryId);
+    if (!toCat) {
+      throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Destination budget category not found');
+    }
+
+    const isFromReadyToAssign = body.fromCategoryId === 'ready_to_assign';
+    const fromCat = isFromReadyToAssign ? null : byId.get(body.fromCategoryId);
+    if (!isFromReadyToAssign && !fromCat) {
+      throw new HttpError(404, 'CATEGORY_NOT_FOUND', 'Source budget category not found');
+    }
+
+    const overridesByMonth = loadMonthLimitOverrides(db, workspace);
+    const monthOverrides = overridesByMonth.get(body.month);
+
+    const currentToLimit = monthOverrides?.get(toCat.id) ?? toCat.monthlyLimit;
+    const nextToLimit = round2(currentToLimit + amount);
+
+    let nextFromLimit = 0;
+    if (fromCat) {
+      const currentFromLimit = monthOverrides?.get(fromCat.id) ?? fromCat.monthlyLimit;
+      if (currentFromLimit + 0.005 < amount) {
+        throw new HttpError(
+          400,
+          'INSUFFICIENT_ASSIGNED',
+          `Cannot move $${amount.toFixed(2)} from "${fromCat.name}" (only $${currentFromLimit.toFixed(2)} assigned)`,
+        );
+      }
+      nextFromLimit = round2(Math.max(0, currentFromLimit - amount));
+    }
+
+    const nowIso = new Date().toISOString();
+    runInTransaction(db, () => {
+      const upsertStmt = db.prepare(
+        `INSERT INTO budget_category_limits (workspace, category_id, month, monthly_limit, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (workspace, category_id, month)
+         DO UPDATE SET monthly_limit = excluded.monthly_limit, updated_at = excluded.updated_at`,
+      );
+      if (fromCat) {
+        upsertStmt.run(workspace, fromCat.id, body.month, nextFromLimit, nowIso);
+      }
+      upsertStmt.run(workspace, toCat.id, body.month, nextToLimit, nowIso);
+    });
+
+    const updatedOverrides = loadMonthLimitOverrides(db, workspace);
+    const effectiveCats = applyMonthOverrides(baseCategories, body.month, updatedOverrides);
+    const totalAssignedCad = round2(
+      effectiveCats
+        .filter((c) => !c.parentId)
+        .reduce((sum, c) => sum + Math.max(0, c.monthlyLimit), 0),
+    );
+
+    const salaryRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM salary_profiles WHERE workspace = ? ORDER BY updated_at DESC LIMIT 1`)
+        .get(workspace) as Record<string, unknown> | undefined,
+    );
+    const salarySummary = computeSalarySummary(salaryRow ? mapSalaryProfileRow(salaryRow) : null);
+    const transactions = normalizeRows<Record<string, unknown>>(
+      db.prepare(`SELECT * FROM transactions WHERE workspace = ?`).all(workspace) as Record<
+        string,
+        unknown
+      >[],
+    ).map(mapTransactionRow);
+    const monthSummary = computeMonthlyBudgetSummary(
+      transactions,
+      effectiveCats,
+      body.month,
+      getLocalIsoDate(),
+    );
+    const monthlyIncomeForAssign =
+      monthSummary.actualIncomeCad > 0
+        ? monthSummary.actualIncomeCad
+        : salarySummary.monthlyNetCad;
+    const { readyToAssignCad } = computeReadyToAssign(monthlyIncomeForAssign, totalAssignedCad);
+
+    const response: MoveBudgetMoneyResponse = {
+      ok: true,
+      month: body.month,
+      fromCategoryId: body.fromCategoryId,
+      toCategoryId: body.toCategoryId,
+      amount,
+      readyToAssignCad,
     };
     res.json(response);
   });
@@ -1352,6 +1668,45 @@ export function createBudgetRouter(db: DatabaseSync): Router {
     res.json({ ok: true, id });
   });
 
+  router.post('/recurring/:id/mark-paid', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+
+    const existingRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM recurring_items WHERE id = ? AND workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!existingRow) {
+      throw new HttpError(404, 'RECURRING_NOT_FOUND', 'Recurring item not found');
+    }
+    const existing = mapRecurringItemRow(existingRow);
+    const previousDueDate = existing.nextDueDate;
+    const nextDueDate = advanceIsoDateByCadence(previousDueDate, existing.cadence);
+    const todayIso = getLocalIsoDate();
+    const nowIso = new Date().toISOString();
+
+    db.prepare(
+      `UPDATE recurring_items
+       SET next_due_date = ?,
+           last_seen_date = ?,
+           updated_at = ?
+       WHERE id = ? AND workspace = ?`,
+    ).run(nextDueDate, todayIso, nowIso, id, workspace);
+
+    const updatedItem = mapRecurringItemRow(
+      normalizeRow(
+        db.prepare(`SELECT * FROM recurring_items WHERE id = ?`).get(id) as Record<string, unknown>,
+      )!,
+    );
+    const response: MarkRecurringPaidResponse = {
+      item: enrichRecurringBill(updatedItem, todayIso),
+      previousDueDate,
+      nextDueDate,
+    };
+    res.json(response);
+  });
+
   router.post('/goals', (req, res) => {
     const workspace = resolveWorkspace(db, req);
     const user = getAuthenticatedUser(req, db);
@@ -1527,6 +1882,155 @@ export function createBudgetRouter(db: DatabaseSync): Router {
       throw new HttpError(404, 'GOAL_NOT_FOUND', 'Savings goal not found');
     }
     res.json({ ok: true, id });
+  });
+
+  router.get('/rules', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const rules = getWorkspaceRules(db, workspace);
+    const response: RulesListResponse = { rules };
+    res.json(response);
+  });
+
+  router.post('/rules', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const body = createRuleSchema.parse(req.body);
+
+    if (body.matchType === 'regex') {
+      try {
+        new RegExp(body.pattern, 'i');
+      } catch {
+        throw new HttpError(400, 'INVALID_REGEX', 'Invalid regular expression pattern');
+      }
+    }
+
+    const id = crypto.randomUUID();
+    const nowIso = new Date().toISOString();
+    const isTransfer = body.isTransfer || body.bucket === 'transfer';
+
+    db.prepare(
+      `INSERT INTO categorization_rules (
+         id, workspace, pattern, match_type, category, bucket, merchant_override,
+         clean_payee, split_pct, shared_label, is_shared,
+         is_transfer, priority, enabled, created_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      workspace,
+      body.pattern,
+      body.matchType,
+      body.category,
+      body.bucket,
+      body.merchantOverride ?? null,
+      body.cleanPayee ?? null,
+      body.splitPct ?? null,
+      body.sharedLabel ?? null,
+      body.isShared ? 1 : 0,
+      isTransfer ? 1 : 0,
+      body.priority,
+      body.enabled ? 1 : 0,
+      nowIso,
+    );
+
+    const createdRow = normalizeRow<Record<string, unknown>>(
+      db.prepare(`SELECT * FROM categorization_rules WHERE id = ?`).get(id) as Record<
+        string,
+        unknown
+      >,
+    )!;
+    const response: RuleResponse = { rule: mapRuleRow(createdRow) };
+    res.status(201).json(response);
+  });
+
+  router.patch('/rules/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const body = updateRuleSchema.parse(req.body);
+
+    const existingRow = normalizeRow<Record<string, unknown>>(
+      db
+        .prepare(`SELECT * FROM categorization_rules WHERE id = ? AND workspace = ?`)
+        .get(id, workspace) as Record<string, unknown> | undefined,
+    );
+    if (!existingRow) {
+      throw new HttpError(404, 'RULE_NOT_FOUND', 'Categorization rule not found');
+    }
+    const existing = mapRuleRow(existingRow);
+
+    const nextMatchType = body.matchType ?? existing.matchType;
+    const nextPattern = body.pattern ?? existing.pattern;
+    if (nextMatchType === 'regex') {
+      try {
+        new RegExp(nextPattern, 'i');
+      } catch {
+        throw new HttpError(400, 'INVALID_REGEX', 'Invalid regular expression pattern');
+      }
+    }
+
+    const nextBucket = body.bucket ?? existing.bucket;
+    const nextIsTransfer =
+      body.isTransfer !== undefined
+        ? body.isTransfer || nextBucket === 'transfer'
+        : existing.isTransfer || nextBucket === 'transfer';
+
+    db.prepare(
+      `UPDATE categorization_rules
+       SET pattern = ?,
+           match_type = ?,
+           category = ?,
+           bucket = ?,
+           merchant_override = ?,
+           clean_payee = ?,
+           split_pct = ?,
+           shared_label = ?,
+           is_shared = ?,
+           is_transfer = ?,
+           priority = ?,
+           enabled = ?
+       WHERE id = ? AND workspace = ?`,
+    ).run(
+      nextPattern,
+      nextMatchType,
+      body.category ?? existing.category,
+      nextBucket,
+      body.merchantOverride !== undefined ? body.merchantOverride : (existing.merchantOverride ?? null),
+      body.cleanPayee !== undefined ? body.cleanPayee : (existing.cleanPayee ?? null),
+      body.splitPct !== undefined ? body.splitPct : (existing.splitPct ?? null),
+      body.sharedLabel !== undefined ? body.sharedLabel : (existing.sharedLabel ?? null),
+      body.isShared !== undefined ? (body.isShared ? 1 : 0) : existing.isShared ? 1 : 0,
+      nextIsTransfer ? 1 : 0,
+      body.priority ?? existing.priority,
+      body.enabled !== undefined ? (body.enabled ? 1 : 0) : existing.enabled ? 1 : 0,
+      id,
+      workspace,
+    );
+
+    const updatedRow = normalizeRow<Record<string, unknown>>(
+      db.prepare(`SELECT * FROM categorization_rules WHERE id = ?`).get(id) as Record<
+        string,
+        unknown
+      >,
+    )!;
+    const response: RuleResponse = { rule: mapRuleRow(updatedRow) };
+    res.json(response);
+  });
+
+  router.delete('/rules/:id', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const { id } = req.params;
+    const result = db
+      .prepare(`DELETE FROM categorization_rules WHERE id = ? AND workspace = ?`)
+      .run(id, workspace);
+    if (result.changes === 0) {
+      throw new HttpError(404, 'RULE_NOT_FOUND', 'Categorization rule not found');
+    }
+    res.json({ ok: true, id });
+  });
+
+  router.post('/rules/apply-existing', (req, res) => {
+    const workspace = resolveWorkspace(db, req);
+    const updatedCount = applyRulesToWorkspace(db, workspace);
+    const response: ApplyRulesResponse = { updatedCount };
+    res.json(response);
   });
 
   return router;

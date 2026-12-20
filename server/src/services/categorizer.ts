@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { normalizeRows, runInTransaction } from '../db/connection.js';
+import '@shared/types/api';
 import type { CategorizationRule, TransactionBucket, Workspace } from '@shared/types/finance';
 
 interface RawRuleRow extends Record<string, unknown> {
@@ -10,6 +11,10 @@ interface RawRuleRow extends Record<string, unknown> {
   category: string;
   bucket: TransactionBucket;
   merchant_override: string | null;
+  clean_payee: string | null;
+  split_pct: number | null;
+  shared_label: string | null;
+  is_shared: number;
   is_transfer: number;
   priority: number;
   enabled: number;
@@ -22,11 +27,14 @@ interface RawTxForCategorizer extends Record<string, unknown> {
   date: string;
   description: string;
   merchant: string;
+  display_merchant: string | null;
+  amount: number;
   amount_cad: number;
   category: string;
   bucket: TransactionBucket;
   is_transfer: number;
   transfer_pair_id: string | null;
+  notes: string | null;
 }
 
 export function mapRuleRow(row: Record<string, unknown>): CategorizationRule {
@@ -39,6 +47,10 @@ export function mapRuleRow(row: Record<string, unknown>): CategorizationRule {
     category: r.category,
     bucket: r.bucket,
     merchantOverride: r.merchant_override ?? null,
+    cleanPayee: r.clean_payee ?? null,
+    splitPct: r.split_pct != null ? Number(r.split_pct) : null,
+    sharedLabel: r.shared_label ?? null,
+    isShared: Boolean(r.is_shared),
     isTransfer: Boolean(r.is_transfer),
     priority: Number(r.priority),
     enabled: Boolean(r.enabled),
@@ -50,7 +62,8 @@ export function getWorkspaceRules(db: DatabaseSync, workspace: Workspace): Categ
   const rows = normalizeRows<RawRuleRow>(
     db
       .prepare(
-        `SELECT id, workspace, pattern, match_type, category, bucket, merchant_override, is_transfer, priority, enabled, created_at
+        `SELECT id, workspace, pattern, match_type, category, bucket, merchant_override,
+                clean_payee, split_pct, shared_label, is_shared, is_transfer, priority, enabled, created_at
          FROM categorization_rules
          WHERE workspace = ?
          ORDER BY priority ASC, created_at ASC, id ASC`,
@@ -240,7 +253,8 @@ export function applyRulesToWorkspace(db: DatabaseSync, workspace: Workspace): n
     const transactions = normalizeRows<RawTxForCategorizer>(
       db
         .prepare(
-          `SELECT id, account_id, date, description, merchant, amount_cad, category, bucket, is_transfer, transfer_pair_id
+          `SELECT id, account_id, date, description, merchant, display_merchant, amount, amount_cad,
+                  category, bucket, is_transfer, transfer_pair_id, notes
            FROM transactions
            WHERE workspace = ?`,
         )
@@ -253,10 +267,19 @@ export function applyRulesToWorkspace(db: DatabaseSync, workspace: Workspace): n
        SET category = ?,
            bucket = ?,
            merchant = ?,
+           display_merchant = ?,
+           amount = ?,
+           amount_cad = ?,
            is_transfer = ?,
+           notes = ?,
            updated_at = ?
        WHERE id = ? AND workspace = ?`,
     );
+
+    const round2 = (n: number): number => {
+      const r = Math.round((n + Number.EPSILON) * 100) / 100;
+      return Object.is(r, -0) ? 0 : r;
+    };
 
     const updatedIds = new Set<string>();
 
@@ -272,18 +295,56 @@ export function applyRulesToWorkspace(db: DatabaseSync, workspace: Workspace): n
         isAlreadyPaired && !matched.isTransfer ? tx.bucket : matched.bucket;
       const nextCategory =
         isAlreadyPaired && !matched.isTransfer ? tx.category : matched.category;
-      const nextMerchant =
-        matched.merchantOverride && matched.merchantOverride.trim() !== ''
-          ? matched.merchantOverride.trim()
-          : tx.merchant;
+
+      const cleanPayee = matched.cleanPayee?.trim() || '';
+      const merchantOverride = matched.merchantOverride?.trim() || '';
+      const nextMerchant = cleanPayee || merchantOverride || tx.merchant;
+      const nextDisplayMerchant = cleanPayee || tx.display_merchant || null;
+
+      let nextAmount = Number(tx.amount);
+      let nextAmountCad = Number(tx.amount_cad);
+      let nextNotes = tx.notes ?? null;
+
+      const existingNotes = tx.notes ?? '';
+      const alreadySharedTagged = existingNotes.includes('[shared:');
+      if (matched.isShared && !alreadySharedTagged) {
+        const pct = matched.splitPct;
+        const hasValidSplit = pct != null && Number.isFinite(pct) && pct > 0 && pct < 100;
+        if (hasValidSplit) {
+          const factor = pct / 100;
+          nextAmount = round2(nextAmount * factor);
+          nextAmountCad = round2(nextAmountCad * factor);
+        }
+        const labelPart = matched.sharedLabel?.trim() || 'Shared';
+        const tag = hasValidSplit
+          ? `[shared:${labelPart}:${pct}%]`
+          : `[shared:${labelPart}]`;
+        nextNotes = existingNotes ? `${existingNotes} ${tag}` : tag;
+      }
 
       if (
         nextCategory !== tx.category ||
         nextBucket !== tx.bucket ||
         nextMerchant !== tx.merchant ||
-        nextIsTransfer !== Number(tx.is_transfer)
+        nextDisplayMerchant !== (tx.display_merchant ?? null) ||
+        Math.abs(nextAmount - Number(tx.amount)) > 0.001 ||
+        Math.abs(nextAmountCad - Number(tx.amount_cad)) > 0.001 ||
+        nextIsTransfer !== Number(tx.is_transfer) ||
+        nextNotes !== (tx.notes ?? null)
       ) {
-        updateStmt.run(nextCategory, nextBucket, nextMerchant, nextIsTransfer, nowIso, tx.id, workspace);
+        updateStmt.run(
+          nextCategory,
+          nextBucket,
+          nextMerchant,
+          nextDisplayMerchant,
+          nextAmount,
+          nextAmountCad,
+          nextIsTransfer,
+          nextNotes,
+          nowIso,
+          tx.id,
+          workspace,
+        );
         updatedIds.add(tx.id);
       }
     }

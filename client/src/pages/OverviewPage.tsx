@@ -14,6 +14,7 @@ import {
 import {
   AlertTriangle,
   ArrowRight,
+  Compass,
   Landmark,
   Plus,
   RefreshCw,
@@ -49,6 +50,7 @@ import {
   buildBudgetHref,
   buildInvestmentsHref,
   buildPlannerHref,
+  buildStocksHref,
   buildTransactionHref,
   buildTransactionsHref,
   getMonthRangeForDate,
@@ -581,10 +583,10 @@ export function OverviewPage() {
                       onClick={handleScrollToTrend}
                       className={`overview-hero-delta overview-hero-delta-btn ${
                         data.netWorthDelta30dCad > 0
-                          ? 'text-positive'
+                          ? 'is-positive text-positive'
                           : data.netWorthDelta30dCad < 0
-                            ? 'text-negative'
-                            : 'text-secondary'
+                            ? 'is-negative text-negative'
+                            : 'is-neutral text-secondary'
                       }`}
                       title="Jump to Net Worth Trend chart"
                     >
@@ -695,6 +697,49 @@ export function OverviewPage() {
               </div>
             </div>
           </section>
+
+          {/* Wealthsimple-style Quick Actions Pill Strip */}
+          <nav className="overview-quick-actions" aria-label="Quick actions">
+            <Link
+              to={buildTransactionsHref({ add: true })}
+              className="overview-quick-action-pill is-primary"
+            >
+              <span className="overview-quick-action-icon" aria-hidden="true">
+                <Plus size={15} />
+              </span>
+              <span>Add Transaction</span>
+            </Link>
+
+            <Link
+              to={buildAccountsHref({ tab: 'sync' })}
+              className="overview-quick-action-pill"
+            >
+              <span className="overview-quick-action-icon" aria-hidden="true">
+                <RefreshCw size={15} />
+              </span>
+              <span>Sync Accounts</span>
+            </Link>
+
+            <Link
+              to={buildStocksHref()}
+              className="overview-quick-action-pill"
+            >
+              <span className="overview-quick-action-icon" aria-hidden="true">
+                <TrendingUp size={15} />
+              </span>
+              <span>Stocks</span>
+            </Link>
+
+            <Link
+              to={buildPlannerHref()}
+              className="overview-quick-action-pill"
+            >
+              <span className="overview-quick-action-icon" aria-hidden="true">
+                <Compass size={15} />
+              </span>
+              <span>Planner</span>
+            </Link>
+          </nav>
 
           {/* 4 KPI Cards */}
           <section className="kpi-grid" aria-label="Key metrics">

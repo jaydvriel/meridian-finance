@@ -649,3 +649,186 @@ export function detectRecurringTransactions(
 
   return candidates.sort((a, b) => b.amount - a.amount || b.occurrences - a.occurrences);
 }
+
+// ---------------------------------------------------------------------------
+// YNAB-style Rollover, Ready to Assign, and Savings Goal Pace Helpers
+// ---------------------------------------------------------------------------
+
+export interface CategoryRolloverInput {
+  rolloverEnabled: boolean;
+  priorLimitCad: number;
+  priorSpentCad: number;
+  priorRolloverInCad?: number;
+}
+
+/**
+ * Opt-in rollover: positive surplus from prior month carries forward into
+ * rolloverInCad; negative overspending resets to $0.
+ */
+export function computeCategoryRollover(input: CategoryRolloverInput): number {
+  if (!input.rolloverEnabled) {
+    return 0;
+  }
+  const priorLimit = Number.isFinite(input.priorLimitCad) ? Math.max(0, input.priorLimitCad) : 0;
+  const priorRollover =
+    input.priorRolloverInCad != null && Number.isFinite(input.priorRolloverInCad)
+      ? Math.max(0, input.priorRolloverInCad)
+      : 0;
+  const priorSpent = Number.isFinite(input.priorSpentCad) ? Math.max(0, input.priorSpentCad) : 0;
+  const surplus = priorLimit + priorRollover - priorSpent;
+  return surplus > 0 ? round2(surplus) : 0;
+}
+
+export function computeCategoryAvailableCad(
+  monthlyLimitCad: number,
+  spentCad: number,
+  rolloverInCad = 0,
+): number {
+  const limit = Number.isFinite(monthlyLimitCad) ? Math.max(0, monthlyLimitCad) : 0;
+  const spent = Number.isFinite(spentCad) ? Math.max(0, spentCad) : 0;
+  const rollover = Number.isFinite(rolloverInCad) ? Math.max(0, rolloverInCad) : 0;
+  return round2(limit + rollover - spent);
+}
+
+export interface ReadyToAssignSummary {
+  monthlyIncomeCad: number;
+  totalAssignedCad: number;
+  readyToAssignCad: number;
+  isOverAssigned: boolean;
+}
+
+export function computeReadyToAssign(
+  monthlyIncomeCad: number,
+  totalAssignedCad: number,
+): ReadyToAssignSummary {
+  const income = round2(Math.max(0, Number.isFinite(monthlyIncomeCad) ? monthlyIncomeCad : 0));
+  const assigned = round2(Math.max(0, Number.isFinite(totalAssignedCad) ? totalAssignedCad : 0));
+  const readyToAssignCad = round2(income - assigned);
+  return {
+    monthlyIncomeCad: income,
+    totalAssignedCad: assigned,
+    readyToAssignCad,
+    isOverAssigned: readyToAssignCad < 0,
+  };
+}
+
+export interface GoalPaceInput {
+  targetAmount: number;
+  currentAmount: number;
+  monthlyContribution: number;
+  targetDate?: string | null;
+  linkedAccountId?: string | null;
+  autoSyncBalance?: boolean;
+  linkedAccountBalanceCad?: number | null;
+  asOfDate?: string;
+}
+
+export type GoalPaceStatus = 'completed' | 'ahead' | 'on_track' | 'behind' | 'no_plan';
+
+export interface GoalPaceResult {
+  effectiveCurrentAmountCad: number;
+  remainingAmountCad: number;
+  progressPct: number;
+  neededThisMonthCad: number;
+  monthsRemainingToTargetDate: number | null;
+  projectedHitDate: string | null;
+  isOnTrack: boolean;
+  paceStatus: GoalPaceStatus;
+}
+
+function parseYearMonthFromIso(iso: string | null | undefined): { year: number; month: number } | null {
+  if (!iso) return null;
+  const match = /^(\d{4})-(\d{2})/.exec(iso.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  if (!Number.isFinite(year) || !Number.isFinite(month) || month < 1 || month > 12) {
+    return null;
+  }
+  return { year, month };
+}
+
+export function computeGoalPace(input: GoalPaceInput): GoalPaceResult {
+  const refDate = input.asOfDate ?? getLocalTodayIso();
+  const targetAmount = Number.isFinite(input.targetAmount) ? Math.max(0, round2(input.targetAmount)) : 0;
+  const fallbackCurrent = Number.isFinite(input.currentAmount) ? Math.max(0, round2(input.currentAmount)) : 0;
+  const hasLinkedBalance =
+    Boolean(input.linkedAccountId) &&
+    input.linkedAccountBalanceCad != null &&
+    Number.isFinite(input.linkedAccountBalanceCad);
+  const effectiveCurrentAmountCad = hasLinkedBalance
+    ? Math.max(0, round2(input.linkedAccountBalanceCad as number))
+    : fallbackCurrent;
+
+  const monthlyContribution = Number.isFinite(input.monthlyContribution)
+    ? Math.max(0, round2(input.monthlyContribution))
+    : 0;
+
+  const remainingAmountCad = round2(Math.max(0, targetAmount - effectiveCurrentAmountCad));
+  const progressPct =
+    targetAmount > 0
+      ? round4(Math.min(100, (effectiveCurrentAmountCad / targetAmount) * 100))
+      : 100;
+
+  let projectedHitDate: string | null = null;
+  if (remainingAmountCad <= 0) {
+    projectedHitDate = refDate;
+  } else if (monthlyContribution > 0) {
+    const monthsNeeded = Math.ceil(remainingAmountCad / monthlyContribution);
+    projectedHitDate = addMonthsIso(refDate, monthsNeeded);
+  }
+
+  const refYm = parseYearMonthFromIso(refDate);
+  const targetYm = parseYearMonthFromIso(input.targetDate);
+  let monthsRemainingToTargetDate: number | null = null;
+  if (refYm && targetYm) {
+    const diff = (targetYm.year - refYm.year) * 12 + (targetYm.month - refYm.month);
+    monthsRemainingToTargetDate = Math.max(0, diff);
+  }
+
+  let neededThisMonthCad = 0;
+  if (remainingAmountCad <= 0) {
+    neededThisMonthCad = 0;
+  } else if (monthsRemainingToTargetDate !== null) {
+    const divisor = Math.max(1, monthsRemainingToTargetDate);
+    neededThisMonthCad = round2(remainingAmountCad / divisor);
+  } else {
+    neededThisMonthCad = round2(Math.min(remainingAmountCad, monthlyContribution));
+  }
+
+  let paceStatus: GoalPaceStatus;
+  let isOnTrack: boolean;
+  if (remainingAmountCad <= 0) {
+    paceStatus = 'completed';
+    isOnTrack = true;
+  } else if (monthsRemainingToTargetDate !== null) {
+    if (monthlyContribution >= neededThisMonthCad * 1.05) {
+      paceStatus = 'ahead';
+      isOnTrack = true;
+    } else if (monthlyContribution >= neededThisMonthCad) {
+      paceStatus = 'on_track';
+      isOnTrack = true;
+    } else {
+      paceStatus = 'behind';
+      isOnTrack = false;
+    }
+  } else if (monthlyContribution > 0) {
+    paceStatus = 'on_track';
+    isOnTrack = true;
+  } else {
+    paceStatus = 'no_plan';
+    isOnTrack = false;
+  }
+
+  return {
+    effectiveCurrentAmountCad,
+    remainingAmountCad,
+    progressPct,
+    neededThisMonthCad,
+    monthsRemainingToTargetDate,
+    projectedHitDate,
+    isOnTrack,
+    paceStatus,
+  };
+}
+

@@ -1691,3 +1691,121 @@
   margin-top: 4px;
 }
 
+/* Mobile (<= 640px) Native Banking Feed & Filter Pill Scrolling */
+@media (max-width: 640px) {
+  .tx-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+
+  .tx-toolbar-card {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .tx-filter-bottom {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 10px;
+    padding-top: 10px;
+  }
+
+  .tx-bucket-scroll,
+  .tx-cat-filter-scroll {
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    scroll-snap-type: x proximity;
+    padding-bottom: 2px;
+  }
+
+  .tx-bucket-scroll::-webkit-scrollbar,
+  .tx-cat-filter-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tx-active-chips {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding-bottom: 2px;
+  }
+
+  .tx-active-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .tx-filter-chip {
+    flex: 0 0 auto;
+    min-height: 30px;
+    padding: 4px 10px;
+  }
+
+  .tx-ledger-card .mobile-list-row {
+    padding: 13px 14px;
+    gap: 8px;
+    -webkit-tap-highlight-color: transparent;
+    transition: background-color 120ms ease;
+  }
+
+  .tx-ledger-card .mobile-list-row:active {
+    background-color: var(--bg-subtle);
+  }
+
+  .tx-ledger-card .mobile-list-top {
+    gap: 10px;
+    align-items: flex-start;
+  }
+
+  .tx-ledger-card .mobile-list-title {
+    font-size: 0.9375rem;
+    line-height: 1.3;
+  }
+
+  .tx-ledger-card .mobile-list-subtitle {
+    margin-top: 3px;
+    gap: 5px;
+    font-size: 0.78rem;
+  }
+
+  .tx-ledger-card .mobile-list-amount {
+    font-variant-numeric: tabular-nums;
+    font-size: 0.9375rem;
+    text-align: right;
+    flex-shrink: 0;
+  }
+
+  .tx-ledger-card .mobile-list-bottom {
+    padding-top: 2px;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .tx-ledger-card .mobile-list-meta {
+    gap: 6px;
+  }
+
+  .tx-ledger-card .tx-inline-cat-select {
+    min-width: 112px;
+    max-width: 148px;
+    min-height: 32px;
+    font-size: 0.78rem;
+  }
+
+  .tx-ledger-card .tx-transfer-pill {
+    min-height: 30px;
+    padding: 3px 10px;
+  }
+
+  .tx-ledger-card .tx-checkbox {
+    width: 18px;
+    height: 18px;
+  }
+
+  .tx-pagination-bar {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+}

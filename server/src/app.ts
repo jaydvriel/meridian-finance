@@ -43,6 +43,40 @@ function parseAllowedOrigins(raw: string | undefined): Set<string> | null {
   return entries.length > 0 ? new Set(entries) : null;
 }
 
+function isPrivateOrLocalOrigin(originUrl: string): boolean {
+  try {
+    const parsed = new URL(originUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+    const h = parsed.hostname.toLowerCase();
+    if (h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]') return true;
+    if (h.endsWith('.ts.net') || h.endsWith('.local')) return true;
+    const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (!ipv4) return false;
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 10) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // Tailscale CGNAT 100.64.0.0/10
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isRequestOriginAllowed(req: Request, rawOrigin: string): boolean {
+  const normalizedOrigin = rawOrigin.trim().replace(/\/+$/, '');
+  const host = req.headers.host;
+  const proto = isHttpsRequest(req) ? 'https' : 'http';
+  if (host && normalizedOrigin === `${proto}://${host}`) {
+    return true;
+  }
+  const allowedOrigins = parseAllowedOrigins(process.env.MERIDIAN_ALLOWED_ORIGINS);
+  if (allowedOrigins) {
+    return allowedOrigins.has(normalizedOrigin);
+  }
+  return isPrivateOrLocalOrigin(normalizedOrigin);
+}
+
 export function createApp(db: DatabaseSync): express.Express {
   ensureSeeded(db);
 
@@ -61,31 +95,41 @@ export function createApp(db: DatabaseSync): express.Express {
 
   app.use(
     cors<Request>((req, callback) => {
-      const allowedOrigins = parseAllowedOrigins(process.env.MERIDIAN_ALLOWED_ORIGINS);
-      if (!allowedOrigins) {
-        callback(null, { origin: true, credentials: true });
-        return;
-      }
-
       const requestOrigin = req.headers.origin;
       if (!requestOrigin) {
         callback(null, { origin: true, credentials: true });
         return;
       }
-
-      const normalizedOrigin = requestOrigin.trim().replace(/\/+$/, '');
-      const host = req.headers.host;
-      const proto = isHttpsRequest(req) ? 'https' : 'http';
-      const isSameOrigin = Boolean(host && normalizedOrigin === `${proto}://${host}`);
-
       callback(null, {
-        origin: isSameOrigin || allowedOrigins.has(normalizedOrigin),
+        origin: isRequestOriginAllowed(req, requestOrigin),
         credentials: true,
       });
     }),
   );
   app.use(express.json({ limit: '15mb' }));
   app.use(attachCookiesMiddleware);
+
+  // Explicit CSRF Origin check for state-changing API requests
+  app.use('/api', (req, res, next) => {
+    const method = req.method.toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+      next();
+      return;
+    }
+    const requestOrigin = req.headers.origin;
+    if (typeof requestOrigin === 'string' && requestOrigin.trim() !== '') {
+      if (!isRequestOriginAllowed(req, requestOrigin)) {
+        res.status(403).json({
+          error: {
+            code: 'FORBIDDEN_ORIGIN',
+            message: 'Cross-origin state-changing request rejected.',
+          },
+        });
+        return;
+      }
+    }
+    next();
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, timestamp: new Date().toISOString() });

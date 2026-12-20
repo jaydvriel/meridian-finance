@@ -16,6 +16,7 @@ import {
   YAxis,
 } from 'recharts';
 import { StockPlanPanel } from '../components/stocks/StockPlanPanel';
+import { relativeStrengthIndex, simpleMovingAverage } from '@shared/analytics/technicals';
 import {
   ArrowUpRight,
   Bell,
@@ -720,6 +721,9 @@ export function StocksPage() {
   const [showTargetBuyLine, setShowTargetBuyLine] = useState<boolean>(true);
   const [showTargetSellLine, setShowTargetSellLine] = useState<boolean>(true);
   const [showAlertLines, setShowAlertLines] = useState<boolean>(true);
+  const [showMa50, setShowMa50] = useState<boolean>(false);
+  const [showMa200, setShowMa200] = useState<boolean>(false);
+  const [showRsi, setShowRsi] = useState<boolean>(false);
   const [creating52wAlert, setCreating52wAlert] = useState<'near_52w_high' | 'near_52w_low' | null>(null);
 
   // Inline chart benchmark overlay cache & state
@@ -1356,11 +1360,38 @@ export function StocksPage() {
     const targetWeightPct = matches.reduce((sum, h) => sum + (h.targetWeight || 0), 0);
     const weightDriftPct = weightPct - targetWeightPct;
     const accountMap = new Map<string, { id: string; name: string }>();
+    const accountTypeLabels = new Set<string>();
+    const formatSubtype = (raw: string | undefined): string => {
+      if (!raw) return '';
+      const u = raw.trim().toLowerCase();
+      if (u === 'tfsa') return 'TFSA';
+      if (u === 'rrsp') return 'RRSP';
+      if (u === 'fhsa') return 'FHSA';
+      if (u === 'resp') return 'RESP';
+      if (u === 'rrif') return 'RRIF';
+      if (u === 'non_reg' || u === 'non-reg' || u === 'taxable' || u === 'margin') return 'Non-Reg';
+      return raw.toUpperCase();
+    };
     for (const h of matches) {
       if (!accountMap.has(h.accountId)) {
         accountMap.set(h.accountId, { id: h.accountId, name: h.accountName });
       }
+      const lbl = formatSubtype(h.accountSubtype);
+      if (lbl) accountTypeLabels.add(lbl);
     }
+    const estAnnualDivCad = matches.reduce((sum, h) => sum + (h.estimatedAnnualDividendCad || 0), 0);
+    const upperSym = activeSymbol.trim().toUpperCase();
+    const dividendsReceived = (investmentsData.activities ?? [])
+      .filter(
+        (a) =>
+          a.type === 'dividend' &&
+          a.symbol?.trim().toUpperCase() === upperSym &&
+          a.currency === matches[0].currency,
+      )
+      .reduce((sum, a) => sum + Math.abs(a.amount || 0), 0);
+    const totalReturn = unrealizedGain + dividendsReceived;
+    const totalReturnPct = totalCostBasis > 0 ? (totalReturn / totalCostBasis) * 100 : 0;
+
     return {
       currency: matches[0].currency,
       totalShares,
@@ -1374,6 +1405,11 @@ export function StocksPage() {
       targetWeightPct,
       weightDriftPct,
       accounts: Array.from(accountMap.values()),
+      accountTypes: Array.from(accountTypeLabels),
+      estAnnualDivCad,
+      dividendsReceived,
+      totalReturn,
+      totalReturnPct,
     };
   }, [investmentsData, activeSymbol]);
 
@@ -1511,10 +1547,6 @@ export function StocksPage() {
         symbol: activeUpper,
         kind: targetKind,
         threshold,
-        note:
-          targetKind === 'below'
-            ? `Target buy (${formatPriceWithCurrency(threshold, quote.currency)})`
-            : `Target sell (${formatPriceWithCurrency(threshold, quote.currency)})`,
       });
       setAlertsBySymbol((prev) => ({
         ...prev,
@@ -1856,10 +1888,19 @@ export function StocksPage() {
     return items;
   }, [quote, details, ownedPosition]);
 
-  const { chartPoints, maxVolume, hasVolumeBars } = useMemo(() => {
+  const { chartPoints, maxVolume, hasVolumeBars, latestRsi } = useMemo(() => {
     if (!quote || quote.points.length === 0) {
-      return { chartPoints: [] as EnrichedStockChartPoint[], maxVolume: 0, hasVolumeBars: false };
+      return {
+        chartPoints: [] as EnrichedStockChartPoint[],
+        maxVolume: 0,
+        hasVolumeBars: false,
+        latestRsi: null as number | null,
+      };
     }
+    const closes = quote.points.map((p) => p.close);
+    const ma50Series = simpleMovingAverage(closes, 50);
+    const ma200Series = simpleMovingAverage(closes, 200);
+    const rsiSeries = relativeStrengthIndex(closes, 14);
     let maxV = 0;
     const firstClose = quote.points[0].close;
     const pts = quote.points.map((pt, idx) => {
@@ -1872,6 +1913,9 @@ export function StocksPage() {
         volume: pt.volume ?? null,
         isUp: pt.close >= prevClose,
         stockPct,
+        ma50: ma50Series[idx],
+        ma200: ma200Series[idx],
+        rsi: rsiSeries[idx],
       };
       for (const def of activeBenchmarkDefs) {
         const alignedPt = alignedBenchmarks[def.symbol]?.points[idx] ?? null;
@@ -1882,7 +1926,8 @@ export function StocksPage() {
       }
       return row;
     });
-    return { chartPoints: pts, maxVolume: maxV, hasVolumeBars: maxV > 0 };
+    const lastRsi = [...rsiSeries].reverse().find((v): v is number => v !== null) ?? null;
+    return { chartPoints: pts, maxVolume: maxV, hasVolumeBars: maxV > 0, latestRsi: lastRsi };
   }, [quote, activeBenchmarkDefs, alignedBenchmarks]);
 
   // Color switches green/red dynamically based on gain or loss!
@@ -2609,6 +2654,44 @@ export function StocksPage() {
                 </div>
               </div>
 
+              <div className="stocks-indicator-bar" role="group" aria-label="Technical indicators">
+                <span className="stocks-benchmark-label">Indicators</span>
+                <div className="stocks-benchmark-pills">
+                  <button
+                    type="button"
+                    className={`stocks-benchmark-toggle${showMa50 ? ' is-active' : ''}`}
+                    style={{ '--bench-color': '#3b82f6' } as CSSProperties}
+                    aria-pressed={showMa50}
+                    onClick={() => setShowMa50((v) => !v)}
+                  >
+                    <span className="stocks-benchmark-dot" aria-hidden="true" />
+                    <span>MA50</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`stocks-benchmark-toggle${showMa200 ? ' is-active' : ''}`}
+                    style={{ '--bench-color': '#a855f7' } as CSSProperties}
+                    aria-pressed={showMa200}
+                    onClick={() => setShowMa200((v) => !v)}
+                  >
+                    <span className="stocks-benchmark-dot" aria-hidden="true" />
+                    <span>MA200</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`stocks-benchmark-toggle${showRsi ? ' is-active' : ''}`}
+                    style={{ '--bench-color': '#f59e0b' } as CSSProperties}
+                    aria-pressed={showRsi}
+                    onClick={() => setShowRsi((v) => !v)}
+                  >
+                    <span className="stocks-benchmark-dot" aria-hidden="true" />
+                    <span>
+                      RSI(14){latestRsi !== null ? ` · ${latestRsi.toFixed(0)}` : ''}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
               {availableBenchmarks.length > 0 ? (
                 <div
                   className="stocks-benchmark-bar"
@@ -3096,6 +3179,33 @@ export function StocksPage() {
                           />
                         ))
                       : null}
+                    {showMa50 ? (
+                      <Line
+                        yAxisId="price"
+                        type="monotone"
+                        dataKey="ma50"
+                        name="MA50"
+                        stroke="#3b82f6"
+                        strokeWidth={1.5}
+                        dot={false}
+                        connectNulls={false}
+                        isAnimationActive={false}
+                      />
+                    ) : null}
+                    {showMa200 ? (
+                      <Line
+                        yAxisId="price"
+                        type="monotone"
+                        dataKey="ma200"
+                        name="MA200"
+                        stroke="#a855f7"
+                        strokeWidth={1.5}
+                        strokeDasharray="4 3"
+                        dot={false}
+                        connectNulls={false}
+                        isAnimationActive={false}
+                      />
+                    ) : null}
                     <Brush
                       dataKey="date"
                       height={22}
@@ -3107,6 +3217,56 @@ export function StocksPage() {
                   </ComposedChart>
                 </ResponsiveContainer>
               </div>
+
+              {showRsi ? (
+                <div className="stocks-rsi-panel" aria-label="RSI 14 technical indicator">
+                  <div className="stocks-rsi-header">
+                    <span className="stocks-rsi-title">RSI (14)</span>
+                    <span className="stocks-rsi-meta tabular-nums">
+                      {latestRsi !== null
+                        ? `${latestRsi.toFixed(1)} · ${
+                            latestRsi >= 70
+                              ? 'Overbought (≥70)'
+                              : latestRsi <= 30
+                                ? 'Oversold (≤30)'
+                                : 'Neutral'
+                          }`
+                        : 'Need at least 15 data points'}
+                    </span>
+                  </div>
+                  <div className="stocks-rsi-chart">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <ComposedChart
+                        data={chartPoints}
+                        margin={{ top: 4, right: 8, left: 0, bottom: 2 }}
+                      >
+                        <CartesianGrid stroke="var(--chart-grid)" vertical={false} strokeDasharray="3 4" />
+                        <XAxis dataKey="date" hide />
+                        <YAxis
+                          domain={[0, 100]}
+                          ticks={[30, 70]}
+                          width={58}
+                          tick={{ fill: 'var(--text-muted)', fontSize: 10 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <ReferenceLine y={70} stroke="var(--negative)" strokeDasharray="3 3" strokeOpacity={0.6} />
+                        <ReferenceLine y={30} stroke="var(--positive)" strokeDasharray="3 3" strokeOpacity={0.6} />
+                        <Line
+                          type="monotone"
+                          dataKey="rsi"
+                          name="RSI(14)"
+                          stroke="#f59e0b"
+                          strokeWidth={1.6}
+                          dot={false}
+                          connectNulls={false}
+                          isAnimationActive={false}
+                        />
+                      </ComposedChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+              ) : null}
             </>
           )}
         </div>
@@ -3124,6 +3284,9 @@ export function StocksPage() {
               <Briefcase size={16} className="stocks-section-icon" aria-hidden="true" />
               <h2 className="card-title">Your Position</h2>
               <div className="stocks-position-accounts">
+                {ownedPosition.accountTypes.map((typeLabel) => (
+                  <StatusBadge key={typeLabel} tone="benchmark" label={typeLabel} />
+                ))}
                 {ownedPosition.accounts.map((acc) => (
                   <StatusBadge
                     key={acc.id}
@@ -3214,6 +3377,45 @@ export function StocksPage() {
                   </span>
                 ) : null}
               </Link>
+              {ownedPosition.estAnnualDivCad > 0 || details?.dividendRate || details?.exDividendDate ? (
+                <div className="stocks-stat-cell">
+                  <span className="stocks-stat-label">Est. Annual Dividend</span>
+                  <span className="stocks-stat-value tabular-nums">
+                    {ownedPosition.estAnnualDivCad > 0 ? (
+                      <MoneyText amount={ownedPosition.estAnnualDivCad} currency="CAD" />
+                    ) : details?.dividendRate ? (
+                      formatPriceWithCurrency(
+                        details.dividendRate * ownedPosition.totalShares,
+                        quote?.currency ?? ownedPosition.currency,
+                      )
+                    ) : (
+                      '—'
+                    )}
+                  </span>
+                  {details?.exDividendDate ? (
+                    <span className="stocks-stat-sub tabular-nums">
+                      Next Ex-Div {formatDate(details.exDividendDate)}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
+              {ownedPosition.dividendsReceived > 0 ? (
+                <div className="stocks-stat-cell">
+                  <span className="stocks-stat-label">Total Return (incl. Div)</span>
+                  <span
+                    className={`stocks-stat-value tabular-nums ${
+                      ownedPosition.totalReturn >= 0 ? 'text-positive' : 'text-negative'
+                    }`}
+                  >
+                    {ownedPosition.totalReturn >= 0 ? '+' : ''}
+                    {formatPriceWithCurrency(ownedPosition.totalReturn, ownedPosition.currency)} (
+                    {formatPct(ownedPosition.totalReturnPct, true, 2)})
+                  </span>
+                  <span className="stocks-stat-sub tabular-nums">
+                    Incl. {formatPriceWithCurrency(ownedPosition.dividendsReceived, ownedPosition.currency)} dividends
+                  </span>
+                </div>
+              ) : null}
             </div>
           </div>
         </section>

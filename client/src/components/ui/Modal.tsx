@@ -97,6 +97,7 @@ export function Modal({
         aria-modal="true"
         aria-labelledby="meridian-modal-title"
       >
+        <div className="modal-sheet-handle" aria-hidden="true" />
         <div className="modal-header">
           <div>
             <h2 id="meridian-modal-title" className="modal-title">

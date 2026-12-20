@@ -1804,3 +1804,40 @@
   }
 }
 
+
+.stocks-indicator-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.stocks-rsi-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hairline);
+}
+
+.stocks-rsi-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+  font-size: 0.78rem;
+}
+
+.stocks-rsi-title {
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.stocks-rsi-meta {
+  color: var(--text-muted);
+}
+
+.stocks-rsi-chart {
+  width: 100%;
+  height: 110px;
+}

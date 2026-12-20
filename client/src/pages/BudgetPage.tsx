@@ -11,6 +11,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -23,11 +24,13 @@ import {
 } from '@shared/analytics/budget';
 import { calculatePayrollDeductions } from '@shared/analytics/payrollTax';
 import type {
+  BudgetCategoryStatus,
   BudgetOverviewResponse,
   CreateBudgetCategoryRequest,
   CreateRecurringItemRequest,
   CreateSavingsGoalRequest,
   DashboardAccountSummary,
+  RecurringBill,
 } from '@shared/types/api';
 import type {
   PayFrequency,
@@ -55,6 +58,10 @@ import {
   PageBackButton,
 } from '../components/ui';
 import { BudgetSixMonthChart } from '../components/budget/BudgetSixMonthChart';
+import { MoveMoneyModal } from '../components/budget/MoveMoneyModal';
+import { ReadyToAssignBar } from '../components/budget/ReadyToAssignBar';
+import { SharedRulesPanel } from '../components/budget/SharedRulesPanel';
+import { UpcomingBillsStrip } from '../components/budget/UpcomingBillsStrip';
 import { useApp } from '../context/AppContext';
 import {
   formatDate,
@@ -529,7 +536,7 @@ function formatMonthsToGoal(months: number): string {
 
 type BudgetTab = 'overview' | 'categories' | 'bills' | 'salary';
 type CategoryFilter = 'all' | 'needs' | 'wants' | 'savings';
-type CategoryStatusFilter = 'all' | 'over' | 'watch';
+type CategoryStatusFilter = 'all' | 'over' | 'watch' | 'rollover';
 
 const BUDGET_TABS: Array<{ id: BudgetTab; label: string }> = [
   { id: 'overview', label: 'Overview' },
@@ -573,6 +580,7 @@ interface CategoryModalState {
   name: string;
   bucket: TransactionBucket;
   monthlyLimit: string;
+  rolloverEnabled: boolean;
   color: string;
 }
 
@@ -761,7 +769,9 @@ export function BudgetPage() {
       ? urlBucketParam
       : 'all';
   const categoryStatusFilter: CategoryStatusFilter =
-    urlStatusParam === 'over' || urlStatusParam === 'watch' ? urlStatusParam : 'all';
+    urlStatusParam === 'over' || urlStatusParam === 'watch' || urlStatusParam === 'rollover'
+      ? urlStatusParam
+      : 'all';
   const categorySearch = urlSearchParam;
 
   const setCategoryFilter = useCallback(
@@ -888,9 +898,23 @@ export function BudgetPage() {
     name: '',
     bucket: 'needs',
     monthlyLimit: '250',
+    rolloverEnabled: false,
     color: CATEGORY_SWATCHES[0],
   });
   const [savingCategory, setSavingCategory] = useState<boolean>(false);
+  const [togglingRolloverId, setTogglingRolloverId] = useState<string | null>(null);
+  const [markingPaidId, setMarkingPaidId] = useState<string | null>(null);
+  const [moveMoneyModal, setMoveMoneyModal] = useState<{
+    open: boolean;
+    fromId: string | 'ready_to_assign';
+    toId: string;
+    amount?: number;
+  }>({
+    open: false,
+    fromId: 'ready_to_assign',
+    toId: '',
+    amount: undefined,
+  });
 
   // Recurring Modal
   const [recurringModal, setRecurringModal] = useState<RecurringModalState>({
@@ -1364,12 +1388,19 @@ export function BudgetPage() {
       !q || cat.name.toLowerCase().includes(q);
     const matchesStatus = (cat: (typeof base)[number]) => {
       if (categoryStatusFilter === 'all') return true;
+      if (categoryStatusFilter === 'rollover') {
+        return Boolean(cat.rolloverEnabled);
+      }
       const pacingStatus =
         'pacingStatus' in cat
           ? (cat as Partial<PacingBudgetCategoryStatus>).pacingStatus
           : undefined;
       if (categoryStatusFilter === 'over') {
-        return cat.remainingCad < 0 || cat.utilizationPct > 100 || pacingStatus === 'over';
+        return (
+          (cat.availableCad ?? cat.remainingCad) < 0 ||
+          cat.utilizationPct > 100 ||
+          pacingStatus === 'over'
+        );
       }
       // 'watch'
       return (
@@ -1471,6 +1502,29 @@ export function BudgetPage() {
       overdueCount,
     };
   }, [overview, workspace]);
+
+  const overspentCategories = useMemo<BudgetCategoryStatus[]>(() => {
+    if (!overview) return [];
+    return overview.categories.filter(
+      (c) =>
+        (c.bucket === 'needs' || c.bucket === 'wants' || c.bucket === 'savings') &&
+        (c.availableCad ?? c.remainingCad) < -0.005,
+    );
+  }, [overview]);
+
+  const upcoming14DaysSummary = useMemo(() => {
+    if (overview?.upcoming14Days) {
+      return overview.upcoming14Days;
+    }
+    const items = upcomingBills.items.filter((b) => b.daysUntil <= 14).map((b) => ({
+      ...b,
+      daysUntilDue: b.daysUntil,
+      isOverdue: b.daysUntil < 0,
+      isDueWithin14Days: true,
+    }));
+    const totalCad = round2(items.reduce((s, b) => s + Math.abs(b.amount), 0));
+    return { items, totalCad, count: items.length };
+  }, [overview, upcomingBills.items]);
 
   // Split bar normalized widths
   const splitVisualPcts = useMemo(() => {
@@ -1766,6 +1820,7 @@ export function BudgetPage() {
       name: '',
       bucket: categoryFilter === 'all' ? 'needs' : categoryFilter,
       monthlyLimit: '200',
+      rolloverEnabled: false,
       color: CATEGORY_SWATCHES[0],
     });
   };
@@ -1778,6 +1833,7 @@ export function BudgetPage() {
       name: '',
       bucket: parent.bucket,
       monthlyLimit: '100',
+      rolloverEnabled: Boolean(parent.rolloverEnabled),
       color: parent.color || CATEGORY_SWATCHES[0],
     });
   };
@@ -1790,6 +1846,7 @@ export function BudgetPage() {
       name: cat.name,
       bucket: cat.bucket,
       monthlyLimit: String(cat.monthlyLimit),
+      rolloverEnabled: Boolean(cat.rolloverEnabled),
       color: cat.color || CATEGORY_SWATCHES[0],
     });
   };
@@ -1814,6 +1871,7 @@ export function BudgetPage() {
         bucket: categoryModal.bucket,
         parentId: categoryModal.parentId || null,
         monthlyLimit: round2(limitNum),
+        rolloverEnabled: categoryModal.rolloverEnabled,
         color: categoryModal.color,
       };
       if (categoryModal.editingId) {
@@ -1830,6 +1888,68 @@ export function BudgetPage() {
       notify(err instanceof ApiError ? err.message : 'Unable to save category', 'error');
     } finally {
       setSavingCategory(false);
+    }
+  };
+
+  const handleToggleCategoryRollover = async (cat: BudgetCategoryStatus) => {
+    setTogglingRolloverId(cat.id);
+    try {
+      const nextVal = !cat.rolloverEnabled;
+      await api.budget.updateCategory(cat.id, { rolloverEnabled: nextVal });
+      notify(
+        `${cat.name} rollover ${nextVal ? 'enabled' : 'disabled'}.`,
+        'info',
+      );
+      await loadBudgetData(month);
+      bumpRefresh();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to toggle rollover', 'error');
+    } finally {
+      setTogglingRolloverId(null);
+    }
+  };
+
+  const openMoveMoneyModal = useCallback(() => {
+    setMoveMoneyModal({
+      open: true,
+      fromId: 'ready_to_assign',
+      toId: overspentCategories[0]?.id ?? '',
+      amount: undefined,
+    });
+  }, [overspentCategories]);
+
+  const openCoverOverspendingModal = useCallback(
+    (cat: BudgetCategoryStatus) => {
+      const deficit = Math.max(0, round2(Math.abs(cat.availableCad ?? cat.remainingCad)));
+      setMoveMoneyModal({
+        open: true,
+        fromId:
+          (overview?.readyToAssignCad ?? 0) > 0
+            ? 'ready_to_assign'
+            : (overview?.categories.find(
+                (c) => c.id !== cat.id && (c.availableCad ?? c.remainingCad) > 0,
+              )?.id ?? 'ready_to_assign'),
+        toId: cat.id,
+        amount: deficit > 0 ? deficit : undefined,
+      });
+    },
+    [overview],
+  );
+
+  const handleMarkRecurringPaid = async (bill: RecurringBill) => {
+    setMarkingPaidId(bill.id);
+    try {
+      const res = await api.budget.markRecurringPaid(bill.id);
+      notify(
+        `Marked "${bill.name}" paid — next due ${formatDate(res.nextDueDate, 'medium')}.`,
+        'success',
+      );
+      await loadBudgetData(month);
+      bumpRefresh();
+    } catch (err) {
+      notify(err instanceof ApiError ? err.message : 'Failed to mark bill paid', 'error');
+    } finally {
+      setMarkingPaidId(null);
     }
   };
 
@@ -2376,6 +2496,15 @@ export function BudgetPage() {
         <>
           {activeTab === 'overview' ? (
           <>
+          <ReadyToAssignBar
+            readyToAssignCad={overview.readyToAssignCad ?? round2(overview.monthlyNetIncomeCad - totalBudgeted)}
+            totalAssignedCad={overview.totalAssignedCad ?? totalBudgeted}
+            monthlyNetIncomeCad={overview.monthlyNetIncomeCad}
+            totalRolloverInCad={overview.totalRolloverInCad ?? 0}
+            overspentCategories={overspentCategories}
+            onOpenMoveMoney={openMoveMoneyModal}
+            onCoverOverspending={openCoverOverspendingModal}
+          />
           {/* First-Glance Budget Pace Slider */}
           {(() => {
             const customRange = parseCustomRangePeriod(month);
@@ -3374,7 +3503,17 @@ export function BudgetPage() {
 
           {/* Monthly Category Budgets */}
           {activeTab === 'categories' ? (
-          <section key="tab-categories" className="card budget-tab-panel" aria-labelledby="categories-heading">
+          <div key="tab-categories" className="stack-lg budget-tab-panel">
+          <ReadyToAssignBar
+            readyToAssignCad={overview.readyToAssignCad ?? round2(overview.monthlyNetIncomeCad - totalBudgeted)}
+            totalAssignedCad={overview.totalAssignedCad ?? totalBudgeted}
+            monthlyNetIncomeCad={overview.monthlyNetIncomeCad}
+            totalRolloverInCad={overview.totalRolloverInCad ?? 0}
+            overspentCategories={overspentCategories}
+            onOpenMoveMoney={openMoveMoneyModal}
+            onCoverOverspending={openCoverOverspendingModal}
+          />
+          <section className="card" aria-labelledby="categories-heading">
             <div className="card-header">
               <div>
                 <h2 id="categories-heading" className="card-title">
@@ -3543,15 +3682,21 @@ export function BudgetPage() {
               </div>
 
               <div className="budget-status-pills" role="group" aria-label="Filter categories by status">
-                {(['all', 'over', 'watch'] as const).map((statusKey) => (
+                {(['all', 'over', 'watch', 'rollover'] as const).map((statusKey) => (
                   <button
                     key={statusKey}
                     type="button"
-                    className={`budget-status-pill${categoryStatusFilter === statusKey ? ' is-active' : ''}${statusKey === 'over' ? ' is-over' : statusKey === 'watch' ? ' is-watch' : ''}`}
+                    className={`budget-status-pill${categoryStatusFilter === statusKey ? ' is-active' : ''}${statusKey === 'over' ? ' is-over' : statusKey === 'watch' ? ' is-watch' : statusKey === 'rollover' ? ' is-rollover' : ''}`}
                     aria-pressed={categoryStatusFilter === statusKey}
                     onClick={() => setCategoryStatusFilter(statusKey)}
                   >
-                    {statusKey === 'all' ? 'All' : statusKey === 'over' ? 'Over' : 'Watch'}
+                    {statusKey === 'all'
+                      ? 'All'
+                      : statusKey === 'over'
+                        ? 'Over'
+                        : statusKey === 'watch'
+                          ? 'Watch'
+                          : 'Rollover'}
                   </button>
                 ))}
               </div>
@@ -3865,22 +4010,52 @@ export function BudgetPage() {
                                 {paceDeltaCad > 0 ? 'ahead of pace' : 'under pace'}
                               </span>
                             ) : null}
+                            <button
+                              type="button"
+                              className={`rollover-toggle-btn${cat.rolloverEnabled ? ' is-active' : ''}`}
+                              disabled={togglingRolloverId === cat.id}
+                              aria-pressed={Boolean(cat.rolloverEnabled)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleCategoryRollover(cat);
+                              }}
+                              onKeyDown={(e) => e.stopPropagation()}
+                              title={
+                                cat.rolloverEnabled
+                                  ? 'Rollover enabled: positive surplus carries into next month'
+                                  : 'Enable opt-in rollover for positive surplus'
+                              }
+                            >
+                              <RotateCcw size={11} aria-hidden="true" />
+                              <span>{cat.rolloverEnabled ? 'Rollover On' : 'Rollover'}</span>
+                            </button>
+                            {(cat.rolloverInCad ?? 0) > 0 ? (
+                              <span
+                                className="rollover-in-pill"
+                                title="Rolled over from prior month surplus"
+                              >
+                                +<MoneyText amount={cat.rolloverInCad ?? 0} /> rollover
+                              </span>
+                            ) : null}
                           </span>
                           <span>
-                            {cat.remainingCad >= 0 ? (
-                              <>
-                                <MoneyText amount={cat.remainingCad} className="text-positive" />{' '}
-                                <span className="text-muted">remaining</span>
-                              </>
-                            ) : (
-                              <>
-                                <MoneyText
-                                  amount={Math.abs(cat.remainingCad)}
-                                  className="text-negative"
-                                />{' '}
-                                <span className="text-negative">over limit</span>
-                              </>
-                            )}
+                            {(() => {
+                              const avail = cat.availableCad ?? cat.remainingCad;
+                              return avail >= 0 ? (
+                                <>
+                                  <MoneyText amount={avail} className="text-positive" />{' '}
+                                  <span className="text-muted">available</span>
+                                </>
+                              ) : (
+                                <>
+                                  <MoneyText
+                                    amount={Math.abs(avail)}
+                                    className="text-negative"
+                                  />{' '}
+                                  <span className="text-negative">overspent</span>
+                                </>
+                              );
+                            })()}
                           </span>
                         </div>
 
@@ -4030,11 +4205,26 @@ export function BudgetPage() {
               </>
             )}
           </section>
+          <SharedRulesPanel
+            categories={categoryNamesList}
+            notify={notify}
+            onAppliedExisting={async () => {
+              await loadBudgetData(month);
+              bumpRefresh();
+            }}
+          />
+          </div>
           ) : null}
 
           {/* Recurring Bills & Subscriptions */}
           {activeTab === 'bills' ? (
           <>
+          <UpcomingBillsStrip
+            items={upcoming14DaysSummary.items}
+            totalCad={upcoming14DaysSummary.totalCad}
+            markingPaidId={markingPaidId}
+            onMarkPaid={(bill) => void handleMarkRecurringPaid(bill)}
+          />
           <section id="budget-section-recurring" className="card" aria-labelledby="recurring-heading">
             <div className="card-header">
               <div>
@@ -4205,6 +4395,19 @@ export function BudgetPage() {
                           </td>
                           <td className="text-right">
                             <div className="row-sm" style={{ justifyContent: 'flex-end', gap: 4 }}>
+                              {item.active && !item.isIncome ? (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-sm"
+                                  style={{ height: 26, padding: '0 8px', fontSize: '0.75rem' }}
+                                  disabled={markingPaidId === item.id}
+                                  onClick={() => void handleMarkRecurringPaid(item)}
+                                  title={`Mark ${item.name} paid and advance next due date`}
+                                >
+                                  <Check size={12} />
+                                  <span>{markingPaidId === item.id ? 'Saving…' : 'Mark Paid'}</span>
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 className="btn btn-ghost btn-icon btn-sm"
@@ -4370,9 +4573,21 @@ export function BudgetPage() {
                           <span>
                             <MoneyText amount={goal.monthlyContribution} />/mo contribution
                           </span>
-                          <span>
-                            {monthsToGoal === 0 ? (
+                          <div className="row-sm row-wrap">
+                            {goal.neededThisMonthCad !== undefined && goal.neededThisMonthCad > 0 ? (
+                              <span
+                                className="goal-needed-pill tabular-nums"
+                                title="Monthly contribution needed to hit your target date"
+                              >
+                                Need <MoneyText amount={goal.neededThisMonthCad} />/mo
+                              </span>
+                            ) : null}
+                            {monthsToGoal === 0 || goal.paceStatus === 'completed' ? (
                               <StatusBadge tone="positive" label="Goal Reached" />
+                            ) : goal.paceStatus === 'behind' ? (
+                              <StatusBadge tone="warning" label="Behind Pace" />
+                            ) : goal.paceStatus === 'ahead' ? (
+                              <StatusBadge tone="positive" label="Ahead" />
                             ) : monthsToGoal !== null ? (
                               <strong className="tabular-nums text-primary">
                                 ~{formatMonthsToGoal(monthsToGoal)} to goal
@@ -4380,13 +4595,26 @@ export function BudgetPage() {
                             ) : (
                               <span className="text-muted">No monthly plan</span>
                             )}
-                          </span>
+                          </div>
                         </div>
 
-                        {goal.targetDate ? (
-                          <div className="text-muted" style={{ fontSize: '0.75rem' }}>
-                            Target date: {formatDate(goal.targetDate, 'medium')} ·{' '}
-                            <MoneyText amount={remaining} /> left
+                        {(goal.targetDate || goal.projectedHitDate) ? (
+                          <div className="goal-pace-dates text-muted" style={{ fontSize: '0.75rem' }}>
+                            {goal.targetDate ? (
+                              <span>
+                                Target: {formatDate(goal.targetDate, 'medium')} ·{' '}
+                                <MoneyText amount={goal.remainingAmountCad ?? remaining} /> left
+                              </span>
+                            ) : (
+                              <span>
+                                <MoneyText amount={goal.remainingAmountCad ?? remaining} /> left
+                              </span>
+                            )}
+                            {goal.projectedHitDate ? (
+                              <span className="goal-projected-date tabular-nums">
+                                Projected: <strong>{formatDate(goal.projectedHitDate, 'medium')}</strong>
+                              </span>
+                            ) : null}
                           </div>
                         ) : null}
 
@@ -5207,6 +5435,17 @@ export function BudgetPage() {
               ))}
             </div>
           </div>
+
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={categoryModal.rolloverEnabled}
+              onChange={(e) =>
+                setCategoryModal({ ...categoryModal, rolloverEnabled: e.target.checked })
+              }
+            />
+            <span>Rollover unused surplus into next month (opt-in)</span>
+          </label>
         </form>
       </Modal>
 
@@ -5678,6 +5917,23 @@ export function BudgetPage() {
           </p>
         ) : null}
       </Modal>
+      {/* Move Money Modal */}
+      <MoveMoneyModal
+        open={moveMoneyModal.open}
+        month={month}
+        readyToAssignCad={overview?.readyToAssignCad ?? round2((overview?.monthlyNetIncomeCad ?? 0) - totalBudgeted)}
+        categories={overview?.categories ?? []}
+        initialFromId={moveMoneyModal.fromId}
+        initialToId={moveMoneyModal.toId}
+        initialAmount={moveMoneyModal.amount}
+        onClose={() => setMoveMoneyModal((prev) => ({ ...prev, open: false }))}
+        onError={(msg) => notify(msg, 'error')}
+        onSuccess={async (msg) => {
+          notify(msg, 'success');
+          await loadBudgetData(month);
+          bumpRefresh();
+        }}
+      />
     </div>
   );
 }

@@ -27,8 +27,9 @@
   font-family: var(--font-numeric);
   font-size: clamp(2.125rem, 3.6vw, 2.85rem);
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   line-height: 1.05;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
   color: var(--text-primary);
 }
 
@@ -64,20 +65,40 @@
 
 .overview-hero-delta-btn {
   appearance: none;
-  background: transparent;
-  border: 1px solid transparent;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
   border-radius: var(--radius-pill);
-  padding: 3px 9px;
-  margin: -3px -9px;
+  padding: 4px 11px;
+  margin: 0;
   cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
   transition:
     background-color var(--transition-fast),
-    border-color var(--transition-fast);
+    border-color var(--transition-fast),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.overview-hero-delta-btn.is-positive {
+  background-color: var(--positive-soft);
+  border-color: color-mix(in srgb, var(--positive) 26%, transparent);
+}
+
+.overview-hero-delta-btn.is-negative {
+  background-color: var(--negative-soft);
+  border-color: color-mix(in srgb, var(--negative) 26%, transparent);
+}
+
+.overview-hero-delta-btn.is-neutral {
+  background-color: var(--bg-subtle);
+  border-color: var(--border-hairline);
 }
 
 .overview-hero-delta-btn:hover {
-  background-color: var(--bg-subtle);
-  border-color: var(--border-hairline);
+  filter: brightness(0.97);
+}
+
+.overview-hero-delta-btn:active {
+  transform: scale(0.97);
 }
 
 .overview-hero-delta-btn:focus-visible {
@@ -665,13 +686,131 @@
   height: 14px;
 }
 
+/* Quick Actions Pill Strip */
+.overview-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  padding: 2px 0;
+}
+
+.overview-quick-actions::-webkit-scrollbar {
+  display: none;
+}
+
+.overview-quick-action-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  scroll-snap-align: start;
+  min-height: 40px;
+  padding: 7px 14px 7px 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color var(--transition-fast),
+    border-color var(--transition-fast),
+    transform 120ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+.overview-quick-action-pill:hover {
+  background-color: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.overview-quick-action-pill:active {
+  transform: scale(0.97);
+}
+
+.overview-quick-action-pill:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 2px;
+}
+
+.overview-quick-action-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-pill);
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  flex-shrink: 0;
+}
+
+.overview-quick-action-pill.is-primary {
+  border-color: color-mix(in srgb, var(--accent-primary) 28%, var(--border-hairline));
+  background-color: color-mix(in srgb, var(--accent-primary-soft) 55%, var(--bg-surface));
+}
+
+.overview-quick-action-pill.is-primary .overview-quick-action-icon {
+  background-color: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+
 @media (max-width: 960px) {
   .overview-hero-grid {
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-4);
   }
 
   .overview-nw-header-controls {
     align-items: flex-start;
+  }
+}
+
+@media (max-width: 640px) {
+  .overview-hero-card .card-body {
+    padding: 16px;
+  }
+
+  .overview-hero-primary {
+    gap: 10px;
+  }
+
+  .overview-hero-value-row {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 8px;
+  }
+
+  .overview-hero-amount {
+    font-size: clamp(2.15rem, 9vw, 2.6rem);
+    letter-spacing: -0.03em;
+  }
+
+  .overview-hero-delta-btn {
+    padding: 4px 10px;
+    font-size: 0.8125rem;
+  }
+
+  .overview-balance-split {
+    padding: 12px 14px;
+    gap: 10px;
+  }
+
+  .overview-quick-actions {
+    margin-inline: calc(var(--space-4) * -1);
+    padding-inline: var(--space-4);
+  }
+
+  .overview-quick-action-pill {
+    min-height: 42px;
+    padding: 7px 15px 7px 9px;
   }
 }
 
