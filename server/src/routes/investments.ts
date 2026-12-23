@@ -310,9 +310,9 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
           0,
         ),
       );
-      const prevMarketValueCad = totalMarketValueCad - dayChangeCad;
+      const prevTotalPortfolioCad = totalPortfolioCad - dayChangeCad;
       const dayChangePct =
-        prevMarketValueCad > 0 ? round2((dayChangeCad / prevMarketValueCad) * 100) : 0;
+        prevTotalPortfolioCad > 0 ? round2((dayChangeCad / prevTotalPortfolioCad) * 100) : 0;
 
       // Forward dividend estimate across household holdings without reading other members' raw activities
       const dividendSummary = computeDividendSummary([], allHoldings, fxRate);
@@ -453,9 +453,9 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
         0,
       ),
     );
-    const prevMarketValueCad = totalMarketValueCad - dayChangeCad;
+    const prevTotalPortfolioCad = totalPortfolioCad - dayChangeCad;
     const dayChangePct =
-      prevMarketValueCad > 0 ? round2((dayChangeCad / prevMarketValueCad) * 100) : 0;
+      prevTotalPortfolioCad > 0 ? round2((dayChangeCad / prevTotalPortfolioCad) * 100) : 0;
 
     const activities = normalizeRows<Record<string, unknown>>(
       db

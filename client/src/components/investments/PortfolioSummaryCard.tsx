@@ -131,7 +131,7 @@ export function PortfolioSummaryCard({
               >
                 <MoneyText amount={dayChange} currency={currency} signed />
                 <span className="portfolio-summary-delta-pct">
-                  ({formatPct(dayChangePct, false, 3)})
+                  ({formatPct(dayChangePct, false, 2)})
                 </span>
                 {dayArrow ? (
                   <span className="portfolio-summary-arrow" aria-hidden="true">
@@ -143,7 +143,7 @@ export function PortfolioSummaryCard({
               <span className={`portfolio-summary-delta tabular-nums ${dayTone}`}>
                 <MoneyText amount={dayChange} currency={currency} signed />
                 <span className="portfolio-summary-delta-pct">
-                  ({formatPct(dayChangePct, false, 3)})
+                  ({formatPct(dayChangePct, false, 2)})
                 </span>
                 {dayArrow ? (
                   <span className="portfolio-summary-arrow" aria-hidden="true">

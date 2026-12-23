@@ -1992,6 +1992,62 @@ export function InvestmentsPage() {
     }
   };
 
+  // Automatically refresh stale quotes (> 2 min old) on load and every 5 min while visible
+  const autoRefreshInFlightRef = useRef(false);
+  const lastAutoRefreshAtRef = useRef(0);
+  const autoRefreshQuotesQuietly = useCallback(async () => {
+    if (demoGuest || autoRefreshInFlightRef.current) return;
+    const now = Date.now();
+    if (now - lastAutoRefreshAtRef.current < 2 * 60 * 1000) return;
+    autoRefreshInFlightRef.current = true;
+    lastAutoRefreshAtRef.current = now;
+    setRefreshingQuotes(true);
+    try {
+      await api.investments.refreshQuotes();
+      await loadOverview(range, false);
+    } catch {
+      // Non-blocking background refresh
+    } finally {
+      autoRefreshInFlightRef.current = false;
+      setRefreshingQuotes(false);
+    }
+  }, [demoGuest, loadOverview, range]);
+
+  useEffect(() => {
+    if (demoGuest || !data || data.holdings.length === 0) return;
+    const staleThresholdMs = 2 * 60 * 1000;
+    const now = Date.now();
+    const hasStaleQuote =
+      data.quotes.length === 0 ||
+      data.quotes.some((q) => {
+        if (!q.fetchedAt) return true;
+        const ts = Date.parse(q.fetchedAt);
+        return !Number.isFinite(ts) || now - ts > staleThresholdMs;
+      });
+    if (hasStaleQuote) {
+      void autoRefreshQuotesQuietly();
+    }
+  }, [autoRefreshQuotesQuietly, data, demoGuest]);
+
+  useEffect(() => {
+    if (demoGuest) return undefined;
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void autoRefreshQuotesQuietly();
+      }
+    }, 5 * 60 * 1000);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void autoRefreshQuotesQuietly();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      window.clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [autoRefreshQuotesQuietly, demoGuest]);
+
   const openAddHoldingModal = (acctOverride?: { id: string; currency: Currency }) => {
     const accounts = data?.investmentAccounts ?? [];
     const chosenAcct = acctOverride ?? accounts[0];
