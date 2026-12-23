@@ -43,6 +43,7 @@ import {
   Trash2,
   TrendingUp,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import {
@@ -55,6 +56,7 @@ import type {
   ContributionRoomResponse,
   CreateHoldingRequest,
   InvestmentsOverviewResponse,
+  InvestmentsScope,
   RebalanceCalculateResponse,
 } from '@shared/types/api';
 import type {
@@ -294,12 +296,24 @@ const PERF_MODE_OPTIONS: ReadonlyArray<SegmentedOption<PerformanceMode>> = [
   { value: 'benchmark', label: 'Return % vs. Benchmarks' },
 ];
 
+const SCOPE_OPTIONS: ReadonlyArray<SegmentedOption<InvestmentsScope>> = [
+  { value: 'personal', label: 'Only Me' },
+  { value: 'household', label: 'Household' },
+];
+
 const ALLOCATION_OPTIONS: ReadonlyArray<SegmentedOption<AllocationAngle>> = [
   { value: 'account', label: 'Account' },
   { value: 'currency', label: 'Currency' },
   { value: 'asset', label: 'Asset' },
   { value: 'sector', label: 'Sector' },
   { value: 'holdings', label: 'Holdings' },
+];
+
+const ALLOCATION_OPTIONS_HOUSEHOLD: ReadonlyArray<SegmentedOption<AllocationAngle>> = [
+  { value: 'account', label: 'Account' },
+  { value: 'currency', label: 'Currency' },
+  { value: 'asset', label: 'Asset' },
+  { value: 'sector', label: 'Sector' },
 ];
 
 const REBALANCE_MODE_OPTIONS: ReadonlyArray<SegmentedOption<RebalanceMode>> = [
@@ -485,9 +499,24 @@ function DividendTooltip({
 
 export function InvestmentsPage() {
   const navigate = useNavigate();
-  const { workspace, refreshKey, fhsaEligible, province, refreshAll, bumpRefresh, notify } =
-    useApp();
+  const {
+    workspace,
+    refreshKey,
+    fhsaEligible,
+    province,
+    currentUser,
+    demoGuest,
+    refreshAll,
+    bumpRefresh,
+    notify,
+  } = useApp();
   const [searchParams, setSearchParams] = useSearchParams();
+
+  const hasHousehold = Boolean(currentUser?.householdId && !demoGuest);
+  const rawScopeParam = searchParams.get('scope');
+  const scope: InvestmentsScope =
+    hasHousehold && rawScopeParam === 'household' ? 'household' : 'personal';
+  const isHouseholdView = scope === 'household';
 
   const updateUrlParams = useCallback(
     (mutate: (next: URLSearchParams) => void, replace = true) => {
@@ -673,6 +702,7 @@ export function InvestmentsPage() {
       targetRange: TimeRange,
       isInitialOrWorkspaceSwitch: boolean,
       customRange?: { from?: string; to?: string },
+      targetScope: InvestmentsScope = scope,
     ) => {
       const seq = ++overviewSeqRef.current;
       if (isInitialOrWorkspaceSwitch) {
@@ -683,7 +713,10 @@ export function InvestmentsPage() {
       setError(null);
 
       try {
-        const overview = await api.investments.overview(targetRange, customRange);
+        const overview = await api.investments.overview(targetRange, {
+          ...(customRange ?? {}),
+          scope: targetScope,
+        });
         if (seq !== overviewSeqRef.current) return;
         setData(overview);
         setServerRebalancePlan(null);
@@ -698,7 +731,7 @@ export function InvestmentsPage() {
         }
       }
     },
-    [],
+    [scope],
   );
 
   const loadContributionRoom = useCallback(async () => {
@@ -734,9 +767,9 @@ export function InvestmentsPage() {
 
   useEffect(() => {
     const customRange = customFrom || customTo ? { from: customFrom, to: customTo } : undefined;
-    void loadOverview(range, data === null, customRange);
+    void loadOverview(range, data === null, customRange, scope);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [range, customFrom, customTo, refreshKey, workspace]);
+  }, [range, customFrom, customTo, refreshKey, workspace, scope]);
 
   useEffect(() => {
     void loadContributionRoom();
@@ -2362,14 +2395,21 @@ export function InvestmentsPage() {
             size="sm"
           />
 
-          <button
-            type="button"
-            className="btn btn-primary btn-sm"
-            onClick={() => openAddHoldingModal()}
-          >
-            <Plus size={15} />
-            <span>Add Holding</span>
-          </button>
+          {!isHouseholdView ? (
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => openAddHoldingModal()}
+            >
+              <Plus size={15} />
+              <span>Add Holding</span>
+            </button>
+          ) : (
+            <span className="investments-scope-badge">
+              <Users size={13} aria-hidden="true" />
+              <span>Read-only Household</span>
+            </span>
+          )}
         </div>
       </div>
 
@@ -2380,8 +2420,57 @@ export function InvestmentsPage() {
             <h1 className="page-title">Investments</h1>
           </div>
           <p className="page-subtitle">
-            Portfolio holdings, S&amp;P 500 &amp; TSX benchmark performance, dividend yield, and rebalancing.
+            {isHouseholdView
+              ? `Combined investment totals for ${data?.household?.name ?? currentUser?.householdName ?? 'your household'}. Personal positions stay private.`
+              : 'Portfolio holdings, S&P 500 & TSX benchmark performance, dividend yield, and rebalancing.'}
           </p>
+
+          <div className="investments-scope-bar">
+            {hasHousehold ? (
+              <>
+                <SegmentedControl
+                  size="sm"
+                  ariaLabel="Investment scope"
+                  options={SCOPE_OPTIONS}
+                  value={scope}
+                  onChange={(nextScope) => {
+                    updateUrlParams((next) => {
+                      if (nextScope === 'personal') {
+                        next.delete('scope');
+                      } else {
+                        next.set('scope', 'household');
+                        if (next.get('angle') === 'holdings') {
+                          next.delete('angle');
+                        }
+                        next.delete('slice');
+                      }
+                    });
+                  }}
+                />
+                {isHouseholdView && (data?.household?.name || currentUser?.householdName) ? (
+                  <span className="investments-household-pill">
+                    <Users size={13} aria-hidden="true" />
+                    <span>{data?.household?.name ?? currentUser?.householdName}</span>
+                    {data?.household?.memberCount ? (
+                      <span className="investments-household-count">
+                        · {data.household.memberCount}{' '}
+                        {data.household.memberCount === 1 ? 'member' : 'members'}
+                      </span>
+                    ) : null}
+                  </span>
+                ) : null}
+              </>
+            ) : currentUser && !demoGuest ? (
+              <Link
+                to={buildSettingsHref({ section: 'household' })}
+                className="investments-household-hint"
+              >
+                <Users size={13} aria-hidden="true" />
+                <span>Combine with a partner or family in Settings → Shared Household</span>
+                <ArrowUpRight size={13} aria-hidden="true" />
+              </Link>
+            ) : null}
+          </div>
         </div>
       </div>
 
@@ -2420,35 +2509,43 @@ export function InvestmentsPage() {
             }
           />
         </div>
-      ) : data && !hasHoldings && !hasCashOrAccounts ? (
+      ) : data && !hasHoldings && !hasCashOrAccounts && (!isHouseholdView || data.totalPortfolioCad <= 0) ? (
         <div className="card">
           <EmptyState
             icon={<TrendingUp size={22} />}
             title={
-              workspace === 'live'
-                ? 'Your live investment ledger has no holdings yet'
-                : 'No holdings in this workspace'
+              isHouseholdView
+                ? 'No household investments yet'
+                : workspace === 'live'
+                  ? 'Your live investment ledger has no holdings yet'
+                  : 'No holdings in this workspace'
             }
-            description="Import your National Bank Direct Brokerage (NBDB) 15-column activity CSV, connect SnapTrade for live holdings sync, or enter a position manually."
+            description={
+              isHouseholdView
+                ? 'None of the members in your household have investment holdings or cash recorded yet.'
+                : 'Import your National Bank Direct Brokerage (NBDB) 15-column activity CSV, connect SnapTrade for live holdings sync, or enter a position manually.'
+            }
             action={
-              <div className="investments-empty-actions">
-                <Link to={buildAccountsHref({ tab: 'import' })} className="btn btn-primary">
-                  <Upload size={15} />
-                  <span>Import NBDB CSV</span>
-                </Link>
-                <Link to={buildAccountsHref({ tab: 'sync' })} className="btn btn-secondary">
-                  <RefreshCw size={15} />
-                  <span>Sync SnapTrade</span>
-                </Link>
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  onClick={() => openAddHoldingModal()}
-                >
-                  <Plus size={15} />
-                  <span>Add Manual Holding</span>
-                </button>
-              </div>
+              !isHouseholdView ? (
+                <div className="investments-empty-actions">
+                  <Link to={buildAccountsHref({ tab: 'import' })} className="btn btn-primary">
+                    <Upload size={15} />
+                    <span>Import NBDB CSV</span>
+                  </Link>
+                  <Link to={buildAccountsHref({ tab: 'sync' })} className="btn btn-secondary">
+                    <RefreshCw size={15} />
+                    <span>Sync SnapTrade</span>
+                  </Link>
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => openAddHoldingModal()}
+                  >
+                    <Plus size={15} />
+                    <span>Add Manual Holding</span>
+                  </button>
+                </div>
+              ) : undefined
             }
           />
         </div>
@@ -2460,8 +2557,8 @@ export function InvestmentsPage() {
             dayChange={data.dayChangeCad}
             dayChangePct={data.dayChangePct}
             currency="CAD"
-            topMoversByDollar={todaySummary?.topMoversByDollar ?? []}
-            topMoversByPct={todaySummary?.topMoversByPct ?? []}
+            topMoversByDollar={isHouseholdView ? [] : (todaySummary?.topMoversByDollar ?? [])}
+            topMoversByPct={isHouseholdView ? [] : (todaySummary?.topMoversByPct ?? [])}
             onSelectSymbol={(symbol) => navigate(buildStocksHref({ symbol, range: '1D' }))}
             onClickTotal={() => scrollAndFlash('holdings-section')}
             onClickDayChange={() => {
@@ -2469,6 +2566,71 @@ export function InvestmentsPage() {
               scrollAndFlash('holdings-section');
             }}
           />
+
+          {/* Household Member Breakdown */}
+          {isHouseholdView && data.household && data.household.members.length > 0 ? (
+            <section
+              className="card investments-household-card"
+              aria-label="Household member breakdown"
+            >
+              <div className="investments-household-card-header">
+                <div className="investments-household-card-title-row">
+                  <Users size={16} aria-hidden="true" />
+                  <h2 className="card-title">{data.household.name}</h2>
+                  <span className="investments-household-meta">
+                    {data.household.memberCount}{' '}
+                    {data.household.memberCount === 1 ? 'member' : 'members'}
+                  </span>
+                </div>
+                <span className="investments-household-privacy-note">
+                  Aggregated balances only · Individual positions stay private
+                </span>
+              </div>
+
+              <div className="investments-household-members-grid">
+                {data.household.members.map((member) => {
+                  const sharePct =
+                    data.totalPortfolioCad > 0
+                      ? (member.totalPortfolioCad / data.totalPortfolioCad) * 100
+                      : 0;
+                  const isYou = member.id === currentUser?.id;
+                  return (
+                    <div
+                      key={member.id}
+                      className={`investments-member-card${isYou ? ' is-you' : ''}`}
+                    >
+                      <div className="investments-member-top">
+                        <span className="investments-member-name">
+                          {member.displayName || member.username}
+                          {isYou ? <span className="investments-member-you">You</span> : null}
+                        </span>
+                        <span className="investments-member-share tabular-nums">
+                          {formatPct(sharePct, false, 1)}
+                        </span>
+                      </div>
+                      <div className="investments-member-total tabular-nums">
+                        <MoneyText amount={member.totalPortfolioCad} currency="CAD" />
+                      </div>
+                      <div className="investments-member-bar" aria-hidden="true">
+                        <div
+                          className="investments-member-bar-fill"
+                          style={{ width: `${Math.min(100, Math.max(0, sharePct))}%` }}
+                        />
+                      </div>
+                      <div className="investments-member-breakdown">
+                        <span>
+                          Market <MoneyText amount={member.totalMarketValueCad} currency="CAD" />
+                        </span>
+                        <span>
+                          Cash <MoneyText amount={member.totalCashCad} currency="CAD" />
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          ) : null}
 
           {/* Performance Chart & Multi-Angle Allocation */}
           <section className="investments-top-grid">
@@ -3148,8 +3310,12 @@ export function InvestmentsPage() {
                   <SegmentedControl
                     size="sm"
                     ariaLabel="Allocation breakdown angle"
-                    options={ALLOCATION_OPTIONS}
-                    value={allocationAngle}
+                    options={isHouseholdView ? ALLOCATION_OPTIONS_HOUSEHOLD : ALLOCATION_OPTIONS}
+                    value={
+                      isHouseholdView && allocationAngle === 'holdings'
+                        ? 'account'
+                        : allocationAngle
+                    }
                     onChange={(nextAngle) => {
                       setHoveredSliceKey(null);
                       updateUrlParams((next) => {
@@ -3456,7 +3622,7 @@ export function InvestmentsPage() {
           </section>
 
           {/* Empty holdings banner when investment accounts/cash exist in live mode */}
-          {!hasHoldings ? (
+          {!hasHoldings && !isHouseholdView ? (
             <div className="card">
               <EmptyState
                 compact
@@ -3488,28 +3654,39 @@ export function InvestmentsPage() {
           <section id="holdings-section" className="card">
             <div className="card-header chart-card-header">
               <div>
-                <h2 className="card-title">Holdings &amp; Uninvested Cash</h2>
+                <h2 className="card-title title-with-info">
+                  <span>Holdings &amp; Uninvested Cash</span>
+                  {isHouseholdView ? (
+                    <span className="investments-personal-pill">Personal only</span>
+                  ) : null}
+                </h2>
                 <p className="card-subtitle">
-                  <span>
-                    {data.holdings.length} {data.holdings.length === 1 ? 'position' : 'positions'} across{' '}
-                    <Link
-                      to={buildAccountsHref({ tab: 'accounts', class: 'investment' })}
-                      className="inline-jump-link"
-                      title="Manage investment accounts"
-                    >
-                      {data.investmentAccounts.length}{' '}
-                      {data.investmentAccounts.length === 1 ? 'account' : 'accounts'} ↗
-                    </Link>{' '}
-                    ·{' '}
-                    <button
-                      type="button"
-                      className="inline-jump-link"
-                      onClick={() => scrollAndFlash('cash-balances-section')}
-                      title="Jump to uninvested cash balances"
-                    >
-                      <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
-                    </button>
-                  </span>
+                  {isHouseholdView ? (
+                    <span>
+                      Showing your personal positions only — other household members&apos; holdings and accounts remain private. Switch to <strong>Only Me</strong> to edit.
+                    </span>
+                  ) : (
+                    <span>
+                      {data.holdings.length} {data.holdings.length === 1 ? 'position' : 'positions'} across{' '}
+                      <Link
+                        to={buildAccountsHref({ tab: 'accounts', class: 'investment' })}
+                        className="inline-jump-link"
+                        title="Manage investment accounts"
+                      >
+                        {data.investmentAccounts.length}{' '}
+                        {data.investmentAccounts.length === 1 ? 'account' : 'accounts'} ↗
+                      </Link>{' '}
+                      ·{' '}
+                      <button
+                        type="button"
+                        className="inline-jump-link"
+                        onClick={() => scrollAndFlash('cash-balances-section')}
+                        title="Jump to uninvested cash balances"
+                      >
+                        <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
+                      </button>
+                    </span>
+                  )}
                 </p>
               </div>
 
@@ -3536,14 +3713,16 @@ export function InvestmentsPage() {
                   </select>
                 ) : null}
 
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => openAddHoldingModal()}
-                >
-                  <Plus size={14} />
-                  <span>Add Holding</span>
-                </button>
+                {!isHouseholdView ? (
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => openAddHoldingModal()}
+                  >
+                    <Plus size={14} />
+                    <span>Add Holding</span>
+                  </button>
+                ) : null}
               </div>
             </div>
 
@@ -3973,6 +4152,10 @@ export function InvestmentsPage() {
                                       <Check size={13} />
                                     </button>
                                   </div>
+                                ) : isHouseholdView ? (
+                                  <span className={`holding-sub-num tabular-nums ${driftTone}`}>
+                                    Target {formatPct(h.targetWeight, false, 1)}
+                                  </span>
                                 ) : (
                                   <button
                                     type="button"
@@ -3990,32 +4173,36 @@ export function InvestmentsPage() {
                               </div>
                             </td>
                             <td className="num">
-                              <div className="table-row-actions">
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-icon btn-sm"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    openEditHoldingModal(h);
-                                  }}
-                                  aria-label={`Edit ${h.symbol}`}
-                                  title={`Edit ${h.symbol}`}
-                                >
-                                  <Edit3 size={14} />
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-icon btn-sm"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    setDeleteTarget(h);
-                                  }}
-                                  aria-label={`Delete ${h.symbol}`}
-                                  title={`Delete ${h.symbol}`}
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              </div>
+                              {!isHouseholdView ? (
+                                <div className="table-row-actions">
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openEditHoldingModal(h);
+                                    }}
+                                    aria-label={`Edit ${h.symbol}`}
+                                    title={`Edit ${h.symbol}`}
+                                  >
+                                    <Edit3 size={14} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-ghost btn-icon btn-sm"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setDeleteTarget(h);
+                                    }}
+                                    aria-label={`Delete ${h.symbol}`}
+                                    title={`Delete ${h.symbol}`}
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
                             </td>
                           </tr>
                           {isExpanded ? (
@@ -4189,30 +4376,34 @@ export function InvestmentsPage() {
                               </span>
                             </td>
                             <td className="num">
-                              <div className="table-row-actions">
-                                {acct.cashBalanceCad > 0 ? (
+                              {!isHouseholdView ? (
+                                <div className="table-row-actions">
+                                  {acct.cashBalanceCad > 0 ? (
+                                    <button
+                                      type="button"
+                                      className="btn btn-ghost btn-sm"
+                                      onClick={() =>
+                                        jumpToRebalance(acct.id, undefined, acct.cashBalanceCad)
+                                      }
+                                      title={`Deploy ${acct.name} cash in Rebalancer`}
+                                    >
+                                      Deploy
+                                    </button>
+                                  ) : null}
                                   <button
                                     type="button"
                                     className="btn btn-ghost btn-sm"
                                     onClick={() =>
-                                      jumpToRebalance(acct.id, undefined, acct.cashBalanceCad)
+                                      openAddHoldingModal({ id: acct.id, currency: acct.currency })
                                     }
-                                    title={`Deploy ${acct.name} cash in Rebalancer`}
+                                    title={`Add holding to ${acct.name}`}
                                   >
-                                    Deploy
+                                    + Holding
                                   </button>
-                                ) : null}
-                                <button
-                                  type="button"
-                                  className="btn btn-ghost btn-sm"
-                                  onClick={() =>
-                                    openAddHoldingModal({ id: acct.id, currency: acct.currency })
-                                  }
-                                  title={`Add holding to ${acct.name}`}
-                                >
-                                  + Holding
-                                </button>
-                              </div>
+                                </div>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -4437,36 +4628,42 @@ export function InvestmentsPage() {
                           <span>·</span>
                           <span>Weight {formatPct(h.actualWeight, false, 1)}</span>
                           <span>·</span>
-                          <button
-                            type="button"
-                            className="holding-filter-link"
-                            onClick={() => {
-                              setExpandedHoldingId(h.id);
-                              setInlineTargetId(h.id);
-                              setInlineTargetValue(String(Math.round(h.targetWeight * 100) / 100));
-                            }}
-                          >
-                            Target {formatPct(h.targetWeight, false, 1)}
-                          </button>
+                          {isHouseholdView ? (
+                            <span>Target {formatPct(h.targetWeight, false, 1)}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              className="holding-filter-link"
+                              onClick={() => {
+                                setExpandedHoldingId(h.id);
+                                setInlineTargetId(h.id);
+                                setInlineTargetValue(String(Math.round(h.targetWeight * 100) / 100));
+                              }}
+                            >
+                              Target {formatPct(h.targetWeight, false, 1)}
+                            </button>
+                          )}
                         </div>
-                        <div className="mobile-list-actions">
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-icon btn-sm"
-                            onClick={() => openEditHoldingModal(h)}
-                            aria-label={`Edit ${h.symbol}`}
-                          >
-                            <Edit3 size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-ghost btn-icon btn-sm"
-                            onClick={() => setDeleteTarget(h)}
-                            aria-label={`Delete ${h.symbol}`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
+                        {!isHouseholdView ? (
+                          <div className="mobile-list-actions">
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon btn-sm"
+                              onClick={() => openEditHoldingModal(h)}
+                              aria-label={`Edit ${h.symbol}`}
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-ghost btn-icon btn-sm"
+                              onClick={() => setDeleteTarget(h)}
+                              aria-label={`Delete ${h.symbol}`}
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                        ) : null}
                       </div>
                       {isExpanded ? (
                         <div className="holding-mobile-detail">
@@ -4599,26 +4796,28 @@ export function InvestmentsPage() {
                         <span>CAD Cash</span>
                       )}
                     </div>
-                    <div className="mobile-list-actions">
-                      {acct.cashBalanceCad > 0 ? (
+                    {!isHouseholdView ? (
+                      <div className="mobile-list-actions">
+                        {acct.cashBalanceCad > 0 ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => jumpToRebalance(acct.id, undefined, acct.cashBalanceCad)}
+                          >
+                            Deploy
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="btn btn-ghost btn-sm"
-                          onClick={() => jumpToRebalance(acct.id, undefined, acct.cashBalanceCad)}
+                          onClick={() =>
+                            openAddHoldingModal({ id: acct.id, currency: acct.currency })
+                          }
                         >
-                          Deploy
+                          + Holding
                         </button>
-                      ) : null}
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-sm"
-                        onClick={() =>
-                          openAddHoldingModal({ id: acct.id, currency: acct.currency })
-                        }
-                      >
-                        + Holding
-                      </button>
-                    </div>
+                      </div>
+                    ) : null}
                   </div>
                 </div>
               ))}
@@ -4626,7 +4825,7 @@ export function InvestmentsPage() {
           </section>
 
           {/* Target Allocation & Rebalancing Calculator */}
-          {hasHoldings && liveRebalancePlan ? (
+          {!isHouseholdView && hasHoldings && liveRebalancePlan ? (
             <section id="rebalance-section" className="card">
               <div className="card-header chart-card-header">
                 <div>
@@ -5320,14 +5519,16 @@ export function InvestmentsPage() {
                                 </td>
                                 <td className="num">
                                   <div className="table-row-actions">
-                                    <button
-                                      type="button"
-                                      className="btn btn-ghost btn-sm"
-                                      onClick={() => openEditHoldingModal(h)}
-                                      title={`Edit ${h.symbol} annual dividend per share`}
-                                    >
-                                      Edit
-                                    </button>
+                                    {!isHouseholdView ? (
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost btn-sm"
+                                        onClick={() => openEditHoldingModal(h)}
+                                        title={`Edit ${h.symbol} annual dividend per share`}
+                                      >
+                                        Edit
+                                      </button>
+                                    ) : null}
                                     <button
                                       type="button"
                                       className="btn btn-ghost btn-sm"

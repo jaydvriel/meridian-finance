@@ -1008,6 +1008,255 @@ describe('Multi-user profiles, username login, and data isolation', () => {
     expect(auditRes.body.logs[0].actorUsername).toBe('adminjay');
     expect(auditRes.body.logs[0].detail).toContain('@mom');
   });
+
+  it('aggregates investments for scope=household within the same household_id and strictly isolates other households', async () => {
+    const app = createApp(db);
+
+    const regJay = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'invjay', displayName: 'Jay', password: 'password-1234' })
+      .expect(201);
+    const jayCookie = (regJay.headers['set-cookie'] as string[])[0];
+
+    const regPartner = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'invpartner', displayName: 'Partner', password: 'password-1234' })
+      .expect(201);
+    const partnerCookie = (regPartner.headers['set-cookie'] as string[])[0];
+
+    const regMom = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'invmom', displayName: 'Mom', password: 'password-1234' })
+      .expect(201);
+    const momId = regMom.body.user.id as string;
+    const momCookie = (regMom.headers['set-cookie'] as string[])[0];
+
+    // Before joining a household, scope=household returns 403 HOUSEHOLD_REQUIRED
+    const noHhRes = await request(app)
+      .get('/api/investments?scope=household')
+      .set('Cookie', jayCookie)
+      .expect(403);
+    expect(noHhRes.body.error).toBe('HOUSEHOLD_REQUIRED');
+
+    // Create Jay & Partner household and join partner via invite code
+    const jayHhRes = await request(app)
+      .post('/api/system/households')
+      .set('Cookie', jayCookie)
+      .send({ name: 'Jay & Partner' })
+      .expect(201);
+    const jayCode = jayHhRes.body.household.inviteCode as string;
+
+    await request(app)
+      .post('/api/system/households/join')
+      .set('Cookie', partnerCookie)
+      .send({ inviteCode: jayCode })
+      .expect(200);
+
+    // Create separate household for Mom
+    const momHhRes = await request(app)
+      .post('/api/system/households')
+      .set('Cookie', jayCookie)
+      .send({ name: 'Mom & Dad', assignCurrentUser: false })
+      .expect(201);
+    const momHhId = momHhRes.body.household.id as string;
+    await request(app)
+      .post('/api/system/households/assign')
+      .set('Cookie', jayCookie)
+      .send({ userId: momId, householdId: momHhId })
+      .expect(200);
+
+    // Investment accounts & holdings (CAD so totals are deterministic regardless of FX)
+    const jayAcc = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', jayCookie)
+      .send({
+        institution: 'Wealthsimple',
+        name: 'Jay TFSA',
+        accountClass: 'investment',
+        subtype: 'tfsa',
+        currency: 'CAD',
+        balance: 500,
+      })
+      .expect(201);
+    await request(app)
+      .post('/api/investments/holdings')
+      .set('Cookie', jayCookie)
+      .send({
+        accountId: jayAcc.body.account.id,
+        symbol: 'XEQT.TO',
+        name: 'iShares Core Equity ETF',
+        quantity: 100,
+        avgCost: 30,
+        currency: 'CAD',
+        assetClass: 'equity',
+        sector: 'Broad Market',
+        geography: 'Global',
+        targetWeight: 100,
+        annualDividendPerShare: 0.6,
+      })
+      .expect(201);
+
+    const partnerAcc = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', partnerCookie)
+      .send({
+        institution: 'Questrade',
+        name: 'Partner RRSP',
+        accountClass: 'investment',
+        subtype: 'rrsp',
+        currency: 'CAD',
+        balance: 1000,
+      })
+      .expect(201);
+    await request(app)
+      .post('/api/investments/holdings')
+      .set('Cookie', partnerCookie)
+      .send({
+        accountId: partnerAcc.body.account.id,
+        symbol: 'VFV.TO',
+        name: 'Vanguard S&P 500 Index ETF',
+        quantity: 50,
+        avgCost: 100,
+        currency: 'CAD',
+        assetClass: 'equity',
+        sector: 'Broad Market',
+        geography: 'US',
+        targetWeight: 100,
+        annualDividendPerShare: 1.2,
+      })
+      .expect(201);
+
+    // Private non-investment account for Partner (must not leak)
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', partnerCookie)
+      .send({
+        institution: 'TD',
+        name: 'Partner Private Chequing',
+        accountClass: 'banking',
+        subtype: 'chequing',
+        currency: 'CAD',
+        balance: 7777,
+      })
+      .expect(201);
+
+    // Separate household (Mom) with large portfolio (must be excluded from Jay's household)
+    const momAcc = await request(app)
+      .post('/api/accounts')
+      .set('Cookie', momCookie)
+      .send({
+        institution: 'RBC',
+        name: 'Mom RRSP',
+        accountClass: 'investment',
+        subtype: 'rrsp',
+        currency: 'CAD',
+        balance: 20000,
+      })
+      .expect(201);
+    await request(app)
+      .post('/api/investments/holdings')
+      .set('Cookie', momCookie)
+      .send({
+        accountId: momAcc.body.account.id,
+        symbol: 'VDY.TO',
+        name: 'Vanguard FTSE Canadian High Dividend',
+        quantity: 1000,
+        avgCost: 40,
+        currency: 'CAD',
+        assetClass: 'equity',
+        sector: 'Dividend',
+        geography: 'Canada',
+        targetWeight: 100,
+        annualDividendPerShare: 2.0,
+      })
+      .expect(201);
+
+    // Pin deterministic quotes for test holdings
+    const nowIso = new Date().toISOString();
+    const upsertQuote = db.prepare(
+      `INSERT INTO market_quotes (symbol, name, price, previous_close, change_pct, currency, asset_type, source, fetched_at)
+       VALUES (?, ?, ?, ?, 0, 'CAD', 'etf', 'manual', ?)
+       ON CONFLICT(symbol) DO UPDATE SET price = excluded.price, previous_close = excluded.previous_close, fetched_at = excluded.fetched_at`,
+    );
+    upsertQuote.run('XEQT.TO', 'iShares Core Equity ETF', 32, 31, nowIso);
+    upsertQuote.run('VFV.TO', 'Vanguard S&P 500 Index ETF', 110, 108, nowIso);
+    upsertQuote.run('VDY.TO', 'Vanguard FTSE Canadian High Dividend', 50, 49, nowIso);
+
+    // 1. Personal scope returns ONLY Jay's investments
+    const personalRes = await request(app)
+      .get('/api/investments?scope=personal')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(personalRes.body.scope).toBe('personal');
+    expect(personalRes.body.household).toBeNull();
+    expect(personalRes.body.totalMarketValueCad).toBe(3200); // 100 * 32
+    expect(personalRes.body.totalCashCad).toBe(500);
+    expect(personalRes.body.totalPortfolioCad).toBe(3700);
+    expect(personalRes.body.totalCostBasisCad).toBe(3000);
+    expect(personalRes.body.unrealizedGainCad).toBe(200);
+    expect(personalRes.body.holdings).toHaveLength(1);
+    expect(personalRes.body.holdings[0].symbol).toBe('XEQT.TO');
+
+    // 2. Household scope combines Jay + Partner and excludes Mom
+    const hhRes = await request(app)
+      .get('/api/investments?scope=household')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(hhRes.body.scope).toBe('household');
+    expect(hhRes.body.household.name).toBe('Jay & Partner');
+    expect(hhRes.body.household.memberCount).toBe(2);
+    expect(hhRes.body.totalMarketValueCad).toBe(8700); // 3200 + 5500
+    expect(hhRes.body.totalCashCad).toBe(1500); // 500 + 1000
+    expect(hhRes.body.totalPortfolioCad).toBe(10200);
+    expect(hhRes.body.totalCostBasisCad).toBe(8000); // 3000 + 5000
+    expect(hhRes.body.unrealizedGainCad).toBe(700);
+    expect(hhRes.body.dayChangeCad).toBe(200); // (32-31)*100 + (110-108)*50
+    expect(hhRes.body.estimatedAnnualDividendCad).toBe(120); // 100*0.6 + 50*1.2
+    expect(hhRes.body.household.members).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          username: 'invjay',
+          totalMarketValueCad: 3200,
+          totalCashCad: 500,
+          totalPortfolioCad: 3700,
+        }),
+        expect.objectContaining({
+          username: 'invpartner',
+          totalMarketValueCad: 5500,
+          totalCashCad: 1000,
+          totalPortfolioCad: 6500,
+        }),
+      ]),
+    );
+    // Allocations combine both TFSA & RRSP
+    const acctKeys = hhRes.body.allocationByAccountType.map((s: { key: string }) => s.key);
+    expect(acctKeys).toContain('tfsa');
+    expect(acctKeys).toContain('rrsp');
+    // Caller-only privacy for raw holdings & accounts
+    expect(hhRes.body.holdings).toHaveLength(1);
+    expect(hhRes.body.holdings[0].symbol).toBe('XEQT.TO');
+    expect(hhRes.body.investmentAccounts).toHaveLength(1);
+    expect(hhRes.body.investmentAccounts[0].name).toBe('Jay TFSA');
+
+    // 3. Mom's household scope only sees Mom ($50k + $20k cash = $70k), never Jay/Partner
+    const momHhView = await request(app)
+      .get('/api/investments?scope=household')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momHhView.body.household.name).toBe('Mom & Dad');
+    expect(momHhView.body.household.memberCount).toBe(1);
+    expect(momHhView.body.totalMarketValueCad).toBe(50000);
+    expect(momHhView.body.totalCashCad).toBe(20000);
+    expect(momHhView.body.totalPortfolioCad).toBe(70000);
+
+    // 4. Demo guest is blocked from household scope
+    const demoRes = await request(app).post('/api/system/auth/demo').expect(200);
+    const demoCookie = (demoRes.headers['set-cookie'] as string[])[0];
+    await request(app)
+      .get('/api/investments?scope=household')
+      .set('Cookie', demoCookie)
+      .expect(403);
+  });
 });
 
 

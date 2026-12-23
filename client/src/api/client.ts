@@ -52,6 +52,7 @@ import type {
   ImportPreviewRequest,
   ImportPreviewResponse,
   InvestmentsOverviewResponse,
+  InvestmentsScope,
   LoginUserRequest,
   LogoutResponse,
   MarkRecurringPaidResponse,
@@ -794,12 +795,16 @@ export const api = {
   investments: {
     taxSummary: (year?: number) =>
       request<CanadianTaxSummaryResponse>(`/api/investments/tax-summary${buildQuery({ year })}`),
-    overview: (range: TimeRange = '1Y', customRange?: { from?: string; to?: string }) =>
+    overview: (
+      range: TimeRange = '1Y',
+      options?: { from?: string; to?: string; scope?: InvestmentsScope },
+    ) =>
       request<InvestmentsOverviewResponse>(
         `/api/investments${buildQuery({
           range,
-          from: customRange?.from || undefined,
-          to: customRange?.to || undefined,
+          from: options?.from || undefined,
+          to: options?.to || undefined,
+          scope: options?.scope && options.scope !== 'personal' ? options.scope : undefined,
         })}`,
       ),
     createHolding: (req: CreateHoldingRequest) =>

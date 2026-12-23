@@ -8,7 +8,109 @@
 .planner-phase-toggle-wrap {
   display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
   margin-top: 2px;
+}
+
+.planner-scope-toggle-wrap {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+/* Subtle read-only Household breakdown banner */
+.planner-household-banner {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: 14px 18px;
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-hairline);
+}
+
+.planner-household-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+
+.planner-household-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.9375rem;
+  color: var(--text-primary);
+}
+
+.planner-household-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background-color: var(--benchmark-soft);
+  color: var(--benchmark);
+  flex-shrink: 0;
+}
+
+.planner-household-totals {
+  display: flex;
+  align-items: center;
+  gap: var(--space-5);
+  flex-wrap: wrap;
+}
+
+.planner-household-total-item {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  font-size: 0.9375rem;
+  color: var(--text-primary);
+}
+
+.planner-household-members {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+
+.planner-household-member-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: var(--radius-md);
+  background-color: var(--bg-subtle);
+  border: 1px solid var(--border-hairline);
+  font-size: 0.8125rem;
+}
+
+.planner-household-member-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.planner-household-member-value {
+  font-weight: 600;
+  color: var(--accent-primary);
+}
+
+.planner-household-member-sub {
+  font-size: 0.75rem;
+  color: var(--text-muted);
+}
+
+.planner-household-note {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--text-muted);
 }
 
 .planner-phase-toggle {
@@ -227,6 +329,23 @@
 
   .planner-phase-toggle {
     width: 100%;
+  }
+
+  .planner-scope-toggle-wrap {
+    width: 100%;
+  }
+
+  .planner-scope-toggle-wrap .segmented {
+    width: 100%;
+  }
+
+  .planner-household-totals {
+    gap: var(--space-4);
+  }
+
+  .planner-household-member-chip {
+    width: 100%;
+    justify-content: space-between;
   }
 }
 

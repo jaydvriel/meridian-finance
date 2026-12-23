@@ -844,8 +844,28 @@ export interface AllocationSlice {
   pct: number;
 }
 
+export type InvestmentsScope = 'personal' | 'household';
+
+export interface InvestmentsHouseholdMemberSummary {
+  id: string;
+  username: string;
+  displayName: string;
+  totalPortfolioCad: number;
+  totalMarketValueCad: number;
+  totalCashCad: number;
+}
+
+export interface InvestmentsHouseholdInfo {
+  id: string;
+  name: string;
+  memberCount: number;
+  members: InvestmentsHouseholdMemberSummary[];
+}
+
 export interface InvestmentsOverviewResponse {
   range: TimeRange;
+  scope?: InvestmentsScope;
+  household?: InvestmentsHouseholdInfo | null;
   fxRate: number;
   totalMarketValueCad: number;
   totalCashCad: number;

@@ -19,8 +19,8 @@ import {
   toContributionRoomResponse,
   upsertUnifiedRoomsBatch,
 } from '../services/contributionRooms.js';
-import { getAuthenticatedUser } from '../middleware/pinAuth.js';
-import { getLocalIsoDate, HttpError, resolveWorkspace } from './system.js';
+import { getAuthenticatedUser, isDemoGuestSession } from '../middleware/pinAuth.js';
+import { getLocalIsoDate, HttpError, resolveWorkspace, userLiveWorkspace } from './system.js';
 import {
   computeAllocations,
   computeDividendSummary,
@@ -40,7 +40,9 @@ import type {
 import type {
   ContributionRoomResponse,
   HoldingResponse,
+  InvestmentsHouseholdMemberSummary,
   InvestmentsOverviewResponse,
+  InvestmentsScope,
 } from '@shared/types/api';
 
 function mapActivityRow(row: Record<string, unknown>): InvestmentActivity {
@@ -76,6 +78,7 @@ function mapSnapshotRow(row: Record<string, unknown>): PortfolioSnapshot {
 }
 
 const rangeSchema = z.enum(['1D', '1W', '1M', '3M', '6M', 'YTD', '1Y', 'ALL']).default('1Y');
+const scopeSchema = z.enum(['personal', 'household']).default('personal');
 
 const createHoldingSchema = z.object({
   accountId: z.string().min(1),
@@ -142,8 +145,8 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
   });
 
   router.get('/', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
     const range: TimeRange = rangeSchema.parse(req.query.range ?? '1Y');
+    const scope: InvestmentsScope = scopeSchema.parse(req.query.scope ?? 'personal');
     const customDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional();
     const fromDate = customDateSchema.parse(
       typeof req.query.from === 'string' && req.query.from.trim() ? req.query.from.trim() : undefined,
@@ -152,6 +155,250 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
       typeof req.query.to === 'string' && req.query.to.trim() ? req.query.to.trim() : undefined,
     );
     const customRange = fromDate || toDate ? { from: fromDate, to: toDate } : undefined;
+
+    if (scope === 'household') {
+      if (isDemoGuestSession(req)) {
+        throw new HttpError(
+          403,
+          'DEMO_RESTRICTED',
+          'Sign in to a personal profile to view household investments.',
+        );
+      }
+      const user = getAuthenticatedUser(req, db);
+      if (!user) {
+        throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to view household investments.');
+      }
+
+      const selfRow = normalizeRow<{
+        household_id: string | null;
+        hh_name: string | null;
+      }>(
+        db
+          .prepare(
+            `SELECT u.household_id, h.name AS hh_name
+             FROM users u
+             LEFT JOIN households h ON h.id = u.household_id
+             WHERE u.id = ?`,
+          )
+          .get(user.id) as Record<string, unknown> | undefined,
+      );
+      const householdId = selfRow?.household_id ? String(selfRow.household_id) : null;
+      if (!householdId || !selfRow?.hh_name) {
+        throw new HttpError(
+          403,
+          'HOUSEHOLD_REQUIRED',
+          'Join or create a household to view combined household investments.',
+        );
+      }
+
+      const fxRate = getEffectiveFxRate(db, user.fxOverride).rate;
+      const householdUsers = normalizeRows<{
+        id: string;
+        username: string;
+        display_name: string;
+      }>(
+        db
+          .prepare(
+            `SELECT id, username, display_name
+             FROM users
+             WHERE household_id = ?
+             ORDER BY created_at ASC, LOWER(username) ASC`,
+          )
+          .all(householdId) as Record<string, unknown>[],
+      );
+
+      const members: InvestmentsHouseholdMemberSummary[] = [];
+      const allHoldings: InvestmentsOverviewResponse['holdings'] = [];
+      const allInvestmentAccounts: InvestmentsOverviewResponse['investmentAccounts'] = [];
+      let callerHoldings: InvestmentsOverviewResponse['holdings'] = [];
+      let callerInvestmentAccounts: InvestmentsOverviewResponse['investmentAccounts'] = [];
+      let callerQuotes: InvestmentsOverviewResponse['quotes'] = [];
+      const snapshotsByDate = new Map<
+        string,
+        { totalValueCad: number; contributionsCad: number; cashCad: number; fxRate: number }
+      >();
+
+      for (const member of householdUsers) {
+        const memberWs = userLiveWorkspace(member.id);
+        const isSelf = member.id === user.id;
+        const { accountsSummary, enrichedHoldings, quotes, accountsById } =
+          loadWorkspaceAccountsAndSummary(db, memberWs, fxRate);
+
+        const memberInvestmentAccounts = accountsSummary.filter(
+          (a) => a.accountClass === 'investment' && !a.isHidden,
+        );
+        const memberVisibleHoldings = enrichedHoldings.filter(
+          (h) => !accountsById[h.accountId]?.isHidden,
+        );
+
+        // Classify unclassified holdings in memory without mutating other members' rows
+        for (const h of memberVisibleHoldings) {
+          if (!h.sector || h.sector === 'Unclassified' || h.sector === 'Other') {
+            const classified = classifySecurity(h.symbol, h.name, h.currency);
+            h.assetClass = classified.assetClass;
+            h.sector = classified.sector;
+            h.geography = classified.geography;
+          }
+        }
+
+        const memberMarketValueCad = round2(
+          memberVisibleHoldings.reduce((sum, h) => sum + h.marketValueCad, 0),
+        );
+        const memberCashCad = round2(
+          memberInvestmentAccounts.reduce((sum, a) => sum + a.cashBalanceCad, 0),
+        );
+        const memberPortfolioCad = round2(memberMarketValueCad + memberCashCad);
+
+        members.push({
+          id: member.id,
+          username: member.username,
+          displayName: member.display_name,
+          totalPortfolioCad: memberPortfolioCad,
+          totalMarketValueCad: memberMarketValueCad,
+          totalCashCad: memberCashCad,
+        });
+
+        allHoldings.push(...memberVisibleHoldings);
+        allInvestmentAccounts.push(...memberInvestmentAccounts);
+
+        if (isSelf) {
+          callerHoldings = memberVisibleHoldings;
+          callerInvestmentAccounts = memberInvestmentAccounts;
+          callerQuotes = quotes;
+        }
+
+        const memberSnapshots = normalizeRows<Record<string, unknown>>(
+          db
+            .prepare(`SELECT * FROM portfolio_snapshots WHERE workspace = ? ORDER BY date ASC`)
+            .all(memberWs) as Record<string, unknown>[],
+        ).map(mapSnapshotRow);
+
+        for (const snap of memberSnapshots) {
+          const prev = snapshotsByDate.get(snap.date);
+          if (prev) {
+            prev.totalValueCad += snap.totalValueCad;
+            prev.contributionsCad += snap.contributionsCad;
+            prev.cashCad += snap.cashCad;
+          } else {
+            snapshotsByDate.set(snap.date, {
+              totalValueCad: snap.totalValueCad,
+              contributionsCad: snap.contributionsCad,
+              cashCad: snap.cashCad,
+              fxRate: snap.fxRate,
+            });
+          }
+        }
+      }
+
+      const totalMarketValueCad = round2(
+        allHoldings.reduce((sum, h) => sum + h.marketValueCad, 0),
+      );
+      const totalCashCad = round2(
+        allInvestmentAccounts.reduce((sum, a) => sum + a.cashBalanceCad, 0),
+      );
+      const totalPortfolioCad = round2(totalMarketValueCad + totalCashCad);
+      const totalCostBasisCad = round2(
+        allHoldings.reduce((sum, h) => sum + h.costBasisCad, 0),
+      );
+      const unrealizedGainCad = round2(totalMarketValueCad - totalCostBasisCad);
+      const unrealizedGainPct =
+        totalCostBasisCad > 0 ? round2((unrealizedGainCad / totalCostBasisCad) * 100) : 0;
+
+      const dayChangeCad = round2(
+        allHoldings.reduce(
+          (sum, h) => sum + toCad((h.currentPrice - h.previousClose) * h.quantity, h.currency, fxRate),
+          0,
+        ),
+      );
+      const prevMarketValueCad = totalMarketValueCad - dayChangeCad;
+      const dayChangePct =
+        prevMarketValueCad > 0 ? round2((dayChangeCad / prevMarketValueCad) * 100) : 0;
+
+      // Forward dividend estimate across household holdings without reading other members' raw activities
+      const dividendSummary = computeDividendSummary([], allHoldings, fxRate);
+      const allocations = computeAllocations(allHoldings, allInvestmentAccounts, fxRate);
+
+      const callerWs = userLiveWorkspace(user.id);
+      const callerActivities = normalizeRows<Record<string, unknown>>(
+        db
+          .prepare(
+            `SELECT * FROM investment_activities WHERE workspace = ? ORDER BY date DESC, created_at DESC, id DESC`,
+          )
+          .all(callerWs) as Record<string, unknown>[],
+      ).map(mapActivityRow);
+
+      const combinedSnapshots: PortfolioSnapshot[] = Array.from(snapshotsByDate.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([date, agg]) => ({
+          id: `hh-snap-${householdId}-${date}`,
+          workspace: 'live' as Workspace,
+          date,
+          totalValueCad: round2(agg.totalValueCad),
+          contributionsCad: round2(agg.contributionsCad),
+          cashCad: round2(agg.cashCad),
+          fxRate: agg.fxRate,
+        }));
+
+      const sp500History = normalizeRows<{ symbol: string; date: string; close: number }>(
+        db
+          .prepare(
+            `SELECT symbol, date, close FROM benchmark_history WHERE symbol = '^GSPC' ORDER BY date ASC`,
+          )
+          .all() as Record<string, unknown>[],
+      ) as BenchmarkPoint[];
+
+      const tsxHistory = normalizeRows<{ symbol: string; date: string; close: number }>(
+        db
+          .prepare(
+            `SELECT symbol, date, close FROM benchmark_history WHERE symbol = '^GSPTSE' ORDER BY date ASC`,
+          )
+          .all() as Record<string, unknown>[],
+      ) as BenchmarkPoint[];
+
+      const performanceSeries = computePerformanceSeries(
+        combinedSnapshots,
+        sp500History,
+        tsxHistory,
+        range,
+        customRange,
+      );
+
+      const response: InvestmentsOverviewResponse = {
+        range,
+        scope: 'household',
+        household: {
+          id: householdId,
+          name: String(selfRow.hh_name),
+          memberCount: members.length,
+          members,
+        },
+        fxRate,
+        totalMarketValueCad,
+        totalCashCad,
+        totalPortfolioCad,
+        totalCostBasisCad,
+        unrealizedGainCad,
+        unrealizedGainPct,
+        dayChangeCad,
+        dayChangePct,
+        estimatedAnnualDividendCad: dividendSummary.estimatedAnnualDividendCad,
+        portfolioYieldPct: dividendSummary.portfolioYieldPct,
+        holdings: callerHoldings,
+        investmentAccounts: callerInvestmentAccounts,
+        activities: callerActivities,
+        performanceSeries,
+        allocationByAccountType: allocations.byAccountType,
+        allocationByAssetClass: allocations.byAssetClass,
+        allocationByCurrency: allocations.byCurrency,
+        allocationBySector: allocations.bySector,
+        quotes: callerQuotes,
+      };
+
+      res.json(response);
+      return;
+    }
+
+    const workspace = resolveWorkspace(db, req);
     const fxRate = getEffectiveFxRate(db, getAuthenticatedUser(req, db)?.fxOverride).rate;
 
     const {
@@ -298,6 +545,8 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
 
     const response: InvestmentsOverviewResponse = {
       range,
+      scope: 'personal',
+      household: null,
       fxRate,
       totalMarketValueCad,
       totalCashCad,
