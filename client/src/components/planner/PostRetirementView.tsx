@@ -201,6 +201,95 @@ function loadLegacyLocalStorageInputs(key: string): PostRetirementInputs | null 
   }
 }
 
+interface DraftNumberInputProps {
+  value: number | undefined;
+  min?: number;
+  max?: number;
+  step?: number;
+  placeholder?: string;
+  className?: string;
+  allowEmpty?: boolean;
+  onCommit: (next: number | undefined) => void;
+}
+
+/** Numeric input that allows free typing (including clearing or multi-digit entry) and clamps on blur. */
+function DraftNumberInput({
+  value,
+  min,
+  max,
+  step,
+  placeholder,
+  className,
+  allowEmpty = false,
+  onCommit,
+}: DraftNumberInputProps) {
+  const [draft, setDraft] = useState<string>(() => (value === undefined ? '' : String(value)));
+  const [focused, setFocused] = useState(false);
+
+  useEffect(() => {
+    if (!focused) {
+      setDraft(value === undefined ? '' : String(value));
+    }
+  }, [value, focused]);
+
+  const clampValue = (num: number): number => {
+    let next = num;
+    if (min !== undefined) next = Math.max(min, next);
+    if (max !== undefined) next = Math.min(max, next);
+    return next;
+  };
+
+  return (
+    <input
+      type="number"
+      min={min}
+      max={max}
+      step={step}
+      placeholder={placeholder}
+      className={className}
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const trimmed = raw.trim();
+        if (trimmed === '') {
+          if (allowEmpty) onCommit(undefined);
+          return;
+        }
+        const parsed = Number(trimmed);
+        if (
+          Number.isFinite(parsed) &&
+          (min === undefined || parsed >= min) &&
+          (max === undefined || parsed <= max)
+        ) {
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        setFocused(false);
+        const trimmed = draft.trim();
+        if (trimmed === '') {
+          if (allowEmpty) {
+            onCommit(undefined);
+            setDraft('');
+            return;
+          }
+          const fallback = value ?? min ?? 0;
+          const clamped = clampValue(fallback);
+          onCommit(clamped);
+          setDraft(String(clamped));
+          return;
+        }
+        const parsed = Number(trimmed);
+        const clamped = Number.isFinite(parsed) ? clampValue(parsed) : clampValue(value ?? min ?? 0);
+        onCommit(clamped);
+        setDraft(String(clamped));
+      }}
+    />
+  );
+}
+
 interface TooltipProps {
   active?: boolean;
   payload?: Array<{ payload?: PostRetirementYearRow & { crashTotal?: number } }>;
@@ -1168,7 +1257,7 @@ export function PostRetirementView({
             {/* 0. Saved Post-Retirement Projections */}
             <div className="control-block">
               <div className="control-header">
-                <span className="control-label">Saved Projections</span>
+                <span className="control-label">Saved Scenarios</span>
                 <div className="row-sm" style={{ gap: 4 }}>
                   {activeScenarioId ? (
                     <button
@@ -1176,7 +1265,7 @@ export function PostRetirementView({
                       className="btn btn-secondary btn-sm"
                       disabled={savingScenario}
                       onClick={() => void handleUpdateActiveScenario()}
-                      title="Overwrite the active saved projection with current values"
+                      title="Overwrite the active saved scenario with current values"
                     >
                       <Save size={12} />
                       <span>Save</span>
@@ -1184,13 +1273,13 @@ export function PostRetirementView({
                   ) : null}
                   <button
                     type="button"
-                    className="btn btn-ghost btn-sm"
+                    className="btn btn-primary btn-sm"
                     disabled={savingScenario}
                     onClick={() => setShowSaveAs((v) => !v)}
-                    title="Save current settings as a named post-retirement projection"
+                    title="Save current settings as a named post-retirement scenario"
                   >
                     <BookmarkPlus size={12} />
-                    <span>Save As…</span>
+                    <span>{activeScenarioId ? 'Save As New' : 'Save Scenario'}</span>
                   </button>
                 </div>
               </div>
@@ -1671,58 +1760,46 @@ export function PostRetirementView({
                       <div className="pr-pension-row">
                         <label className="pr-field">
                           <span>Monthly ($/mo)</span>
-                          <input
-                            type="number"
+                          <DraftNumberInput
                             min={0}
                             step={50}
                             className="input input-sm tabular-nums"
                             value={pension.monthlyAmount}
-                            onChange={(e) =>
+                            onCommit={(next) =>
                               updatePension(pension.id, {
-                                monthlyAmount: Math.max(0, Number(e.target.value) || 0),
+                                monthlyAmount: Math.max(0, next ?? 0),
                               })
                             }
                           />
                         </label>
                         <label className="pr-field">
                           <span>Start Age</span>
-                          <input
-                            type="number"
+                          <DraftNumberInput
                             min={45}
                             max={85}
                             className="input input-sm tabular-nums"
                             value={pension.startAge}
-                            onChange={(e) =>
+                            onCommit={(next) =>
                               updatePension(pension.id, {
-                                startAge: Math.min(85, Math.max(45, Number(e.target.value) || 65)),
+                                startAge: next ?? 65,
                               })
                             }
                           />
                         </label>
                         <label className="pr-field">
                           <span>End Age</span>
-                          <input
-                            type="number"
+                          <DraftNumberInput
                             min={pension.startAge}
                             max={105}
                             placeholder="Lifetime"
+                            allowEmpty
                             className="input input-sm tabular-nums"
-                            value={pension.endAge ?? ''}
-                            onChange={(e) => {
-                              const raw = e.target.value.trim();
+                            value={pension.endAge}
+                            onCommit={(next) =>
                               updatePension(pension.id, {
-                                endAge:
-                                  raw === ''
-                                    ? undefined
-                                    : Math.min(
-                                        105,
-                                        Math.max(
-                                          pension.startAge,
-                                          Number(raw) || pension.startAge,
-                                        ),
-                                      ),
-                              });
-                            }}
+                                endAge: next,
+                              })
+                            }
                           />
                         </label>
                       </div>
