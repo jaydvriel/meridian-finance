@@ -10,6 +10,7 @@ import {
 } from '@shared/simulation/postRetirement';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
 import type { AuthenticatedUser } from '../middleware/pinAuth.js';
+import { decryptSecret, encryptSecret } from '../security/vault.js';
 import { fetchDailySnapshot, fetchYahooJson } from '../routes/stocks.js';
 import { getEffectiveFxRate } from './marketDataService.js';
 
@@ -22,6 +23,8 @@ export interface AdvisorSettingsState {
   enabled: boolean;
   configured: boolean;
   model: string;
+  hasSavedKey: boolean;
+  source: 'env' | 'saved' | 'none';
 }
 
 const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
@@ -31,12 +34,52 @@ function advisorSettingKey(userId?: string | null): string {
   return userId ? `advisor_ai_enabled:${userId}` : 'advisor_ai_enabled:global';
 }
 
+function advisorApiKeySettingKey(userId?: string | null): string {
+  return userId ? `advisor_gemini_key:${userId}` : 'advisor_gemini_key:global';
+}
+
+function readSavedGeminiApiKey(db: DatabaseSync, userId?: string | null): string | null {
+  const key = advisorApiKeySettingKey(userId);
+  let row = normalizeRow<{ value: string }>(
+    db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
+      | Record<string, unknown>
+      | undefined,
+  );
+  if (!row && userId) {
+    row = normalizeRow<{ value: string }>(
+      db
+        .prepare(`SELECT value FROM app_settings WHERE key = ?`)
+        .get('advisor_gemini_key:global') as Record<string, unknown> | undefined,
+    );
+  }
+  if (!row?.value) return null;
+  try {
+    const decrypted = decryptSecret<string>(row.value);
+    const trimmed = typeof decrypted === 'string' ? decrypted.trim() : '';
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveGeminiApiKey(
+  db: DatabaseSync,
+  userId?: string | null,
+): { apiKey: string; source: 'env' | 'saved' | 'none' } {
+  const saved = readSavedGeminiApiKey(db, userId);
+  if (saved) return { apiKey: saved, source: 'saved' };
+  const envKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  if (envKey) return { apiKey: envKey, source: 'env' };
+  return { apiKey: '', source: 'none' };
+}
+
 export function getAdvisorAiSettings(
   db: DatabaseSync,
   userId?: string | null,
 ): AdvisorSettingsState {
-  const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  const { apiKey, source } = resolveGeminiApiKey(db, userId);
   const configured = apiKey.length > 0;
+  const hasSavedKey = readSavedGeminiApiKey(db, userId) !== null;
   const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
 
   const key = advisorSettingKey(userId);
@@ -54,7 +97,7 @@ export function getAdvisorAiSettings(
   }
 
   const enabled = row ? row.value !== 'false' : true;
-  return { enabled, configured, model };
+  return { enabled, configured, model, hasSavedKey, source };
 }
 
 export function setAdvisorAiEnabled(
@@ -69,6 +112,27 @@ export function setAdvisorAiEnabled(
      VALUES (?, ?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
   ).run(key, enabled ? 'true' : 'false', nowIso);
+  return getAdvisorAiSettings(db, userId);
+}
+
+export function setAdvisorGeminiApiKey(
+  db: DatabaseSync,
+  userId: string | null | undefined,
+  rawKey: string | null,
+): AdvisorSettingsState {
+  const key = advisorApiKeySettingKey(userId);
+  const trimmed = rawKey?.trim() ?? '';
+  if (!trimmed) {
+    db.prepare(`DELETE FROM app_settings WHERE key = ?`).run(key);
+    return getAdvisorAiSettings(db, userId);
+  }
+  const encrypted = encryptSecret(trimmed);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(key, encrypted, nowIso);
   return getAdvisorAiSettings(db, userId);
 }
 
@@ -556,7 +620,7 @@ export async function analyzeFinancialQuestion(
     .join('\n');
 
   const aiSettings = getAdvisorAiSettings(db, user?.id);
-  const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  const { apiKey } = resolveGeminiApiKey(db, user?.id);
   let usedFallback = false;
 
   if (aiSettings.enabled && aiSettings.configured && apiKey) {

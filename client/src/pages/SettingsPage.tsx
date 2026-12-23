@@ -403,8 +403,11 @@ export function SettingsPage() {
     enabled: boolean;
     configured: boolean;
     model: string;
+    hasSavedKey?: boolean;
+    source?: 'env' | 'saved' | 'none';
   } | null>(null);
   const [savingAdvisorSetting, setSavingAdvisorSetting] = useState(false);
+  const [geminiApiKeyInput, setGeminiApiKeyInput] = useState('');
 
   useEffect(() => {
     let cancelled = false;
@@ -426,7 +429,7 @@ export function SettingsPage() {
     const nextEnabled = !advisorSettings.enabled;
     setSavingAdvisorSetting(true);
     try {
-      const updated = await api.system.setAdvisorSettings(nextEnabled);
+      const updated = await api.system.setAdvisorSettings({ enabled: nextEnabled });
       setAdvisorSettings(updated);
       notify(
         nextEnabled ? 'AI Financial Advisor (Gemini) enabled' : 'AI Financial Advisor disabled',
@@ -435,6 +438,38 @@ export function SettingsPage() {
       await refreshAll({ sync: false });
     } catch (err) {
       notify(err instanceof Error ? err.message : 'Unable to update AI Advisor setting', 'error');
+    } finally {
+      setSavingAdvisorSetting(false);
+    }
+  };
+
+  const handleSaveGeminiKey = async () => {
+    const trimmed = geminiApiKeyInput.trim();
+    if (!trimmed || savingAdvisorSetting) return;
+    setSavingAdvisorSetting(true);
+    try {
+      const updated = await api.system.setAdvisorSettings({ apiKey: trimmed, enabled: true });
+      setAdvisorSettings(updated);
+      setGeminiApiKeyInput('');
+      notify('Gemini API key saved (encrypted in SQLite)', 'success');
+      await refreshAll({ sync: false });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to save Gemini API key', 'error');
+    } finally {
+      setSavingAdvisorSetting(false);
+    }
+  };
+
+  const handleRemoveGeminiKey = async () => {
+    if (savingAdvisorSetting) return;
+    setSavingAdvisorSetting(true);
+    try {
+      const updated = await api.system.setAdvisorSettings({ apiKey: null });
+      setAdvisorSettings(updated);
+      notify('Saved Gemini API key removed', 'success');
+      await refreshAll({ sync: false });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to remove Gemini API key', 'error');
     } finally {
       setSavingAdvisorSetting(false);
     }
@@ -1673,6 +1708,55 @@ export function SettingsPage() {
                   <Sparkles size={14} />
                   <span>{advisorSettings?.enabled ? 'Enabled' : 'Disabled'}</span>
                 </button>
+              </div>
+
+              <div className="field" style={{ paddingTop: 4 }}>
+                <label htmlFor="settings-gemini-api-key" className="field-label">
+                  Gemini API Key (optional override, encrypted in SQLite)
+                </label>
+                <div className="row-sm" style={{ gap: 8 }}>
+                  <input
+                    id="settings-gemini-api-key"
+                    type="password"
+                    autoComplete="off"
+                    className="input input-sm"
+                    style={{ flex: 1, minWidth: 0 }}
+                    placeholder={
+                      advisorSettings?.hasSavedKey
+                        ? 'Key saved — paste a new key to replace'
+                        : 'Paste your Gemini API key (AIza...)'
+                    }
+                    value={geminiApiKeyInput}
+                    onChange={(e) => setGeminiApiKeyInput(e.target.value)}
+                    disabled={savingAdvisorSetting}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={savingAdvisorSetting || !geminiApiKeyInput.trim()}
+                    onClick={() => void handleSaveGeminiKey()}
+                  >
+                    Save Key
+                  </button>
+                  {advisorSettings?.hasSavedKey ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={savingAdvisorSetting}
+                      onClick={() => void handleRemoveGeminiKey()}
+                    >
+                      Remove
+                    </button>
+                  ) : null}
+                </div>
+                <span className="settings-toggle-hint">
+                  Get a key from{' '}
+                  <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">
+                    Google AI Studio
+                  </a>
+                  . Stored encrypted with AES-256-GCM on your server and never sent back to the
+                  browser.
+                </span>
               </div>
             </div>
 

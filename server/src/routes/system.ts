@@ -26,6 +26,7 @@ import {
   analyzeFinancialQuestion,
   getAdvisorAiSettings,
   setAdvisorAiEnabled,
+  setAdvisorGeminiApiKey,
 } from '../services/advisorEngine.js';
 import {
   SESSION_COOKIE_NAME,
@@ -4535,10 +4536,17 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const user = getAuthenticatedUser(req, db);
     const body = z
       .object({
-        enabled: z.boolean(),
+        enabled: z.boolean().optional(),
+        apiKey: z.string().trim().max(256).nullable().optional(),
       })
       .parse(req.body);
-    res.json(setAdvisorAiEnabled(db, user?.id, body.enabled));
+    if (body.apiKey !== undefined) {
+      setAdvisorGeminiApiKey(db, user?.id, body.apiKey);
+    }
+    if (body.enabled !== undefined) {
+      setAdvisorAiEnabled(db, user?.id, body.enabled);
+    }
+    res.json(getAdvisorAiSettings(db, user?.id));
   });
 
   router.post('/advisor', async (req, res) => {

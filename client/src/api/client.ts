@@ -544,17 +544,26 @@ export const api = {
         body: JSON.stringify(req),
       }),
     getAdvisorSettings: () =>
-      request<{ enabled: boolean; configured: boolean; model: string }>(
-        '/api/system/advisor/settings',
-      ),
-    setAdvisorSettings: (enabled: boolean) =>
-      request<{ enabled: boolean; configured: boolean; model: string }>(
-        '/api/system/advisor/settings',
-        {
-          method: 'PATCH',
-          body: JSON.stringify({ enabled }),
-        },
-      ),
+      request<{
+        enabled: boolean;
+        configured: boolean;
+        model: string;
+        hasSavedKey?: boolean;
+        source?: 'env' | 'saved' | 'none';
+      }>('/api/system/advisor/settings'),
+    setAdvisorSettings: (
+      input: boolean | { enabled?: boolean; apiKey?: string | null },
+    ) =>
+      request<{
+        enabled: boolean;
+        configured: boolean;
+        model: string;
+        hasSavedKey?: boolean;
+        source?: 'env' | 'saved' | 'none';
+      }>('/api/system/advisor/settings', {
+        method: 'PATCH',
+        body: JSON.stringify(typeof input === 'boolean' ? { enabled: input } : input),
+      }),
     deleteUser: (id: string) =>
       request<{ ok: boolean; status: SystemStatusResponse }>(
         `/api/system/users/${encodeURIComponent(id)}`,
