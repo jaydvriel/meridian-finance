@@ -1260,35 +1260,6 @@
   background: color-mix(in srgb, var(--accent-primary) 18%, transparent);
 }
 
-.sortable-th-split {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 6px;
-  margin-left: auto;
-}
-
-.sortable-sub-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--border-hairline);
-  background: var(--bg-subtle);
-  color: var(--text-muted);
-  font-size: 0.7rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: border-color var(--transition-fast), color var(--transition-fast);
-}
-
-.sortable-sub-btn:hover,
-.sortable-sub-btn.is-active {
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
-}
-
 .holding-filter-link {
   border: 0;
   background: transparent;

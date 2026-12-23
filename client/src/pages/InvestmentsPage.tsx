@@ -3677,28 +3677,15 @@ export function InvestmentsPage() {
                       </button>
                     </th>
                     <th className="num">
-                      <div className="sortable-th-split">
-                        <button
-                          type="button"
-                          className="sortable-th-btn sortable-th-btn--num"
-                          onClick={() => toggleHoldingsSort('dayChangeCad')}
-                          title="Sort by today's dollar change"
-                        >
-                          <span>Day&apos;s Change</span>
-                          {renderSortIcon('dayChangeCad')}
-                        </button>
-                        <button
-                          type="button"
-                          className={`sortable-sub-btn${
-                            holdingsSort.key === 'dayChangePct' ? ' is-active' : ''
-                          }`}
-                          onClick={() => toggleHoldingsSort('dayChangePct')}
-                          title="Sort by daily % change"
-                        >
-                          <span>%</span>
-                          {renderSortIcon('dayChangePct')}
-                        </button>
-                      </div>
+                      <button
+                        type="button"
+                        className="sortable-th-btn sortable-th-btn--num"
+                        onClick={() => toggleHoldingsSort('dayChangeCad')}
+                        title="Sort by today's dollar change"
+                      >
+                        <span>Day&apos;s Change</span>
+                        {renderSortIcon('dayChangeCad')}
+                      </button>
                     </th>
                     <th className="num">
                       <button
