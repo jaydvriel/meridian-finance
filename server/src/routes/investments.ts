@@ -306,7 +306,10 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
 
       const dayChangeCad = round2(
         allHoldings.reduce(
-          (sum, h) => sum + toCad((h.currentPrice - h.previousClose) * h.quantity, h.currency, fxRate),
+          (sum, h) =>
+            h.previousClose > 0
+              ? sum + toCad((h.currentPrice - h.previousClose) * h.quantity, h.currency, fxRate)
+              : sum,
           0,
         ),
       );
@@ -449,7 +452,10 @@ export function createInvestmentsRouter(db: DatabaseSync): Router {
 
     const dayChangeCad = round2(
       visibleHoldings.reduce(
-        (sum, h) => sum + toCad((h.currentPrice - h.previousClose) * h.quantity, h.currency, fxRate),
+        (sum, h) =>
+          h.previousClose > 0
+            ? sum + toCad((h.currentPrice - h.previousClose) * h.quantity, h.currency, fxRate)
+            : sum,
         0,
       ),
     );

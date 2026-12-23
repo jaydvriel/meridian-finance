@@ -2475,6 +2475,21 @@ export function StocksPage() {
                   {formatPct(periodChange.diffPct, true, 2)})
                 </span>
                 <span className="stocks-change-range text-muted">{periodChange.label}</span>
+                {range !== '1D' || customFrom || customTo || dragSummary ? (
+                  <>
+                    <span
+                      className={`stocks-change-pill tabular-nums ${
+                        quote.change >= 0 ? 'is-gain' : 'is-loss'
+                      }`}
+                      title="Today's change vs. previous close"
+                    >
+                      {quote.change >= 0 ? '+' : ''}
+                      {formatPriceWithCurrency(quote.change, quote.currency)} (
+                      {formatPct(quote.changePct, true, 2)})
+                    </span>
+                    <span className="stocks-change-range text-muted">Today</span>
+                  </>
+                ) : null}
               </div>
             ) : null}
           </div>
