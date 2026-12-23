@@ -289,6 +289,43 @@
   color: var(--text-muted);
 }
 
+.qf-compare-table-wrap {
+  overflow-x: auto;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-surface);
+}
+
+.qf-compare-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.76rem;
+}
+
+.qf-compare-table th,
+.qf-compare-table td {
+  padding: 6px 8px;
+  text-align: left;
+  border-bottom: 1px solid var(--border-hairline);
+  vertical-align: top;
+}
+
+.qf-compare-table th {
+  font-weight: 700;
+  color: var(--text-primary);
+  background-color: var(--bg-subtle);
+}
+
+.qf-compare-table tr:last-child td {
+  border-bottom: 0;
+}
+
+.qf-compare-metric {
+  font-weight: 600;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
 .qf-advisor-recs {
   display: flex;
   flex-direction: column;

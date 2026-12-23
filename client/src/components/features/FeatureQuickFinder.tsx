@@ -941,6 +941,29 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
                 <div className="qf-advisor-body">
                   <div className="qf-advisor-summary">{advisorAnswer.answer}</div>
                   <div className="qf-advisor-context">{advisorAnswer.contextSummary}</div>
+                  {advisorAnswer.comparisonTable ? (
+                    <div className="qf-compare-table-wrap">
+                      <table className="qf-compare-table">
+                        <thead>
+                          <tr>
+                            {advisorAnswer.comparisonTable.columns.map((col) => (
+                              <th key={col}>{col}</th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {advisorAnswer.comparisonTable.rows.map((row) => (
+                            <tr key={row.metric}>
+                              <td className="qf-compare-metric">{row.metric}</td>
+                              {row.values.map((val, idx) => (
+                                <td key={`${row.metric}-${idx}`}>{val}</td>
+                              ))}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : null}
                   <div className="qf-advisor-recs">
                     {advisorAnswer.recommendations.map((rec, idx) => (
                       <div key={`${rec.title}-${idx}`} className="qf-advisor-rec">

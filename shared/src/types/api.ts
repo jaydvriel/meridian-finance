@@ -333,10 +333,19 @@ export interface AdvisorQuestionRequest {
   history?: AdvisorChatMessage[];
 }
 
+export interface AdvisorComparisonTable {
+  columns: string[];
+  rows: Array<{
+    metric: string;
+    values: string[];
+  }>;
+}
+
 export interface AdvisorQuestionResponse {
   answer: string;
   recommendations: AdvisorRecommendation[];
   contextSummary: string;
+  comparisonTable?: AdvisorComparisonTable;
   engine?: 'gemini' | 'local';
   usedFallback?: boolean;
 }

@@ -712,10 +712,70 @@ export async function analyzeFinancialQuestion(
       detail: `${volLine}${knowA?.risk ?? ''} ${knowB?.risk ?? ''} Tip: for Canadian investors, holding USD ETFs like ${symA}/${symB} inside an RRSP avoids the 15% US dividend withholding tax (unlike TFSA/Non-Reg).`,
     });
 
+    const comparisonTable = {
+      columns: ['Metric', symA, symB],
+      rows: [
+        {
+          metric: 'Price',
+          values: [
+            snapARes ? `$${snapARes.price.toFixed(2)} ${snapARes.currency}` : 'N/A',
+            snapBRes ? `$${snapBRes.price.toFixed(2)} ${snapBRes.currency}` : 'N/A',
+          ],
+        },
+        {
+          metric: '1Y Return',
+          values: [
+            perfA.return1yPct !== null ? `${perfA.return1yPct >= 0 ? '+' : ''}${perfA.return1yPct.toFixed(1)}%` : 'N/A',
+            perfB.return1yPct !== null ? `${perfB.return1yPct >= 0 ? '+' : ''}${perfB.return1yPct.toFixed(1)}%` : 'N/A',
+          ],
+        },
+        {
+          metric: '1Y Volatility',
+          values: [
+            perfA.volatilityPct !== null ? `${perfA.volatilityPct.toFixed(1)}%` : 'N/A',
+            perfB.volatilityPct !== null ? `${perfB.volatilityPct.toFixed(1)}%` : 'N/A',
+          ],
+        },
+        {
+          metric: '52W High',
+          values: [
+            snapARes?.fiftyTwoWeekHigh ? `$${snapARes.fiftyTwoWeekHigh.toFixed(2)}` : 'N/A',
+            snapBRes?.fiftyTwoWeekHigh ? `$${snapBRes.fiftyTwoWeekHigh.toFixed(2)}` : 'N/A',
+          ],
+        },
+        {
+          metric: 'Your Holdings',
+          values: [fmt(ownedA), fmt(ownedB)],
+        },
+        {
+          metric: 'Objective',
+          values: [
+            knowA?.objective.split('—')[0]?.trim() ?? nameA,
+            knowB?.objective.split('—')[0]?.trim() ?? nameB,
+          ],
+        },
+        {
+          metric: 'Focus / Holdings',
+          values: [
+            knowA?.holdings.split(';')[0]?.trim() ?? 'Single equity / focused',
+            knowB?.holdings.split(';')[0]?.trim() ?? 'Single equity / focused',
+          ],
+        },
+        {
+          metric: 'Risk Profile',
+          values: [
+            knowA?.risk.split(';')[0]?.trim() ?? 'Equity market risk',
+            knowB?.risk.split(';')[0]?.trim() ?? 'Equity market risk',
+          ],
+        },
+      ],
+    };
+
     return {
       answer: highlights[0]!,
       recommendations: recs,
       contextSummary: `Live comparison · ${fmt(investedCad)} invested in your portfolio · TFSA Room ${fmt(tfsaRemaining)}`,
+      comparisonTable,
       engine: 'local',
       usedFallback,
     };
