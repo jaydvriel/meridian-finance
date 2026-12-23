@@ -12,6 +12,7 @@ export interface AuthenticatedUser {
   displayName: string;
   recoveryPhone?: string | null;
   recoveryEmail?: string | null;
+  dateOfBirth?: string | null;
   isAdmin: boolean;
   activeWorkspace: 'demo' | 'live';
   theme: 'light' | 'dark';
@@ -157,7 +158,7 @@ export function getAuthenticatedUser(req: Request, db: DatabaseSync): Authentica
   const row = normalizeRow<Record<string, unknown>>(
     db
       .prepare(
-        `SELECT id, username, display_name, recovery_phone, recovery_email, is_admin,
+        `SELECT id, username, display_name, recovery_phone, recovery_email, date_of_birth, is_admin,
                 active_workspace, theme, privacy_blur, fx_override, created_at
          FROM users WHERE id = ?`,
       )
@@ -175,6 +176,7 @@ export function getAuthenticatedUser(req: Request, db: DatabaseSync): Authentica
     displayName: String(row.display_name),
     recoveryPhone: row.recovery_phone ? String(row.recovery_phone) : null,
     recoveryEmail: row.recovery_email ? String(row.recovery_email) : null,
+    dateOfBirth: row.date_of_birth ? String(row.date_of_birth) : null,
     isAdmin: Boolean(row.is_admin),
     activeWorkspace: row.active_workspace === 'demo' ? 'demo' : 'live',
     theme: row.theme === 'dark' ? 'dark' : 'light',

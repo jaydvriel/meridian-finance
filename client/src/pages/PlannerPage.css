@@ -661,6 +661,15 @@
   gap: var(--space-2);
 }
 
+.age-inputs-grid.age-inputs-grid--3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+#pr-tax-model-block .control-header {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 /* Right Live Canvas */
 .planner-canvas {
   display: flex;

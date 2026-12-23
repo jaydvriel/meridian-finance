@@ -19,6 +19,7 @@ import { ArrowUpRight, BookmarkPlus, ChevronDown, ChevronRight, Plus, RotateCcw,
 import {
   getPensionLabel,
   runPostRetirementSimulation,
+  simulateHouseholdPostRetirement,
   type AdditionalPension,
   type PensionCategory,
   type PostRetirementBuckets,
@@ -28,7 +29,12 @@ import {
   type SpendingPhase,
   type WithdrawalOrder,
 } from '@shared/simulation/postRetirement';
-import type { PlannerScope, PostRetirementScenario } from '@shared/types/api';
+import type {
+  HouseholdPlannerMember,
+  PlannerScope,
+  PostRetirementScenario,
+} from '@shared/types/api';
+import { computeAgeFromDob } from '../../utils/dateOfBirth';
 import type { PostRetirementConfig, ProvinceCode, Workspace } from '@shared/types/finance';
 import { api } from '../../api/client';
 import { RetirementRiskCard } from './RetirementRiskCard';
@@ -105,6 +111,8 @@ type LockedFieldKey = 'startingBalances' | 'retirementAge' | 'monthlySpendingCad
 export interface PostRetirementViewProps {
   workspace: Workspace;
   scope?: PlannerScope;
+  householdMembers?: HouseholdPlannerMember[];
+  householdName?: string;
   defaultProvince: ProvinceCode;
   defaultBuckets: PostRetirementBuckets;
   defaultRetirementAge: number;
@@ -456,6 +464,8 @@ function IncomeMixTooltip({
 export function PostRetirementView({
   workspace,
   scope = 'personal',
+  householdMembers = [],
+  householdName = 'Household',
   defaultProvince,
   defaultBuckets,
   defaultRetirementAge,
@@ -1028,6 +1038,48 @@ export function PostRetirementView({
 
   const result = useMemo(() => runPostRetirementSimulation(simInputs), [simInputs]);
 
+  const householdDualResult = useMemo(() => {
+    if (scope !== 'household' || householdMembers.length < 2) {
+      return null;
+    }
+    const shareCount = householdMembers.length;
+    const partnerInputs = householdMembers.map((member) => {
+      const saved = member.postRetirementConfig?.inputs;
+      const memberAge = computeAgeFromDob(member.dateOfBirth) ?? member.currentAge;
+      const memberRetireAge =
+        saved?.retirementAge ??
+        member.retirementAge ??
+        (memberAge !== null ? Math.min(80, Math.max(30, memberAge + 3)) : simInputs.retirementAge);
+
+      const memberBuckets: PostRetirementBuckets = saved?.startingBalances ?? {
+        tfsa: Math.round(member.balancesByAccountType.tfsa + member.balancesByAccountType.fhsa),
+        rrsp: Math.round(member.balancesByAccountType.rrsp),
+        nonReg: Math.round(member.balancesByAccountType.nonReg),
+        cash: Math.round(member.balancesByAccountType.cash),
+      };
+
+      const memberInputs: PostRetirementInputs = {
+        ...simInputs,
+        ...(saved ?? {}),
+        startingBalances: memberBuckets,
+        retirementAge: memberRetireAge,
+        monthlySpendingCad:
+          saved && saved.monthlySpendingCad > 0
+            ? saved.monthlySpendingCad
+            : Math.round(simInputs.monthlySpendingCad / shareCount),
+        province: saved?.province ?? simInputs.province ?? defaultProvince,
+      };
+
+      return {
+        id: member.id,
+        name: member.displayName,
+        inputs: memberInputs,
+      };
+    });
+
+    return simulateHouseholdPostRetirement(partnerInputs);
+  }, [scope, householdMembers, simInputs, defaultProvince]);
+
   const crashResult = useMemo(() => {
     if (!showCrashOverlay) return null;
     const years = Math.max(1, Math.round(simInputs.planUntilAge) - Math.round(simInputs.retirementAge)) + 1;
@@ -1210,6 +1262,153 @@ export function PostRetirementView({
         </div>
       ) : null}
 
+      {/* Scenario Toolbar */}
+      <section className="card scenario-toolbar" aria-label="Post-retirement saved scenarios">
+        <div className="scenario-toolbar-top">
+          <div className="row-sm row-wrap">
+            <span className="micro-label">Saved Scenarios</span>
+            {activeScenarioId ? (
+              <StatusBadge
+                dot
+                tone="positive"
+                label={`Loaded: ${savedScenarios.find((s) => s.id === activeScenarioId)?.name ?? 'Scenario'}`}
+              />
+            ) : lockedFields.length > 0 ? (
+              <StatusBadge dot tone="warning" label="Custom post-retirement tweaks" />
+            ) : (
+              <StatusBadge dot tone="benchmark" label="Synced to Retirement" />
+            )}
+          </div>
+
+          <div className="scenario-toolbar-actions">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={handleReset}
+              title="Re-sync starting balances and defaults from Retirement tab"
+            >
+              <RotateCcw size={14} />
+              <span>Reset to Retirement Defaults</span>
+            </button>
+
+            {activeScenarioId ? (
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={savingScenario}
+                onClick={() => void handleUpdateActiveScenario()}
+                title="Overwrite the active saved scenario with current values"
+              >
+                <Save size={14} />
+                <span>{savingScenario ? 'Saving…' : 'Save Scenario'}</span>
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={savingScenario}
+              onClick={() => setShowSaveAs((v) => !v)}
+              title="Save current settings as a named post-retirement scenario"
+            >
+              <BookmarkPlus size={14} />
+              <span>{activeScenarioId ? 'Save As New' : 'Save Scenario'}</span>
+            </button>
+
+            {activeScenarioId ? (
+              <button
+                type="button"
+                className="btn btn-danger btn-sm"
+                onClick={() => void handleDeleteSavedScenario(activeScenarioId)}
+              >
+                <Trash2 size={14} />
+                <span>Delete</span>
+              </button>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="scenario-chips-row">
+          {savedScenarios.length === 0 ? (
+            <span className="text-muted" style={{ fontSize: '0.8125rem' }}>
+              No saved scenarios yet. Adjust the controls below and click Save Scenario to save or reload plans.
+            </span>
+          ) : (
+            savedScenarios.map((sc) => {
+              const isActive = sc.id === activeScenarioId;
+              return (
+                <div key={sc.id} className={`scenario-chip${isActive ? ' is-active' : ''}`}>
+                  <button
+                    type="button"
+                    className="scenario-chip-btn"
+                    onClick={() => handleLoadSavedScenario(sc)}
+                    title={`Load "${sc.name}"`}
+                  >
+                    <span>{sc.name}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="scenario-chip-delete"
+                    onClick={() => void handleDeleteSavedScenario(sc.id)}
+                    aria-label={`Delete projection ${sc.name}`}
+                    title={`Delete "${sc.name}"`}
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              );
+            })
+          )}
+        </div>
+
+        {showSaveAs ? (
+          <div className="row-sm" style={{ gap: 6, marginTop: 8, maxWidth: 420 }}>
+            <input
+              type="text"
+              className="input input-sm"
+              placeholder="Scenario name (e.g. Base Plan, Early Retire)"
+              value={scenarioNameInput}
+              onChange={(e) => setScenarioNameInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleCreateScenario();
+                if (e.key === 'Escape') {
+                  setShowSaveAs(false);
+                  setScenarioNameInput('');
+                }
+              }}
+              disabled={savingScenario}
+              aria-label="Post-retirement scenario name"
+              style={{ flex: 1 }}
+            />
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              disabled={savingScenario || !scenarioNameInput.trim()}
+              onClick={() => void handleCreateScenario()}
+            >
+              Save
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm btn-icon"
+              onClick={() => {
+                setShowSaveAs(false);
+                setScenarioNameInput('');
+              }}
+              aria-label="Cancel save scenario"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        ) : null}
+
+        {scenarioFeedback ? (
+          <p className="field-hint" style={{ margin: '6px 0 0', color: 'var(--accent-primary)' }}>
+            {scenarioFeedback}
+          </p>
+        ) : null}
+      </section>
+
       <div className="planner-workspace-grid">
         {/* Left Controls */}
         <aside className="card planner-controls-card" aria-label="Post-retirement spending controls">
@@ -1254,117 +1453,6 @@ export function PostRetirementView({
           </div>
 
           <div className="card-body planner-controls-body">
-            {/* 0. Saved Post-Retirement Projections */}
-            <div className="control-block">
-              <div className="control-header">
-                <span className="control-label">Saved Scenarios</span>
-                <div className="row-sm" style={{ gap: 4 }}>
-                  {activeScenarioId ? (
-                    <button
-                      type="button"
-                      className="btn btn-secondary btn-sm"
-                      disabled={savingScenario}
-                      onClick={() => void handleUpdateActiveScenario()}
-                      title="Overwrite the active saved scenario with current values"
-                    >
-                      <Save size={12} />
-                      <span>Save</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={savingScenario}
-                    onClick={() => setShowSaveAs((v) => !v)}
-                    title="Save current settings as a named post-retirement scenario"
-                  >
-                    <BookmarkPlus size={12} />
-                    <span>{activeScenarioId ? 'Save As New' : 'Save Scenario'}</span>
-                  </button>
-                </div>
-              </div>
-
-              {savedScenarios.length > 0 ? (
-                <div className="scenario-chips-row">
-                  {savedScenarios.map((sc) => {
-                    const isActive = sc.id === activeScenarioId;
-                    return (
-                      <div key={sc.id} className={`scenario-chip${isActive ? ' is-active' : ''}`}>
-                        <button
-                          type="button"
-                          className="scenario-chip-btn"
-                          onClick={() => handleLoadSavedScenario(sc)}
-                          title={`Load "${sc.name}"`}
-                        >
-                          <span>{sc.name}</span>
-                        </button>
-                        <button
-                          type="button"
-                          className="scenario-chip-delete"
-                          onClick={() => void handleDeleteSavedScenario(sc.id)}
-                          aria-label={`Delete projection ${sc.name}`}
-                          title={`Delete "${sc.name}"`}
-                        >
-                          <X size={11} />
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              ) : !showSaveAs ? (
-                <p className="field-hint" style={{ margin: 0 }}>
-                  Save multiple post-retirement spending plans (e.g. Base, Early Retire, Conservative) to compare or reload later.
-                </p>
-              ) : null}
-
-              {showSaveAs ? (
-                <div className="row-sm" style={{ gap: 6, marginTop: 6 }}>
-                  <input
-                    type="text"
-                    className="input input-sm"
-                    placeholder="Projection name (e.g. Base Plan)"
-                    value={scenarioNameInput}
-                    onChange={(e) => setScenarioNameInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleCreateScenario();
-                      if (e.key === 'Escape') {
-                        setShowSaveAs(false);
-                        setScenarioNameInput('');
-                      }
-                    }}
-                    disabled={savingScenario}
-                    aria-label="Post-retirement projection name"
-                    style={{ flex: 1 }}
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    disabled={savingScenario || !scenarioNameInput.trim()}
-                    onClick={() => void handleCreateScenario()}
-                  >
-                    Save
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-sm btn-icon"
-                    onClick={() => {
-                      setShowSaveAs(false);
-                      setScenarioNameInput('');
-                    }}
-                    aria-label="Cancel save projection"
-                  >
-                    <X size={13} />
-                  </button>
-                </div>
-              ) : null}
-
-              {scenarioFeedback ? (
-                <p className="field-hint" style={{ margin: '4px 0 0', color: 'var(--accent-primary)' }}>
-                  {scenarioFeedback}
-                </p>
-              ) : null}
-            </div>
-
             {/* 1. Starting Buckets */}
             <div className="control-block">
               <div className="control-header">
@@ -1828,7 +1916,29 @@ export function PostRetirementView({
                 <InfoTooltip
                   ariaLabel="About withdrawal order"
                   title="Bucket Withdrawal Order"
-                  description="Decides which account is tapped first after Cash to cover spending shortfalls. TFSA is always saved for last so it keeps compounding tax-free."
+                  description="Decides which account is tapped first after Cash (0% tax) to cover spending shortfalls:"
+                  items={[
+                    {
+                      label: 'RRSP-first',
+                      description:
+                        'Draws RRSP/RRIF first (100% taxable), then Non-Reg. Good for low-income early-retirement years before QPP/OAS start.',
+                    },
+                    {
+                      label: 'Balanced',
+                      description:
+                        'Splits draws 50/50 between RRSP/RRIF and Non-Reg to smooth out tax brackets and avoid OAS clawback.',
+                    },
+                    {
+                      label: 'Non-Reg',
+                      description:
+                        'Draws Non-Reg first (50% capital-gains inclusion), then RRSP/RRIF. Keeps early taxes lower.',
+                    },
+                    {
+                      label: 'TFSA (Last)',
+                      description:
+                        'Included automatically once Cash, RRSP, and Non-Reg run out — 0% tax and 0% OAS clawback impact.',
+                    },
+                  ]}
                   align="left"
                 />
               </span>
@@ -2007,6 +2117,98 @@ export function PostRetirementView({
 
         {/* Right Live Canvas */}
         <div className="planner-results-column">
+          {householdDualResult ? (
+            <section
+              className="card"
+              aria-label="Household dual-tax and individual partner breakdown"
+            >
+              <div className="card-header">
+                <div>
+                  <h2 className="card-title">
+                    {householdName} — Individual Tax &amp; Partner Breakdown
+                  </h2>
+                  <p className="card-subtitle">
+                    Models each partner under separate 2026 {activeProvince}+Federal tax brackets
+                    and individual OAS clawback thresholds, using each person&apos;s own pensions
+                    and balances
+                  </p>
+                </div>
+                {result.totalTaxesPaidReal > householdDualResult.combinedTaxesPaidReal ? (
+                  <StatusBadge
+                    tone="positive"
+                    dot
+                    label={`Saves $${Math.round(result.totalTaxesPaidReal - householdDualResult.combinedTaxesPaidReal).toLocaleString()} lifetime tax vs single-person`}
+                  />
+                ) : null}
+              </div>
+              <div className="card-body">
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))',
+                    gap: 12,
+                  }}
+                >
+                  {householdDualResult.partners.map((p) => (
+                    <div
+                      key={p.id}
+                      style={{
+                        padding: '12px 14px',
+                        borderRadius: 'var(--radius-md)',
+                        border: '1px solid var(--border-hairline)',
+                        backgroundColor: 'var(--bg-subtle)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div className="row-between">
+                        <strong style={{ fontSize: '0.92rem' }}>{p.name}</strong>
+                        <span className="text-secondary" style={{ fontSize: '0.78rem' }}>
+                          Retires Age {p.retirementAge}
+                        </span>
+                      </div>
+                      <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                        <span className="text-secondary">Starting Buckets</span>
+                        <span className="tabular-nums">
+                          <MoneyText amount={p.startingTotal} currency="CAD" />
+                        </span>
+                      </div>
+                      <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                        <span className="text-secondary">Yr 1 Pensions/QPP/OAS</span>
+                        <span className="tabular-nums">
+                          <MoneyText amount={p.yearOneGuaranteedReal} currency="CAD" />
+                        </span>
+                      </div>
+                      <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                        <span className="text-secondary">Yr 1 QC+Fed Tax</span>
+                        <span className="tabular-nums" style={{ color: 'var(--text-warning)' }}>
+                          <MoneyText amount={p.yearOneTaxReal} currency="CAD" />
+                        </span>
+                      </div>
+                      <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                        <span className="text-secondary">Lifetime Tax (Avg %)</span>
+                        <span className="tabular-nums">
+                          <MoneyText amount={p.totalTaxesPaidReal} currency="CAD" /> (
+                          {p.avgEffectiveTaxRatePct.toFixed(1)}%)
+                        </span>
+                      </div>
+                      <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                        <span className="text-secondary">Ending Portfolio</span>
+                        <strong className="tabular-nums">
+                          <MoneyText
+                            amount={isReal ? p.endingTotalReal : p.endingTotalNominal}
+                            currency="CAD"
+                          />
+                        </strong>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </section>
+          ) : null}
+
           {/* KPI Strip */}
           <section className="kpi-grid pr-kpi-grid" aria-label="Post-retirement summary">
             <div

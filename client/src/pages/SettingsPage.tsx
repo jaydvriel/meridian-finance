@@ -53,6 +53,7 @@ import type {
 import { estimateAnnualIncomeTax } from '@shared/analytics/payrollTax';
 import { api } from '../api/client';
 import { useApp } from '../context/AppContext';
+import { computeAgeFromDob } from '../utils/dateOfBirth';
 import {
   Modal,
   MoneyText,
@@ -291,11 +292,18 @@ export function SettingsPage() {
   const [showCreateProfile, setShowCreateProfile] = useState(false);
   const [myRecoveryPhone, setMyRecoveryPhone] = useState('');
   const [myRecoveryEmail, setMyRecoveryEmail] = useState('');
+  const [myDateOfBirth, setMyDateOfBirth] = useState('');
 
   useEffect(() => {
     setMyRecoveryPhone(currentUser?.recoveryPhone ?? '');
     setMyRecoveryEmail(currentUser?.recoveryEmail ?? '');
-  }, [currentUser?.id, currentUser?.recoveryPhone, currentUser?.recoveryEmail]);
+    setMyDateOfBirth(currentUser?.dateOfBirth ?? '');
+  }, [
+    currentUser?.id,
+    currentUser?.recoveryPhone,
+    currentUser?.recoveryEmail,
+    currentUser?.dateOfBirth,
+  ]);
 
   const myProfileCardRef = useRef<HTMLElement | null>(null);
   const [myUsername, setMyUsername] = useState(currentUser?.username ?? '');
@@ -2204,6 +2212,7 @@ export function SettingsPage() {
                         trimmedDisplay !== currentUser.displayName ? trimmedDisplay : undefined,
                       recoveryPhone: myRecoveryPhone.trim() || null,
                       recoveryEmail: myRecoveryEmail.trim() || null,
+                      dateOfBirth: myDateOfBirth.trim() || null,
                       currentPassword: changingPassword ? myCurrentPassword : undefined,
                       newPassword: changingPassword ? myNewPassword.trim() : undefined,
                     });
@@ -2292,6 +2301,33 @@ export function SettingsPage() {
                       onChange={(e) => setMyRecoveryEmail(e.target.value)}
                       disabled={savingMyProfile}
                     />
+                  </div>
+                </div>
+
+                <div className="form-grid-2">
+                  <div className="field">
+                    <label htmlFor="settings-my-dob" className="field-label">
+                      Date of Birth (optional)
+                    </label>
+                    <input
+                      id="settings-my-dob"
+                      type="date"
+                      className="input"
+                      value={myDateOfBirth}
+                      max={new Date().toISOString().slice(0, 10)}
+                      onChange={(e) => setMyDateOfBirth(e.target.value)}
+                      disabled={savingMyProfile}
+                    />
+                    {(() => {
+                      const dobAge = computeAgeFromDob(myDateOfBirth.trim() || null);
+                      return (
+                        <span className="text-secondary" style={{ fontSize: '0.78rem' }}>
+                          {dobAge !== null
+                            ? `Current age: ${dobAge} · Used to auto-calculate retirement age & date in Planning Lab`
+                            : 'Used to calculate your current age and retirement date in Planning Lab'}
+                        </span>
+                      );
+                    })()}
                   </div>
                 </div>
 

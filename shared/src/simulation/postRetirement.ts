@@ -437,3 +437,165 @@ export function runPostRetirementSimulation(
     endingTotalNominal: lastRow?.endingTotalNominal ?? 0,
   };
 }
+
+export interface HouseholdPartnerInput {
+  id: string;
+  name: string;
+  inputs: PostRetirementInputs;
+}
+
+export interface HouseholdPartnerResultSummary {
+  id: string;
+  name: string;
+  startingTotal: number;
+  retirementAge: number;
+  totalTaxesPaidReal: number;
+  avgEffectiveTaxRatePct: number;
+  endingTotalReal: number;
+  endingTotalNominal: number;
+  depletedAge: number | null;
+  yearOneTaxReal: number;
+  yearOneGuaranteedReal: number;
+  yearOneDrawReal: number;
+  result: PostRetirementResult;
+}
+
+export interface HouseholdPostRetirementYearPartnerSnapshot {
+  id: string;
+  name: string;
+  age: number;
+  guaranteedIncomeReal: number;
+  totalDrawReal: number;
+  estimatedTaxReal: number;
+  effectiveTaxRatePct: number;
+  endingTotalReal: number;
+}
+
+export interface HouseholdPostRetirementYearRow {
+  calendarYear: number;
+  combinedAfterTaxSpendReal: number;
+  combinedGuaranteedIncomeReal: number;
+  combinedTotalDrawReal: number;
+  combinedTaxReal: number;
+  combinedEffectiveTaxPct: number;
+  combinedEndingTotalReal: number;
+  partners: HouseholdPostRetirementYearPartnerSnapshot[];
+}
+
+export interface HouseholdPostRetirementResult {
+  partners: HouseholdPartnerResultSummary[];
+  rows: HouseholdPostRetirementYearRow[];
+  combinedStartingTotal: number;
+  combinedTaxesPaidReal: number;
+  combinedAvgEffectiveTaxRatePct: number;
+  combinedEndingTotalReal: number;
+  combinedEndingTotalNominal: number;
+  yearOneCombinedTaxReal: number;
+}
+
+/**
+ * Simulates each household member independently under individual 2026 Canadian
+ * progressive tax brackets & OAS clawback thresholds, then aggregates both
+ * individual impacts and combined household totals by calendar year.
+ */
+export function simulateHouseholdPostRetirement(
+  partnerInputs: readonly HouseholdPartnerInput[],
+): HouseholdPostRetirementResult {
+  const partners: HouseholdPartnerResultSummary[] = partnerInputs.map((p) => {
+    const res = runPostRetirementSimulation(p.inputs);
+    const startingTotal = sumBuckets(p.inputs.startingBalances);
+    const first = res.rows[0];
+    return {
+      id: p.id,
+      name: p.name,
+      startingTotal: round2(startingTotal),
+      retirementAge: p.inputs.retirementAge,
+      totalTaxesPaidReal: res.totalTaxesPaidReal,
+      avgEffectiveTaxRatePct: res.avgEffectiveTaxRatePct,
+      endingTotalReal: res.endingTotalReal,
+      endingTotalNominal: res.endingTotalNominal,
+      depletedAge: res.depletedAge,
+      yearOneTaxReal: first?.estimatedTaxReal ?? 0,
+      yearOneGuaranteedReal: first?.guaranteedIncomeReal ?? 0,
+      yearOneDrawReal: first?.totalDrawReal ?? 0,
+      result: res,
+    };
+  });
+
+  const yearsSet = new Set<number>();
+  for (const p of partners) {
+    for (const r of p.result.rows) {
+      yearsSet.add(r.calendarYear);
+    }
+  }
+  const sortedYears = Array.from(yearsSet).sort((a, b) => a - b);
+
+  const rows: HouseholdPostRetirementYearRow[] = sortedYears.map((calendarYear) => {
+    let combinedAfterTaxSpendReal = 0;
+    let combinedGuaranteedIncomeReal = 0;
+    let combinedTotalDrawReal = 0;
+    let combinedTaxReal = 0;
+    let combinedEndingTotalReal = 0;
+    let combinedTaxableIncomeReal = 0;
+    const snapshots: HouseholdPostRetirementYearPartnerSnapshot[] = [];
+
+    for (const p of partners) {
+      const r = p.result.rows.find((row) => row.calendarYear === calendarYear);
+      if (!r) continue;
+      combinedAfterTaxSpendReal += r.targetAfterTaxSpendingReal;
+      combinedGuaranteedIncomeReal += r.guaranteedIncomeReal;
+      combinedTotalDrawReal += r.totalDrawReal;
+      combinedTaxReal += r.estimatedTaxReal;
+      combinedEndingTotalReal += r.endingTotalReal;
+      combinedTaxableIncomeReal += r.taxableIncomeReal;
+      snapshots.push({
+        id: p.id,
+        name: p.name,
+        age: r.age,
+        guaranteedIncomeReal: r.guaranteedIncomeReal,
+        totalDrawReal: r.totalDrawReal,
+        estimatedTaxReal: r.estimatedTaxReal,
+        effectiveTaxRatePct: r.effectiveTaxRatePct,
+        endingTotalReal: r.endingTotalReal,
+      });
+    }
+
+    return {
+      calendarYear,
+      combinedAfterTaxSpendReal: round2(combinedAfterTaxSpendReal),
+      combinedGuaranteedIncomeReal: round2(combinedGuaranteedIncomeReal),
+      combinedTotalDrawReal: round2(combinedTotalDrawReal),
+      combinedTaxReal: round2(combinedTaxReal),
+      combinedEffectiveTaxPct:
+        combinedTaxableIncomeReal > 0
+          ? round2((combinedTaxReal / combinedTaxableIncomeReal) * 100)
+          : 0,
+      combinedEndingTotalReal: round2(combinedEndingTotalReal),
+      partners: snapshots,
+    };
+  });
+
+  const combinedStartingTotal = round2(partners.reduce((s, p) => s + p.startingTotal, 0));
+  const combinedTaxesPaidReal = round2(partners.reduce((s, p) => s + p.totalTaxesPaidReal, 0));
+  const combinedEndingTotalReal = round2(partners.reduce((s, p) => s + p.endingTotalReal, 0));
+  const combinedEndingTotalNominal = round2(
+    partners.reduce((s, p) => s + p.endingTotalNominal, 0),
+  );
+  const weightedTaxRateDenom = partners.reduce(
+    (s, p) => s + (p.avgEffectiveTaxRatePct > 0 ? p.totalTaxesPaidReal / (p.avgEffectiveTaxRatePct / 100) : 0),
+    0,
+  );
+  const combinedAvgEffectiveTaxRatePct =
+    weightedTaxRateDenom > 0 ? round2((combinedTaxesPaidReal / weightedTaxRateDenom) * 100) : 0;
+
+  return {
+    partners,
+    rows,
+    combinedStartingTotal,
+    combinedTaxesPaidReal,
+    combinedAvgEffectiveTaxRatePct,
+    combinedEndingTotalReal,
+    combinedEndingTotalNominal,
+    yearOneCombinedTaxReal: rows[0]?.combinedTaxReal ?? 0,
+  };
+}

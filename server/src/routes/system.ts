@@ -247,6 +247,7 @@ function toUserProfile(user: AuthenticatedUser): UserProfile {
     displayName: user.displayName,
     recoveryPhone: user.recoveryPhone ?? null,
     recoveryEmail: user.recoveryEmail ?? null,
+    dateOfBirth: user.dateOfBirth ?? null,
     isAdmin: user.isAdmin,
     createdAt: user.createdAt,
   };
@@ -262,6 +263,7 @@ function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): 
            u.display_name,
            u.recovery_phone,
            u.recovery_email,
+           u.date_of_birth,
            u.is_admin,
            u.household_opt_in,
            u.household_id,
@@ -286,6 +288,7 @@ function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): 
         ? {
             recoveryPhone: r.recovery_phone ? String(r.recovery_phone) : null,
             recoveryEmail: r.recovery_email ? String(r.recovery_email) : null,
+            dateOfBirth: r.date_of_birth ? String(r.date_of_birth) : null,
           }
         : {}),
       isAdmin: Boolean(r.is_admin),
@@ -2779,7 +2782,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     const row = normalizeRow<Record<string, unknown>>(
       db
         .prepare(
-          `SELECT id, username, display_name, recovery_phone, recovery_email, password_hash, is_admin,
+          `SELECT id, username, display_name, recovery_phone, recovery_email, date_of_birth, password_hash, is_admin,
                   active_workspace, theme, privacy_blur, fx_override, created_at
            FROM users WHERE LOWER(username) = LOWER(?)`,
         )
@@ -2802,6 +2805,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       displayName: String(row.display_name),
       recoveryPhone: row.recovery_phone ? String(row.recovery_phone) : null,
       recoveryEmail: row.recovery_email ? String(row.recovery_email) : null,
+      dateOfBirth: row.date_of_birth ? String(row.date_of_birth) : null,
       isAdmin: Boolean(row.is_admin),
       activeWorkspace: row.active_workspace === 'demo' ? 'demo' : 'live',
       theme: row.theme === 'dark' ? 'dark' : 'light',
@@ -3232,6 +3236,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       displayName: String(userRow.display_name),
       recoveryPhone: userRow.recovery_phone ? String(userRow.recovery_phone) : null,
       recoveryEmail: userRow.recovery_email ? String(userRow.recovery_email) : null,
+      dateOfBirth: userRow.date_of_birth ? String(userRow.date_of_birth) : null,
       isAdmin: Boolean(userRow.is_admin),
       activeWorkspace: userRow.active_workspace === 'demo' ? 'demo' : 'live',
       theme: userRow.theme === 'dark' ? 'dark' : 'light',
@@ -3275,6 +3280,13 @@ export function createSystemRouter(db: DatabaseSync): Router {
         displayName: z.string().trim().min(1).max(60).optional(),
         recoveryPhone: z.string().trim().max(40).nullable().optional(),
         recoveryEmail: z.string().trim().max(120).nullable().optional(),
+        dateOfBirth: z
+          .union([
+            z.string().trim().regex(/^\d{4}-\d{2}-\d{2}$/, 'Date of birth must be YYYY-MM-DD'),
+            z.literal(''),
+            z.null(),
+          ])
+          .optional(),
         currentPassword: z.string().optional(),
         newPassword: z.string().max(128).optional(),
       })
@@ -3302,6 +3314,12 @@ export function createSystemRouter(db: DatabaseSync): Router {
       body.recoveryEmail !== undefined
         ? normalizeRecoveryEmail(body.recoveryEmail)
         : (user.recoveryEmail ?? null);
+    const nextDateOfBirth =
+      body.dateOfBirth !== undefined
+        ? body.dateOfBirth === null || body.dateOfBirth === ''
+          ? null
+          : body.dateOfBirth
+        : (user.dateOfBirth ?? null);
 
     if (body.newPassword !== undefined) {
       const authMode = getAuthMode();
@@ -3328,17 +3346,18 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
       const newHash = hashPin(body.newPassword);
       db.prepare(
-        `UPDATE users SET username = ?, display_name = ?, recovery_phone = ?, recovery_email = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
-      ).run(nextUsername, nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, newHash, nowIso, user.id);
+        `UPDATE users SET username = ?, display_name = ?, recovery_phone = ?, recovery_email = ?, date_of_birth = ?, password_hash = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextUsername, nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, nextDateOfBirth, newHash, nowIso, user.id);
     } else if (
       body.username !== undefined ||
       body.displayName !== undefined ||
       body.recoveryPhone !== undefined ||
-      body.recoveryEmail !== undefined
+      body.recoveryEmail !== undefined ||
+      body.dateOfBirth !== undefined
     ) {
       db.prepare(
-        `UPDATE users SET username = ?, display_name = ?, recovery_phone = ?, recovery_email = ?, updated_at = ? WHERE id = ?`,
-      ).run(nextUsername, nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, nowIso, user.id);
+        `UPDATE users SET username = ?, display_name = ?, recovery_phone = ?, recovery_email = ?, date_of_birth = ?, updated_at = ? WHERE id = ?`,
+      ).run(nextUsername, nextDisplayName, nextRecoveryPhone, nextRecoveryEmail, nextDateOfBirth, nowIso, user.id);
     }
 
     const updatedUser: AuthenticatedUser = {
@@ -3347,6 +3366,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       displayName: nextDisplayName,
       recoveryPhone: nextRecoveryPhone,
       recoveryEmail: nextRecoveryEmail,
+      dateOfBirth: nextDateOfBirth,
     };
     const payload: AuthActionResponse = {
       ok: true,

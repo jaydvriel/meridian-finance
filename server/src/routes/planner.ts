@@ -477,9 +477,16 @@ export function createPlannerRouter(db: DatabaseSync): Router {
     const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
 
     if (scope === 'household' && householdId) {
-      const householdUsers = normalizeRows<{ id: string }>(
+      const householdUsers = normalizeRows<{
+        id: string;
+        username: string;
+        display_name: string;
+        date_of_birth: string | null;
+      }>(
         db
-          .prepare(`SELECT id FROM users WHERE household_id = ? ORDER BY created_at ASC, LOWER(username) ASC`)
+          .prepare(
+            `SELECT id, username, display_name, date_of_birth FROM users WHERE household_id = ? ORDER BY created_at ASC, LOWER(username) ASC`,
+          )
           .all(householdId) as Record<string, unknown>[],
       );
 
@@ -501,8 +508,11 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         cash: 0,
       };
 
+      const householdMembers: NonNullable<PlannerDefaultsResponse['householdMembers']> = [];
+
       for (const member of householdUsers) {
-        const d = computeWorkspacePlannerDefaults(db, userLiveWorkspace(member.id), fxRate);
+        const memberWorkspace = userLiveWorkspace(member.id);
+        const d = computeWorkspacePlannerDefaults(db, memberWorkspace, fxRate);
         totalAssetsCad += d.totalAssetsCad;
         currentInvested += d.currentInvested;
         currentDebt += d.currentDebt;
@@ -518,6 +528,53 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         balancesByAccountType.fhsa += d.balancesByAccountType.fhsa;
         balancesByAccountType.nonReg += d.balancesByAccountType.nonReg;
         balancesByAccountType.cash += d.balancesByAccountType.cash;
+
+        const memberScenarioRow = normalizeRow<Record<string, unknown>>(
+          db
+            .prepare(
+              `SELECT * FROM planning_scenarios WHERE workspace = ? ORDER BY created_at ASC, id ASC LIMIT 1`,
+            )
+            .get(memberWorkspace) as Record<string, unknown> | undefined,
+        );
+        const memberScenario = memberScenarioRow ? mapScenarioRow(memberScenarioRow) : null;
+
+        const postRetRow = normalizeRow<{ value: string }>(
+          db
+            .prepare(`SELECT value FROM app_settings WHERE key = ?`)
+            .get(`post_retirement:${memberWorkspace}`) as Record<string, unknown> | undefined,
+        );
+        let memberPostRetirementConfig: PostRetirementConfig | null = null;
+        if (postRetRow?.value) {
+          try {
+            const parsed = JSON.parse(postRetRow.value);
+            const validated = postRetirementConfigSchema.safeParse(parsed);
+            if (validated.success) {
+              memberPostRetirementConfig = validated.data;
+            }
+          } catch {
+            memberPostRetirementConfig = null;
+          }
+        }
+
+        householdMembers.push({
+          id: member.id,
+          username: member.username,
+          displayName: member.display_name,
+          dateOfBirth: member.date_of_birth ?? null,
+          currentNetWorth: round2(d.totalAssetsCad - d.currentDebt),
+          currentInvested: round2(d.currentInvested),
+          currentDebt: round2(d.currentDebt),
+          monthlyIncome: round2(d.monthlyIncome),
+          monthlyExpenses: round2(d.monthlyExpenses),
+          monthlyContribution: round2(d.monthlyContribution),
+          employerMatchMonthlyCad: round2(d.employerMatchMonthlyCad),
+          balancesByAccountType: d.balancesByAccountType,
+          currentAge: memberScenario?.currentAge ?? null,
+          retirementAge: memberScenario?.retirementAge ?? null,
+          expectedReturnPct: memberScenario?.expectedReturnPct ?? null,
+          horizonYears: memberScenario?.horizonYears ?? null,
+          postRetirementConfig: memberPostRetirementConfig,
+        });
       }
 
       balancesByAccountType.tfsa = round2(balancesByAccountType.tfsa);
@@ -552,6 +609,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
         balancesByAccountType,
         registeredRooms: [],
         scenarios,
+        householdMembers,
       };
       res.json(response);
       return;

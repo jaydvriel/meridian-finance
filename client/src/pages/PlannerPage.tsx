@@ -53,6 +53,7 @@ import {
   PageBackButton,
 } from '../components/ui';
 import { useApp } from '../context/AppContext';
+import { computeAgeFromDob, computeDateAtAge } from '../utils/dateOfBirth';
 import {
   PostRetirementView,
   type PostRetirementValuationMode,
@@ -112,6 +113,7 @@ function defaultsToSimulationInputs(
   d: PlannerDefaultsResponse,
   workspace: 'demo' | 'live',
   fhsaEligible: boolean,
+  dobAge: number | null = null,
 ): SimulationInputs {
   const currentCashCad = round2(d.currentNetWorth - d.currentInvested + d.currentDebt);
   const firstScenario = d.scenarios[0];
@@ -140,7 +142,7 @@ function defaultsToSimulationInputs(
     fhsaAnnualContribution: fhsaEligible
       ? (latestRooms.find((r) => r.accountType === 'fhsa')?.ytdContributions ?? 0)
       : 0,
-    currentAge: firstScenario?.currentAge ?? 31,
+    currentAge: dobAge ?? firstScenario?.currentAge ?? 31,
     retirementAge: firstScenario?.retirementAge ?? 60,
   };
 }
@@ -261,6 +263,10 @@ export function PlannerPage() {
   const urlExtraSavingsParam = searchParams.get('extraSavings');
 
   const hasHousehold = Boolean(currentUser?.householdId && workspace === 'live');
+  const dobAge = useMemo(
+    () => computeAgeFromDob(currentUser?.dateOfBirth),
+    [currentUser?.dateOfBirth],
+  );
   const activeScope: InvestmentsScope =
     hasHousehold && rawScopeParam === 'household' ? 'household' : 'personal';
 
@@ -467,7 +473,7 @@ export function PlannerPage() {
 
           let nextInputs = matchedScenario
             ? buildScenarioInputsWithBalanceMode(matchedScenario, res, false)
-            : defaultsToSimulationInputs(res, workspace, fhsaEligible);
+            : defaultsToSimulationInputs(res, workspace, fhsaEligible, dobAge);
 
           const horizonVal = Number(urlHorizonRef.current);
           if (urlHorizonRef.current && Number.isFinite(horizonVal)) {
@@ -942,7 +948,7 @@ export function PlannerPage() {
 
   const handleResetToDefaults = () => {
     if (!defaults) return;
-    const baseInputs = defaultsToSimulationInputs(defaults, workspace, fhsaEligible);
+    const baseInputs = defaultsToSimulationInputs(defaults, workspace, fhsaEligible, dobAge);
     setInputs(baseInputs);
     setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
     setRetirementSpendingSynced(true);
@@ -1474,6 +1480,8 @@ export function PlannerPage() {
             <PostRetirementView
               workspace={workspace}
               scope={activeScope}
+              householdMembers={defaults.householdMembers ?? []}
+              householdName={householdName}
               defaultProvince={effectiveProvince}
               defaultBuckets={splitTotalByProportions(
                 postRetirementDefaultTotal,
@@ -2360,9 +2368,13 @@ export function PlannerPage() {
 
                 {/* 9. Time to Retirement */}
                 {(() => {
-                  const baseAge = inputs.currentAge ?? 31;
+                  const baseAge = inputs.currentAge ?? dobAge ?? 31;
                   const targetAge = inputs.retirementAge ?? 60;
                   const yearsToRetire = Math.min(40, Math.max(1, Math.round(targetAge - baseAge)));
+                  const retirementDateFromDob = computeDateAtAge(
+                    currentUser?.dateOfBirth,
+                    baseAge + yearsToRetire,
+                  );
                   const applyYearsToRetire = (rawYears: number) => {
                     const clamped = Math.min(40, Math.max(1, Math.round(rawYears || 1)));
                     updateInput('retirementAge', Math.min(100, baseAge + clamped));
@@ -2406,7 +2418,10 @@ export function PlannerPage() {
                       <div className="control-meta-row">
                         <span>1 yr</span>
                         <span>
-                          Retires {startCalendarYear + yearsToRetire} (Age {baseAge + yearsToRetire})
+                          Retires{' '}
+                          {retirementDateFromDob
+                            ? `${retirementDateFromDob} (Age ${baseAge + yearsToRetire})`
+                            : `${startCalendarYear + yearsToRetire} (Age ${baseAge + yearsToRetire})`}
                         </span>
                         <span>40 yrs</span>
                       </div>
@@ -2886,6 +2901,107 @@ export function PlannerPage() {
               ) : null}
 
               {/* Milestone Timeline Strip */}
+              {/* Household Individual Partner Projections */}
+              {activeScope === 'household' &&
+              defaults.householdMembers &&
+              defaults.householdMembers.length > 1 ? (
+                <section className="card" aria-label="Individual household partner projections">
+                  <div className="card-header">
+                    <div>
+                      <h2 className="card-title">
+                        {householdName} — Individual Partner Projections
+                      </h2>
+                      <p className="card-subtitle">
+                        Each member&apos;s own balances, age, and retirement horizon projected
+                        separately alongside the combined household total
+                      </p>
+                    </div>
+                  </div>
+                  <div className="card-body">
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                        gap: 12,
+                      }}
+                    >
+                      {defaults.householdMembers.map((member) => {
+                        const memberAge =
+                          computeAgeFromDob(member.dateOfBirth) ??
+                          member.currentAge ??
+                          inputs.currentAge ??
+                          31;
+                        const memberRetireAge =
+                          member.retirementAge ?? inputs.retirementAge ?? 60;
+                        const memberHorizon = Math.min(
+                          40,
+                          Math.max(1, inputs.horizonYears),
+                        );
+                        const memberSim = runSimulation({
+                          ...inputs,
+                          currentCashCad: round2(
+                            member.currentNetWorth - member.currentInvested + member.currentDebt,
+                          ),
+                          currentInvestedCad: member.currentInvested,
+                          currentDebtCad: member.currentDebt,
+                          monthlyIncome: member.monthlyIncome,
+                          monthlyExpenses: member.monthlyExpenses,
+                          monthlyContribution: round2(
+                            member.monthlyContribution + member.employerMatchMonthlyCad,
+                          ),
+                          horizonYears: memberHorizon,
+                          currentAge: memberAge,
+                          retirementAge: memberRetireAge,
+                        });
+                        const endReal = memberSim.finalRealNetWorthCad;
+                        const passiveMo = round2((endReal * (inputs.safeWithdrawalRatePct ?? 4) / 100) / 12);
+                        return (
+                          <div
+                            key={member.id}
+                            style={{
+                              padding: '12px 14px',
+                              borderRadius: 'var(--radius-md)',
+                              border: '1px solid var(--border-hairline)',
+                              backgroundColor: 'var(--bg-subtle)',
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 6,
+                            }}
+                          >
+                            <div className="row-between">
+                              <strong style={{ fontSize: '0.92rem' }}>{member.displayName}</strong>
+                              <span className="text-secondary" style={{ fontSize: '0.78rem' }}>
+                                Age {memberAge} → {memberAge + memberHorizon}
+                              </span>
+                            </div>
+                            <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                              <span className="text-secondary">Starting</span>
+                              <span className="tabular-nums">
+                                <MoneyText amount={member.currentNetWorth} currency="CAD" />
+                              </span>
+                            </div>
+                            <div className="row-between" style={{ fontSize: '0.82rem' }}>
+                              <span className="text-secondary">
+                                Projected ({memberHorizon}Y, Today&apos;s $)
+                              </span>
+                              <strong className="tabular-nums">
+                                <MoneyText amount={endReal} currency="CAD" />
+                              </strong>
+                            </div>
+                            <div className="row-between" style={{ fontSize: '0.78rem' }}>
+                              <span className="text-secondary">4% SWR Passive</span>
+                              <span className="tabular-nums text-secondary">
+                                <MoneyText amount={passiveMo} currency="CAD" />/mo
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </section>
+              ) : null}
+
               <section id="planner-section-milestones" className="card">
                 <div className="card-header">
                   <div>

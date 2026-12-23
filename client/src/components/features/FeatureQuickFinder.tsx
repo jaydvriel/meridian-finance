@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowRight, Play, Search, Sparkles, TrendingUp, X } from 'lucide-react';
+import { ArrowRight, Mic, MicOff, Play, Search, Sparkles, TrendingUp, X } from 'lucide-react';
 import {
   FEATURE_CATEGORIES,
   FEATURES_REGISTRY,
@@ -40,6 +40,58 @@ const TOP_FLAGSHIP_ITEMS: readonly FeatureSearchResult[] = FEATURES_REGISTRY.fil
   }));
 
 const QF_EXIT_DURATION_MS = 160;
+const VOICE_AUTOSTART_STORAGE_KEY = 'meridian:qf-voice-autostart';
+
+interface SpeechRecognitionAlternativeLike {
+  transcript: string;
+}
+
+interface SpeechRecognitionResultLike {
+  isFinal: boolean;
+  0: SpeechRecognitionAlternativeLike;
+}
+
+interface SpeechRecognitionEventLike {
+  results: ArrayLike<SpeechRecognitionResultLike>;
+}
+
+interface SpeechRecognitionErrorEventLike {
+  error: string;
+}
+
+interface BrowserSpeechRecognition {
+  continuous: boolean;
+  interimResults: boolean;
+  lang: string;
+  onstart: (() => void) | null;
+  onend: (() => void) | null;
+  onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
+  onresult: ((event: SpeechRecognitionEventLike) => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort: () => void;
+}
+
+type SpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): SpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as unknown as {
+    SpeechRecognition?: SpeechRecognitionCtor;
+    webkitSpeechRecognition?: SpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
+
+function readVoiceAutoStartPref(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(VOICE_AUTOSTART_STORAGE_KEY);
+    return raw === null ? true : raw === 'true';
+  } catch {
+    return true;
+  }
+}
 
 type NavigableEntry =
   | { key: string; kind: 'market'; item: MarketSearchItem; href: string }
@@ -64,13 +116,118 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const [closing, setClosing] = useState(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const [voiceListening, setVoiceListening] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceAutoStart, setVoiceAutoStart] = useState<boolean>(readVoiceAutoStartPref);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
   const didNavigateRef = useRef(false);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const speechSupported = useMemo(() => getSpeechRecognitionCtor() !== null, []);
+
+  const stopListening = useCallback(() => {
+    const rec = recognitionRef.current;
+    recognitionRef.current = null;
+    if (rec) {
+      rec.onstart = null;
+      rec.onend = null;
+      rec.onerror = null;
+      rec.onresult = null;
+      try {
+        rec.abort();
+      } catch {
+        // Ignore already-stopped recognition
+      }
+    }
+    setVoiceListening(false);
+  }, []);
+
+  const startListening = useCallback(() => {
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) return;
+
+    stopListening();
+    setVoiceError(null);
+
+    try {
+      const rec = new Ctor();
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.lang = typeof navigator !== 'undefined' && navigator.language ? navigator.language : 'en-CA';
+
+      rec.onstart = () => {
+        setVoiceListening(true);
+      };
+
+      rec.onresult = (event) => {
+        const parts: string[] = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          const item = event.results[i];
+          if (item?.[0]?.transcript) {
+            parts.push(item[0].transcript);
+          }
+        }
+        const transcript = parts.join(' ').trim();
+        if (transcript) {
+          setQuery(transcript);
+          setActiveIndex(0);
+        }
+      };
+
+      rec.onerror = (event) => {
+        if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+          setVoiceError('Microphone access blocked');
+        } else if (event.error !== 'aborted' && event.error !== 'no-speech') {
+          setVoiceError('Voice input unavailable');
+        }
+        setVoiceListening(false);
+      };
+
+      rec.onend = () => {
+        if (recognitionRef.current === rec) {
+          recognitionRef.current = null;
+        }
+        setVoiceListening(false);
+      };
+
+      recognitionRef.current = rec;
+      rec.start();
+    } catch {
+      setVoiceListening(false);
+    }
+  }, [stopListening]);
+
+  const toggleVoiceAutoStart = useCallback(() => {
+    setVoiceAutoStart((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(VOICE_AUTOSTART_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
+
+  // Automatically start/stop voice capture when the search bar opens/closes
+  useEffect(() => {
+    if (!open) {
+      stopListening();
+      setVoiceError(null);
+      return undefined;
+    }
+    if (voiceAutoStart && speechSupported) {
+      startListening();
+    }
+    return () => {
+      stopListening();
+    };
+  }, [open, voiceAutoStart, speechSupported, startListening, stopListening]);
 
   const trimmedQuery = query.trim();
   const isTyping = trimmedQuery.length > 0;
@@ -515,10 +672,36 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
               setActiveIndex(0);
             }}
             onKeyDown={handleInputKeyDown}
-            placeholder="Search features, tickers, benchmarks, or companies (e.g. AAPL, TSX, S&P 500, CELI room)…"
+            placeholder={
+              voiceListening
+                ? 'Listening… speak a feature, ticker, or question'
+                : 'Search features, tickers, benchmarks, or companies (e.g. AAPL, TSX, S&P 500, CELI room)…'
+            }
             aria-label="Search Meridian features, tickers, benchmarks, and companies"
           />
           <div className="qf-header-actions">
+            {speechSupported ? (
+              <button
+                type="button"
+                className={`qf-mic-btn${voiceListening ? ' is-listening' : ''}`}
+                onClick={() => (voiceListening ? stopListening() : startListening())}
+                aria-label={voiceListening ? 'Stop voice search' : 'Start voice search'}
+                aria-pressed={voiceListening}
+                title={
+                  voiceError
+                    ? voiceError
+                    : voiceListening
+                      ? 'Listening… click to stop'
+                      : 'Voice search'
+                }
+              >
+                {voiceListening ? (
+                  <Mic size={14} aria-hidden="true" />
+                ) : (
+                  <MicOff size={14} aria-hidden="true" />
+                )}
+              </button>
+            ) : null}
             {query ? (
               <button
                 type="button"
@@ -662,6 +845,18 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
               <kbd className="qf-kbd">Esc</kbd>
               <span>Close</span>
             </span>
+            {speechSupported ? (
+              <button
+                type="button"
+                className={`qf-autovoice-btn${voiceAutoStart ? ' is-enabled' : ''}`}
+                onClick={toggleVoiceAutoStart}
+                aria-pressed={voiceAutoStart}
+                title="Automatically turn on microphone when opening search"
+              >
+                <Mic size={11} aria-hidden="true" />
+                <span>{voiceError ?? (voiceAutoStart ? 'Auto-voice On' : 'Auto-voice Off')}</span>
+              </button>
+            ) : null}
           </div>
 
           <Link

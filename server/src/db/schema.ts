@@ -547,6 +547,9 @@ function migrateUsersRecoveryColumns(db: DatabaseSync): void {
   if (!names.has('recovery_email')) {
     db.exec(`ALTER TABLE users ADD COLUMN recovery_email TEXT;`);
   }
+  if (!names.has('date_of_birth')) {
+    db.exec(`ALTER TABLE users ADD COLUMN date_of_birth TEXT;`);
+  }
   if (!names.has('household_opt_in')) {
     db.exec(
       `ALTER TABLE users ADD COLUMN household_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (household_opt_in IN (0, 1));`,

@@ -39,6 +39,10 @@
   line-height: 1.35;
 }
 
+#section-workspace {
+  align-self: start;
+}
+
 #section-workspace .card-body {
   gap: 12px;
 }

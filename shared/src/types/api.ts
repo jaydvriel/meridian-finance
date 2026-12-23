@@ -50,6 +50,7 @@ export interface UserProfile {
   displayName: string;
   recoveryPhone?: string | null;
   recoveryEmail?: string | null;
+  dateOfBirth?: string | null;
   isAdmin: boolean;
   hasPasskey?: boolean;
   householdOptIn?: boolean;
@@ -296,6 +297,7 @@ export interface UpdateUserProfileRequest {
   displayName?: string;
   recoveryPhone?: string | null;
   recoveryEmail?: string | null;
+  dateOfBirth?: string | null;
   currentPassword?: string;
   newPassword?: string;
 }
@@ -1023,6 +1025,33 @@ export interface PlannerDefaultsResponse {
   };
   registeredRooms: DashboardRegisteredRoomSummary[];
   scenarios: PlanningScenario[];
+  householdMembers?: HouseholdPlannerMember[];
+}
+
+export interface HouseholdPlannerMember {
+  id: string;
+  username: string;
+  displayName: string;
+  dateOfBirth?: string | null;
+  currentNetWorth: number;
+  currentInvested: number;
+  currentDebt: number;
+  monthlyIncome: number;
+  monthlyExpenses: number;
+  monthlyContribution: number;
+  employerMatchMonthlyCad: number;
+  balancesByAccountType: {
+    tfsa: number;
+    rrsp: number;
+    fhsa: number;
+    nonReg: number;
+    cash: number;
+  };
+  currentAge: number | null;
+  retirementAge: number | null;
+  expectedReturnPct: number | null;
+  horizonYears: number | null;
+  postRetirementConfig: PostRetirementConfig | null;
 }
 
 export interface PostRetirementConfigResponse {
