@@ -250,7 +250,41 @@ export async function refreshMarketQuotesAndBenchmarks(
     symbolTargets.map(async (target) => {
       const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(target.symbol)}?range=1y&interval=1d&events=div`;
       const data = await fetchJsonWithTimeout<YahooChartResponse>(url);
-      return { target, data };
+      let intradayPrevClose: number | null = null;
+      const chartResult = data?.chart?.result?.[0];
+      if (chartResult && !target.symbol.startsWith('^') && target.assetType !== 'fx') {
+        const meta = chartResult.meta ?? {};
+        const hasMetaPrev =
+          (typeof meta.regularMarketPreviousClose === 'number' && meta.regularMarketPreviousClose > 0) ||
+          (typeof meta.previousClose === 'number' && meta.previousClose > 0);
+        // Yahoo's range=1y&interval=1d often omits meta.regularMarketPreviousClose and can
+        // carry stale/null prior-day daily bars; fetch range=5d&interval=1h for exact prior close.
+        if (!hasMetaPrev) {
+          const marketDate =
+            typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime)
+              ? toExchangeDate(meta.regularMarketTime, meta.gmtoffset)
+              : null;
+          if (marketDate) {
+            const hourlyUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(target.symbol)}?range=5d&interval=1h`;
+            const hourly = await fetchJsonWithTimeout<YahooChartResponse>(hourlyUrl);
+            const hRes = hourly?.chart?.result?.[0];
+            const hTs = hRes?.timestamp ?? [];
+            const hCloses = hRes?.indicators?.quote?.[0]?.close ?? [];
+            const hOffset = hRes?.meta?.gmtoffset ?? meta.gmtoffset;
+            for (let i = Math.min(hTs.length, hCloses.length) - 1; i >= 0; i -= 1) {
+              const t = hTs[i];
+              const c = hCloses[i];
+              if (typeof t === 'number' && typeof c === 'number' && Number.isFinite(c) && c > 0) {
+                if (toExchangeDate(t, hOffset) < marketDate) {
+                  intradayPrevClose = round2(c);
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
+      return { target, data, intradayPrevClose };
     }),
   );
 
@@ -310,7 +344,7 @@ export async function refreshMarketQuotesAndBenchmarks(
 
     for (const settled of yahooResults) {
       if (settled.status !== 'fulfilled') continue;
-      const { target, data } = settled.value;
+      const { target, data, intradayPrevClose } = settled.value;
       const chartResult = data?.chart?.result?.[0];
       if (!chartResult) continue;
 
@@ -358,11 +392,13 @@ export async function refreshMarketQuotesAndBenchmarks(
       }
 
       const fallbackPrev =
-        priorSessionClose !== null
-          ? priorSessionClose
-          : validCloses.length >= 2
-            ? validCloses[validCloses.length - 2].close
-            : price;
+        intradayPrevClose !== null
+          ? intradayPrevClose
+          : priorSessionClose !== null
+            ? priorSessionClose
+            : validCloses.length >= 2
+              ? validCloses[validCloses.length - 2].close
+              : price;
       // Note: On range=1y charts, Yahoo's meta.chartPreviousClose is the close from 1 year ago,
       // NOT yesterday's close. Prefer regularMarketPreviousClose / previousClose / prior daily bar.
       const rawPrev =
