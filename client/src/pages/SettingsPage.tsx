@@ -1227,7 +1227,7 @@ export function SettingsPage() {
         ))}
       </nav>
 
-      <div className="grid-2">
+      <div className="settings-masonry-grid">
         {/* Phone App & Remote Access Card */}
         <section id="section-remote" className="card settings-card-wide settings-anchor-target">
           <div className="card-header">
