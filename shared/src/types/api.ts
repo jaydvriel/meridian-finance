@@ -81,6 +81,8 @@ export interface SystemStatusResponse {
   pendingReviewCount?: number;
   trustedUserIds?: string[];
   demoGuest?: boolean;
+  advisorAiEnabled?: boolean;
+  advisorAiConfigured?: boolean;
 }
 
 export type AlertSeverity = 'danger' | 'warning' | 'info';
@@ -320,15 +322,23 @@ export interface AdvisorRecommendation {
   actionTo?: string;
 }
 
+export interface AdvisorChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
 export interface AdvisorQuestionRequest {
   question: string;
   scope?: 'personal' | 'household';
+  history?: AdvisorChatMessage[];
 }
 
 export interface AdvisorQuestionResponse {
   answer: string;
   recommendations: AdvisorRecommendation[];
   contextSummary: string;
+  engine?: 'gemini' | 'local';
+  usedFallback?: boolean;
 }
 
 export interface PasskeySummary {

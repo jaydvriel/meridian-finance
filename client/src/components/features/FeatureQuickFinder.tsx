@@ -2,8 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Mic, MicOff, Play, Search, Sparkles, TrendingUp, X } from 'lucide-react';
-import type { AdvisorQuestionResponse } from '@shared/types/api';
+import type { AdvisorChatMessage, AdvisorQuestionResponse } from '@shared/types/api';
 import { api } from '../../api/client';
+import {
+  appendAdvisorTurn,
+  clearAdvisorHistory,
+  loadAdvisorHistory,
+  subscribeAdvisorHistory,
+} from '../../utils/advisorSession';
 import {
   FEATURE_CATEGORIES,
   FEATURES_REGISTRY,
@@ -120,7 +126,14 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const [advisorAnswer, setAdvisorAnswer] = useState<AdvisorQuestionResponse | null>(null);
   const [advisorLoading, setAdvisorLoading] = useState(false);
   const [advisorError, setAdvisorError] = useState<string | null>(null);
+  const [advisorHistory, setAdvisorHistory] = useState<AdvisorChatMessage[]>(() =>
+    loadAdvisorHistory(),
+  );
   const lastAdvisorQueryRef = useRef<string>('');
+
+  useEffect(() => {
+    return subscribeAdvisorHistory(setAdvisorHistory);
+  }, []);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -223,9 +236,14 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
     setAdvisorLoading(true);
     setAdvisorError(null);
     try {
-      const res = await api.system.askAdvisor({ question: clean });
+      const historyPayload = loadAdvisorHistory().slice(-8);
+      const res = await api.system.askAdvisor({
+        question: clean,
+        history: historyPayload,
+      });
       if (lastAdvisorQueryRef.current === clean) {
         setAdvisorAnswer(res);
+        setAdvisorHistory(appendAdvisorTurn(clean, res.answer));
       }
     } catch (err) {
       if (lastAdvisorQueryRef.current === clean) {
@@ -236,6 +254,14 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
         setAdvisorLoading(false);
       }
     }
+  }, []);
+
+  const handleNewAdvisorChat = useCallback(() => {
+    clearAdvisorHistory();
+    setAdvisorHistory([]);
+    setAdvisorAnswer(null);
+    setAdvisorError(null);
+    lastAdvisorQueryRef.current = '';
   }, []);
 
   // Automatically start/stop voice capture when the search bar opens/closes
@@ -843,23 +869,69 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
             </>
           ) : null}
 
-          {looksLikeAdvisorQuestion ? (
+          {looksLikeAdvisorQuestion || advisorHistory.length > 0 ? (
             <div className="qf-advisor-panel">
               <div className="qf-advisor-head">
-                <span className="qf-advisor-badge">
-                  <Sparkles size={12} aria-hidden="true" />
-                  <span>Meridian Financial Advisor</span>
-                </span>
-                {(!advisorAnswer || lastAdvisorQueryRef.current !== trimmedQuery) && !advisorLoading ? (
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-sm"
-                    onClick={() => void askAdvisorNow(trimmedQuery)}
-                  >
-                    <span>Analyze my situation</span>
-                  </button>
-                ) : null}
+                <div className="qf-advisor-head-left">
+                  <span className="qf-advisor-badge">
+                    <Sparkles size={12} aria-hidden="true" />
+                    <span>Meridian Financial Advisor</span>
+                  </span>
+                  {advisorAnswer ? (
+                    <span
+                      className={`qf-advisor-engine-badge${advisorAnswer.engine === 'gemini' ? ' is-gemini' : ''}`}
+                      title={
+                        advisorAnswer.usedFallback
+                          ? 'Gemini unavailable — used local CFP engine'
+                          : undefined
+                      }
+                    >
+                      {advisorAnswer.engine === 'gemini' ? 'Gemini AI' : 'Local Engine'}
+                    </span>
+                  ) : null}
+                </div>
+                <div className="qf-advisor-head-actions">
+                  {advisorHistory.length > 0 || advisorAnswer ? (
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-sm"
+                      onClick={handleNewAdvisorChat}
+                      disabled={advisorLoading}
+                    >
+                      New chat
+                    </button>
+                  ) : null}
+                  {looksLikeAdvisorQuestion &&
+                  (!advisorAnswer || lastAdvisorQueryRef.current !== trimmedQuery) &&
+                  !advisorLoading ? (
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void askAdvisorNow(trimmedQuery)}
+                    >
+                      <span>Analyze my situation</span>
+                    </button>
+                  ) : null}
+                </div>
               </div>
+
+              {advisorHistory.length > (advisorAnswer ? 2 : 0) ? (
+                <div className="qf-advisor-trail" aria-label="Recent advisor conversation">
+                  {(advisorAnswer ? advisorHistory.slice(0, -2) : advisorHistory)
+                    .slice(-6)
+                    .map((msg, idx) => (
+                      <div
+                        key={`${msg.role}-${idx}`}
+                        className={`qf-advisor-turn qf-advisor-turn--${msg.role}`}
+                      >
+                        <span className="qf-advisor-turn-role">
+                          {msg.role === 'user' ? 'You' : 'Advisor'}
+                        </span>
+                        <span className="qf-advisor-turn-text">{msg.content}</span>
+                      </div>
+                    ))}
+                </div>
+              ) : null}
 
               {advisorLoading ? (
                 <div className="qf-advisor-status">Analyzing your live portfolio, taxes, and goals…</div>

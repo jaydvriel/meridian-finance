@@ -1,14 +1,174 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { z } from 'zod';
 import type { AdvisorQuestionResponse, AdvisorRecommendation } from '@shared/types/api';
 import type { PostRetirementConfig, ProvinceCode, Workspace } from '@shared/types/finance';
 import {
   runPostRetirementSimulation,
+  simulateHouseholdPostRetirement,
+  type HouseholdPartnerInput,
   type PostRetirementInputs,
 } from '@shared/simulation/postRetirement';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
 import type { AuthenticatedUser } from '../middleware/pinAuth.js';
 import { fetchDailySnapshot, fetchYahooJson } from '../routes/stocks.js';
 import { getEffectiveFxRate } from './marketDataService.js';
+
+export interface AdvisorChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface AdvisorSettingsState {
+  enabled: boolean;
+  configured: boolean;
+  model: string;
+}
+
+const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const GEMINI_TIMEOUT_MS = 12_000;
+
+function advisorSettingKey(userId?: string | null): string {
+  return userId ? `advisor_ai_enabled:${userId}` : 'advisor_ai_enabled:global';
+}
+
+export function getAdvisorAiSettings(
+  db: DatabaseSync,
+  userId?: string | null,
+): AdvisorSettingsState {
+  const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  const configured = apiKey.length > 0;
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+
+  const key = advisorSettingKey(userId);
+  let row = normalizeRow<{ value: string }>(
+    db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get(key) as
+      | Record<string, unknown>
+      | undefined,
+  );
+  if (!row && userId) {
+    row = normalizeRow<{ value: string }>(
+      db.prepare(`SELECT value FROM app_settings WHERE key = ?`).get('advisor_ai_enabled:global') as
+        | Record<string, unknown>
+        | undefined,
+    );
+  }
+
+  const enabled = row ? row.value !== 'false' : true;
+  return { enabled, configured, model };
+}
+
+export function setAdvisorAiEnabled(
+  db: DatabaseSync,
+  userId: string | null | undefined,
+  enabled: boolean,
+): AdvisorSettingsState {
+  const key = advisorSettingKey(userId);
+  const nowIso = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO app_settings (key, value, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+  ).run(key, enabled ? 'true' : 'false', nowIso);
+  return getAdvisorAiSettings(db, userId);
+}
+
+const geminiAdvisorPayloadSchema = z.object({
+  answer: z.string().trim().min(1),
+  recommendations: z
+    .array(
+      z.object({
+        priority: z.enum(['high', 'medium', 'opportunity', 'positive']),
+        title: z.string().trim().min(1),
+        detail: z.string().trim().min(1),
+        actionLabel: z.string().trim().min(1).optional(),
+        actionTo: z.string().trim().min(1).optional(),
+      }),
+    )
+    .max(8)
+    .default([]),
+});
+
+function stripMarkdownJsonFence(raw: string): string {
+  const trimmed = raw.trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1]!.trim() : trimmed;
+}
+
+async function queryGeminiAdvisor(params: {
+  apiKey: string;
+  model: string;
+  anonymizedSummary: string;
+  question: string;
+  history: AdvisorChatMessage[];
+}): Promise<{ answer: string; recommendations: AdvisorRecommendation[] } | null> {
+  const { apiKey, model, anonymizedSummary, question, history } = params;
+  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+  const systemPrompt = [
+    'You are an expert Canadian & Quebec Certified Financial Planner (CFP) embedded inside Meridian Finance.',
+    'Give concise, actionable, numbers-backed advice tailored to Canadian/Quebec tax rules (TFSA, RRSP, FHSA, Non-Reg, QPP/CPP, OAS clawback, pension splitting, US dividend withholding tax).',
+    'Never invent account balances or holdings not present in the anonymized profile below.',
+    'Valid internal app routes for optional actionTo: /accounts, /investments, /investments?tab=contribution, /budget, /transactions, /planner, /planner?phase=post-retirement, /stocks, /settings#section-profile.',
+    'Respond with STRICT JSON only (no markdown fences) matching:',
+    '{"answer": string, "recommendations": [{"priority": "high"|"medium"|"opportunity"|"positive", "title": string, "detail": string, "actionLabel"?: string, "actionTo"?: string}]}',
+    '',
+    'Anonymized Financial Profile:',
+    anonymizedSummary,
+  ].join('\n');
+
+  const recentHistory = history.slice(-10).map((msg) => ({
+    role: msg.role === 'assistant' ? 'model' : 'user',
+    parts: [{ text: msg.content }],
+  }));
+
+  const contents = [
+    ...recentHistory,
+    { role: 'user', parts: [{ text: question }] },
+  ];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents,
+        generationConfig: {
+          temperature: 0.3,
+          responseMimeType: 'application/json',
+        },
+      }),
+      signal: controller.signal,
+    });
+
+    if (!res.ok) return null;
+
+    const json = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const rawText = json?.candidates?.[0]?.content?.parts?.[0]?.text;
+    if (!rawText) return null;
+
+    const parsedJson = JSON.parse(stripMarkdownJsonFence(rawText));
+    const validated = geminiAdvisorPayloadSchema.safeParse(parsedJson);
+    if (!validated.success) return null;
+
+    return {
+      answer: validated.data.answer,
+      recommendations: validated.data.recommendations,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 function fmt(n: number): string {
   return `$${Math.round(n).toLocaleString('en-CA')}`;
@@ -121,7 +281,8 @@ export async function analyzeFinancialQuestion(
   user: AuthenticatedUser | null,
   workspace: Workspace,
   question: string,
-): Promise<AdvisorQuestionResponse> {
+  history: AdvisorChatMessage[] = [],
+): Promise<AdvisorQuestionResponse & { engine: 'gemini' | 'local'; usedFallback: boolean }> {
   const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
   const toCad = (amt: number, curr: string) => (curr === 'USD' ? amt * fxRate : amt);
 
@@ -305,7 +466,120 @@ export async function analyzeFinancialQuestion(
     }
   }
 
-  // 6. Classify intent & generate CFP-grade recommendations
+  // 5b. Household Post-Retirement simulation (anonymized as Partner A, Partner B, ...)
+  let householdPostRetSummary: string | null = null;
+  if (userRow?.household_id) {
+    const hhMembers = normalizeRows<{ id: string; date_of_birth: string | null }>(
+      db
+        .prepare(
+          `SELECT id, date_of_birth FROM users WHERE household_id = ? ORDER BY created_at ASC, LOWER(username) ASC`,
+        )
+        .all(userRow.household_id) as Record<string, unknown>[],
+    );
+    const partnerInputs: HouseholdPartnerInput[] = [];
+    for (let i = 0; i < hhMembers.length; i += 1) {
+      const m = hhMembers[i]!;
+      const partnerLabel = `Partner ${String.fromCharCode(65 + i)}`;
+      const partnerWs = `u:${m.id}:live` as Workspace;
+      const partnerPostRetRow = normalizeRow<{ value: string }>(
+        db
+          .prepare(`SELECT value FROM app_settings WHERE key = ?`)
+          .get(`post_retirement:${partnerWs}`) as Record<string, unknown> | undefined,
+      );
+      if (partnerPostRetRow?.value) {
+        try {
+          const parsed = JSON.parse(partnerPostRetRow.value) as PostRetirementConfig;
+          if (parsed?.inputs) {
+            partnerInputs.push({
+              id: partnerLabel,
+              name: partnerLabel,
+              inputs: parsed.inputs,
+            });
+          }
+        } catch {
+          // Ignore malformed partner config
+        }
+      }
+    }
+    if (partnerInputs.length >= 2) {
+      const hhSim = simulateHouseholdPostRetirement(partnerInputs);
+      const partnerNotes = hhSim.partners
+        .map(
+          (p) =>
+            `${p.name}: start ${fmt(p.startingTotal)}, retire age ${p.retirementAge}, tax ${fmt(p.totalTaxesPaidReal)} (${p.avgEffectiveTaxRatePct.toFixed(1)}%), ${p.depletedAge ? `depleted age ${p.depletedAge}` : `ending ${fmt(p.endingTotalReal)}`}`,
+        )
+        .join('; ');
+      householdPostRetSummary = `Household Post-Retirement (${partnerInputs.length} partners): combined ending ${fmt(hhSim.combinedEndingTotalReal)}, combined lifetime tax ${fmt(hhSim.combinedTaxesPaidReal)} (portfolio ${fmt(hhSim.combinedPortfolioTaxesPaidReal)}, guaranteed ${fmt(hhSim.combinedGuaranteedIncomeTaxesPaidReal)}). ${partnerNotes}`;
+    }
+  }
+
+  // 5c. Build concise anonymized summary & try Gemini AI if enabled & configured
+  const topHoldingsSummary = Array.from(ownedBySymbol.entries())
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .map(([sym, val]) => `${sym} (${holdingsTotalCad > 0 ? ((val / holdingsTotalCad) * 100).toFixed(1) : '0.0'}%, ${fmt(val)})`)
+    .join(', ');
+  const sectorMixSummary = sortedSectors
+    .slice(0, 5)
+    .map((s) => `${s.sector} ${s.pct.toFixed(0)}%`)
+    .join(', ');
+  const debtAprSummary = acctRows
+    .filter((a) => (a.account_class === 'credit' || a.account_class === 'liability') && Number(a.balance || 0) !== 0)
+    .map((a) => `${fmt(Math.abs(toCad(Number(a.balance || 0), String(a.currency || 'CAD'))))} @ ${Number(a.apr ?? 0).toFixed(1)}% APR`)
+    .join(', ');
+
+  const contextSummary = [
+    `Net Worth ${fmt(netWorthCad)}`,
+    `Invested ${fmt(investedCad)}`,
+    `Cash ${fmt(cashCad)}`,
+    debtCad > 0 ? `Debt ${fmt(debtCad)}` : null,
+    `TFSA Room ${fmt(tfsaRemaining)}`,
+    age !== null ? `Age ${age}` : null,
+    `Province ${province}`,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+
+  const anonymizedSummary = [
+    `Profile: Province=${province}${age !== null ? `, Age=${age}` : ''}, Household=${hasHousehold ? 'Yes' : 'No'}`,
+    `Net Worth: ${fmt(netWorthCad)} | Invested: ${fmt(investedCad)} (TFSA ${fmt(tfsaCad)}, RRSP ${fmt(rrspCad)}, FHSA ${fmt(fhsaCad)}, Non-Reg ${fmt(nonRegCad)}) | Cash: ${fmt(cashCad)}`,
+    `Debt: ${fmt(debtCad)}${debtAprSummary ? ` (${debtAprSummary})` : ''}${highAprDebtCad > 0 ? ` | High-APR (>=7%): ${fmt(highAprDebtCad)} (max ${maxDebtApr.toFixed(1)}%)` : ''}`,
+    `Contribution Room Remaining: TFSA ${fmt(tfsaRemaining)}, RRSP ${fmt(rrspRemaining)}, FHSA ${fmt(fhsaRemaining)}`,
+    `90d Cash Flow (monthly avg): Income ${fmt(monthlyIncome)}, Living Expenses ${fmt(monthlyLiving)}, Surplus ${fmt(monthlySurplus)}, Savings Rate ${savingsRatePct.toFixed(1)}%${emergencyMonths !== null ? `, Emergency Buffer ${emergencyMonths.toFixed(1)} mo` : ''}`,
+    `Portfolio: Total Holdings ${fmt(holdingsTotalCad)} (USD ${fmt(usdHoldingsCad)}, Unrealized Gain ${fmt(unrealizedGainCad)})${sectorMixSummary ? ` | Sectors: ${sectorMixSummary}` : ''}${topHoldingsSummary ? ` | Top Holdings: ${topHoldingsSummary}` : ''}`,
+    postRetSim && postRetConfigInputs
+      ? `Personal Post-Retirement Sim: Retire Age ${postRetConfigInputs.retirementAge} -> ${postRetConfigInputs.planUntilAge}, Spending ${fmt(postRetConfigInputs.monthlySpendingCad)}/mo, Order=${postRetConfigInputs.withdrawalOrder}, ${postRetSim.depletedAge ? `Depletes at age ${postRetSim.depletedAge}` : `Ending ${fmt(postRetSim.endingTotalReal)}`}, Total Tax ${fmt(postRetSim.totalTaxesPaidReal)} (Portfolio ${fmt(postRetSim.portfolioTaxesPaidReal)}, Guaranteed ${fmt(postRetSim.guaranteedIncomeTaxesPaidReal)}, Avg ${postRetSim.avgEffectiveTaxRatePct.toFixed(1)}%), Year-1 Draw ${fmt(postRetSim.yearOneNetMonthlyDraw)}/mo`
+      : null,
+    householdPostRetSummary,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const aiSettings = getAdvisorAiSettings(db, user?.id);
+  const apiKey = process.env.GEMINI_API_KEY?.trim() ?? '';
+  let usedFallback = false;
+
+  if (aiSettings.enabled && aiSettings.configured && apiKey) {
+    const geminiResult = await queryGeminiAdvisor({
+      apiKey,
+      model: aiSettings.model,
+      anonymizedSummary,
+      question,
+      history,
+    });
+    if (geminiResult) {
+      return {
+        answer: geminiResult.answer,
+        recommendations: geminiResult.recommendations,
+        contextSummary,
+        engine: 'gemini',
+        usedFallback: false,
+      };
+    }
+    usedFallback = true;
+  }
+
+  // 6. Classify intent & generate CFP-grade recommendations (deterministic local fallback)
   const comparisonPair = parseComparisonTickers(question);
   const q = question.toLowerCase();
   const recs: AdvisorRecommendation[] = [];
@@ -378,6 +652,8 @@ export async function analyzeFinancialQuestion(
       answer: highlights[0]!,
       recommendations: recs,
       contextSummary: `Live comparison · ${fmt(investedCad)} invested in your portfolio · TFSA Room ${fmt(tfsaRemaining)}`,
+      engine: 'local',
+      usedFallback,
     };
   }
 
@@ -657,21 +933,12 @@ export async function analyzeFinancialQuestion(
   const answer =
     highlights[0] ??
     `Analysis based on your live ${province} profile (${fmt(netWorthCad)} net worth).`;
-  const contextSummary = [
-    `Net Worth ${fmt(netWorthCad)}`,
-    `Invested ${fmt(investedCad)}`,
-    `Cash ${fmt(cashCad)}`,
-    debtCad > 0 ? `Debt ${fmt(debtCad)}` : null,
-    `TFSA Room ${fmt(tfsaRemaining)}`,
-    age !== null ? `Age ${age}` : null,
-    `Province ${province}`,
-  ]
-    .filter(Boolean)
-    .join(' · ');
 
   return {
     answer,
     recommendations: recs,
     contextSummary,
+    engine: 'local',
+    usedFallback,
   };
 }

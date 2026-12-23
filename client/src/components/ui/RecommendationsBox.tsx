@@ -1,10 +1,16 @@
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight, Check, ChevronDown, ChevronUp, RotateCcw, Send, Sparkles } from 'lucide-react';
-import type { AdvisorQuestionResponse } from '@shared/types/api';
+import type { AdvisorChatMessage, AdvisorQuestionResponse } from '@shared/types/api';
 import type { Transaction } from '@shared/types/finance';
 import { api } from '../../api/client';
 import { useOptionalApp } from '../../context/AppContext';
+import {
+  appendAdvisorTurn,
+  clearAdvisorHistory,
+  loadAdvisorHistory,
+  subscribeAdvisorHistory,
+} from '../../utils/advisorSession';
 import { StatusBadge, type StatusTone } from './StatusBadge';
 import './RecommendationsBox.css';
 
@@ -90,21 +96,41 @@ export function RecommendationsBox({
   const [advisorLoading, setAdvisorLoading] = useState(false);
   const [advisorError, setAdvisorError] = useState<string | null>(null);
   const [advisorResult, setAdvisorResult] = useState<AdvisorQuestionResponse | null>(null);
+  const [advisorHistory, setAdvisorHistory] = useState<AdvisorChatMessage[]>(() =>
+    loadAdvisorHistory(),
+  );
+
+  useEffect(() => {
+    return subscribeAdvisorHistory(setAdvisorHistory);
+  }, []);
 
   const submitAdvisorQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim();
     if (!trimmed || advisorLoading) return;
-    setAdvisorQuery(trimmed);
+    setAdvisorQuery('');
     setAdvisorLoading(true);
     setAdvisorError(null);
     try {
-      const res = await api.system.askAdvisor({ question: trimmed });
+      const historyPayload = loadAdvisorHistory().slice(-8);
+      const res = await api.system.askAdvisor({
+        question: trimmed,
+        history: historyPayload,
+      });
       setAdvisorResult(res);
+      setAdvisorHistory(appendAdvisorTurn(trimmed, res.answer));
     } catch (err) {
       setAdvisorError(err instanceof Error ? err.message : 'Unable to analyze your situation right now.');
     } finally {
       setAdvisorLoading(false);
     }
+  };
+
+  const handleNewAdvisorChat = () => {
+    clearAdvisorHistory();
+    setAdvisorHistory([]);
+    setAdvisorResult(null);
+    setAdvisorError(null);
+    setAdvisorQuery('');
   };
 
   useEffect(() => {
@@ -235,7 +261,36 @@ export function RecommendationsBox({
                 {q}
               </button>
             ))}
+            {advisorHistory.length > 0 || advisorResult ? (
+              <button
+                type="button"
+                className="recommendation-qa-chip recommendation-qa-chip--clear"
+                onClick={handleNewAdvisorChat}
+                disabled={advisorLoading}
+                title="Clear advisor conversation history"
+              >
+                New chat
+              </button>
+            ) : null}
           </div>
+
+          {advisorHistory.length > (advisorResult ? 2 : 0) ? (
+            <div className="recommendation-qa-trail" aria-label="Recent advisor conversation">
+              {(advisorResult ? advisorHistory.slice(0, -2) : advisorHistory)
+                .slice(-6)
+                .map((msg, idx) => (
+                  <div
+                    key={`${msg.role}-${idx}`}
+                    className={`recommendation-qa-turn recommendation-qa-turn--${msg.role}`}
+                  >
+                    <span className="recommendation-qa-turn-role">
+                      {msg.role === 'user' ? 'You' : 'Advisor'}
+                    </span>
+                    <span className="recommendation-qa-turn-text">{msg.content}</span>
+                  </div>
+                ))}
+            </div>
+          ) : null}
 
           {advisorError ? (
             <p className="recommendation-qa-error">{advisorError}</p>
@@ -243,6 +298,18 @@ export function RecommendationsBox({
 
           {advisorResult ? (
             <div className="recommendation-qa-result">
+              <div className="recommendation-qa-result-head">
+                <StatusBadge
+                  tone={advisorResult.engine === 'gemini' ? 'positive' : 'benchmark'}
+                  dot={advisorResult.engine === 'gemini'}
+                  label={advisorResult.engine === 'gemini' ? 'Gemini AI' : 'Local Engine'}
+                />
+                {advisorResult.usedFallback ? (
+                  <span className="recommendation-qa-fallback-note">
+                    Gemini unavailable — local CFP fallback
+                  </span>
+                ) : null}
+              </div>
               <div className="recommendation-qa-answer">{advisorResult.answer}</div>
               <div className="recommendation-qa-context">{advisorResult.contextSummary}</div>
               <div className="recommendation-qa-recs">

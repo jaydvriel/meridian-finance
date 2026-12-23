@@ -27,6 +27,7 @@ import {
   RotateCcw,
   ShieldCheck,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   TrendingUp,
@@ -398,6 +399,46 @@ export function SettingsPage() {
   const [household, setHousehold] = useState<HouseholdSummaryResponse | null>(null);
   const [loadingHousehold, setLoadingHousehold] = useState(false);
   const [togglingHousehold, setTogglingHousehold] = useState(false);
+  const [advisorSettings, setAdvisorSettings] = useState<{
+    enabled: boolean;
+    configured: boolean;
+    model: string;
+  } | null>(null);
+  const [savingAdvisorSetting, setSavingAdvisorSetting] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    api.system
+      .getAdvisorSettings()
+      .then((res) => {
+        if (!cancelled) setAdvisorSettings(res);
+      })
+      .catch(() => {
+        // Ignore if unavailable
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [refreshKey]);
+
+  const handleToggleAdvisorAi = async () => {
+    if (!advisorSettings || savingAdvisorSetting) return;
+    const nextEnabled = !advisorSettings.enabled;
+    setSavingAdvisorSetting(true);
+    try {
+      const updated = await api.system.setAdvisorSettings(nextEnabled);
+      setAdvisorSettings(updated);
+      notify(
+        nextEnabled ? 'AI Financial Advisor (Gemini) enabled' : 'AI Financial Advisor disabled',
+        'success',
+      );
+      await refreshAll({ sync: false });
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update AI Advisor setting', 'error');
+    } finally {
+      setSavingAdvisorSetting(false);
+    }
+  };
   const [showAllHouseholdCats, setShowAllHouseholdCats] = useState(false);
   const [newHouseholdName, setNewHouseholdName] = useState('');
   const [joinInviteCode, setJoinInviteCode] = useState('');
@@ -1588,6 +1629,49 @@ export function SettingsPage() {
                 >
                   {privacyBlur ? <EyeOff size={14} /> : <Eye size={14} />}
                   <span>{privacyBlur ? 'Blur Active' : 'Amounts Visible'}</span>
+                </button>
+              </div>
+
+              <div className="settings-toggle-row">
+                <div className="settings-toggle-copy">
+                  <span className="settings-toggle-label">
+                    AI Financial Advisor (Gemini)
+                    {advisorSettings ? (
+                      <>
+                        {' '}
+                        <StatusBadge
+                          tone={
+                            !advisorSettings.enabled
+                              ? 'neutral'
+                              : advisorSettings.configured
+                                ? 'positive'
+                                : 'warning'
+                          }
+                          dot={advisorSettings.enabled && advisorSettings.configured}
+                          label={
+                            !advisorSettings.enabled
+                              ? 'Disabled'
+                              : advisorSettings.configured
+                                ? 'Connected'
+                                : 'Local fallback'
+                          }
+                        />
+                      </>
+                    ) : null}
+                  </span>
+                  <span className="settings-toggle-hint">
+                    Sends only anonymized numeric summaries — no names, emails, or account numbers.
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${advisorSettings?.enabled ? 'btn-primary' : 'btn-secondary'}`}
+                  onClick={() => void handleToggleAdvisorAi()}
+                  disabled={!advisorSettings || savingAdvisorSetting}
+                  aria-pressed={Boolean(advisorSettings?.enabled)}
+                >
+                  <Sparkles size={14} />
+                  <span>{advisorSettings?.enabled ? 'Enabled' : 'Disabled'}</span>
                 </button>
               </div>
             </div>

@@ -22,7 +22,11 @@ import {
   runInTransaction,
 } from '../db/connection.js';
 import { resetDemoWorkspace } from '../db/seedDemo.js';
-import { analyzeFinancialQuestion } from '../services/advisorEngine.js';
+import {
+  analyzeFinancialQuestion,
+  getAdvisorAiSettings,
+  setAdvisorAiEnabled,
+} from '../services/advisorEngine.js';
 import {
   SESSION_COOKIE_NAME,
   type AuthenticatedUser,
@@ -4522,6 +4526,21 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.json(result);
   });
 
+  router.get('/advisor/settings', (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    res.json(getAdvisorAiSettings(db, user?.id));
+  });
+
+  router.patch('/advisor/settings', (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    const body = z
+      .object({
+        enabled: z.boolean(),
+      })
+      .parse(req.body);
+    res.json(setAdvisorAiEnabled(db, user?.id, body.enabled));
+  });
+
   router.post('/advisor', async (req, res) => {
     const user = getAuthenticatedUser(req, db);
     const workspace = resolveWorkspace(db, req);
@@ -4529,10 +4548,19 @@ export function createSystemRouter(db: DatabaseSync): Router {
       .object({
         question: z.string().trim().min(1).max(600),
         scope: z.enum(['personal', 'household']).optional(),
+        history: z
+          .array(
+            z.object({
+              role: z.enum(['user', 'assistant']),
+              content: z.string().trim().min(1).max(4000),
+            }),
+          )
+          .max(20)
+          .optional(),
       })
       .parse(req.body);
 
-    res.json(await analyzeFinancialQuestion(db, user, workspace, body.question));
+    res.json(await analyzeFinancialQuestion(db, user, workspace, body.question, body.history));
   });
 
   return router;
