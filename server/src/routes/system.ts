@@ -4522,7 +4522,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.json(result);
   });
 
-  router.post('/advisor', (req, res) => {
+  router.post('/advisor', async (req, res) => {
     const user = getAuthenticatedUser(req, db);
     const workspace = resolveWorkspace(db, req);
     const body = z
@@ -4532,7 +4532,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
       })
       .parse(req.body);
 
-    res.json(analyzeFinancialQuestion(db, user, workspace, body.question));
+    res.json(await analyzeFinancialQuestion(db, user, workspace, body.question));
   });
 
   return router;

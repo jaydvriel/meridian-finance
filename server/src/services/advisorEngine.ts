@@ -7,6 +7,7 @@ import {
 } from '@shared/simulation/postRetirement';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
 import type { AuthenticatedUser } from '../middleware/pinAuth.js';
+import { fetchDailySnapshot, fetchYahooJson } from '../routes/stocks.js';
 import { getEffectiveFxRate } from './marketDataService.js';
 
 function fmt(n: number): string {
@@ -29,17 +30,98 @@ function computeAgeFromDob(dob: string | null | undefined, now = new Date()): nu
   return age >= 0 && age <= 120 ? age : null;
 }
 
+interface EtfKnowledgeEntry {
+  objective: string;
+  holdings: string;
+  risk: string;
+}
+
+const ETF_KNOWLEDGE: Record<string, EtfKnowledgeEntry> = {
+  QQQ: {
+    objective: 'Tracks the Nasdaq-100 Index — the 100 largest non-financial companies on Nasdaq, tilted heavily toward mega-cap growth & innovation.',
+    holdings: '~50%+ Technology (Apple, Microsoft, NVIDIA, Broadcom, Meta, Amazon, Alphabet); ~100 stocks total, top 10 make up ~50%.',
+    risk: 'Higher volatility & drawdown risk (rate-sensitive, zero Financials/Energy/Utilities); 15% US dividend withholding tax in TFSA/Non-Reg (exempt in RRSP).',
+  },
+  VOO: {
+    objective: 'Tracks the S&P 500 Index — broad core exposure to 500 leading US large-cap companies across all 11 sectors (0.03% MER).',
+    holdings: '~500 US stocks (~31% Tech, ~13% Financials, ~12% Healthcare, ~10% Consumer); top 10 make up ~35% (much broader than QQQ).',
+    risk: 'Moderate equity risk (broad US large-cap core). Still 100% USD-denominated; 15% US withholding tax in TFSA/Non-Reg (exempt in RRSP).',
+  },
+  'VFV.TO': {
+    objective: 'CAD-listed unhedged S&P 500 ETF (holds VOO in CAD on TSX) — avoids USD conversion fees in CAD accounts.',
+    holdings: 'Same 500 US large-cap companies as VOO (~31% Tech, ~13% Financials, ~12% Healthcare).',
+    risk: 'Moderate US equity risk + USD/CAD currency movement; 15% US withholding tax applies inside TFSA, RRSP, and Non-Reg.',
+  },
+  'XEQT.TO': {
+    objective: 'All-in-one 100% global equity ETF (~45% US, ~25% Canada, ~25% Developed Intl, ~5% Emerging) with automatic rebalancing.',
+    holdings: '9,000+ global stocks across all sectors and regions — removes single-country or single-sector concentration.',
+    risk: '100% equity volatility, but lowest geographic & sector concentration risk for long-term core wealth.',
+  },
+  'VEQT.TO': {
+    objective: 'Vanguard all-in-one 100% global equity ETF (~45% US, ~30% Canada, ~18% Developed Intl, ~7% Emerging).',
+    holdings: '13,000+ global stocks across all sectors; slightly higher Canadian weight (~30%) than XEQT (~25%).',
+    risk: '100% equity volatility with maximum global diversification and annual distributions.',
+  },
+};
+
+function parseComparisonTickers(question: string): [string, string] | null {
+  const vsMatch = question.match(
+    /\b([A-Za-z]{1,6}(?:\.[A-Za-z]{1,3})?)\s+(?:vs\.?|versus|compared\s+to|or)\s+([A-Za-z]{1,6}(?:\.[A-Za-z]{1,3})?)\b/i,
+  );
+  if (vsMatch) {
+    const a = vsMatch[1]!.toUpperCase();
+    const b = vsMatch[2]!.toUpperCase();
+    if (a !== b && !['OR', 'AND', 'THE', 'FOR', 'VS'].includes(a) && !['OR', 'AND', 'THE', 'FOR', 'VS'].includes(b)) {
+      return [a, b];
+    }
+  }
+  const diffMatch = question.match(
+    /(?:difference|compare)\s+(?:between\s+)?([A-Za-z]{1,6}(?:\.[A-Za-z]{1,3})?)\s+and\s+([A-Za-z]{1,6}(?:\.[A-Za-z]{1,3})?)\b/i,
+  );
+  if (diffMatch) {
+    return [diffMatch[1]!.toUpperCase(), diffMatch[2]!.toUpperCase()];
+  }
+  return null;
+}
+
+async function fetchOneYearPerf(symbol: string): Promise<{ return1yPct: number | null; volatilityPct: number | null }> {
+  try {
+    const encoded = encodeURIComponent(symbol);
+    const data = await fetchYahooJson<{
+      chart?: { result?: Array<{ indicators?: { quote?: Array<{ close?: Array<number | null> }> } }> };
+    }>(`https://query1.finance.yahoo.com/v8/finance/chart/${encoded}?range=1y&interval=1wk`);
+    const closes = (data.chart?.result?.[0]?.indicators?.quote?.[0]?.close ?? []).filter(
+      (c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0,
+    );
+    if (closes.length < 2) return { return1yPct: null, volatilityPct: null };
+    const first = closes[0]!;
+    const last = closes[closes.length - 1]!;
+    const return1yPct = ((last - first) / first) * 100;
+    const weeklyReturns: number[] = [];
+    for (let i = 1; i < closes.length; i += 1) {
+      weeklyReturns.push((closes[i]! - closes[i - 1]!) / closes[i - 1]!);
+    }
+    const mean = weeklyReturns.reduce((s, r) => s + r, 0) / weeklyReturns.length;
+    const variance =
+      weeklyReturns.reduce((s, r) => s + (r - mean) ** 2, 0) / Math.max(1, weeklyReturns.length - 1);
+    const volatilityPct = Math.sqrt(variance) * Math.sqrt(52) * 100;
+    return { return1yPct, volatilityPct };
+  } catch {
+    return { return1yPct: null, volatilityPct: null };
+  }
+}
+
 /**
  * Deep, deterministic Canadian/Quebec CFP-grade financial analyzer backed by
  * the user's live SQLite accounts, holdings, contribution room, cash flow,
  * household members, and retirement/post-retirement configuration.
  */
-export function analyzeFinancialQuestion(
+export async function analyzeFinancialQuestion(
   db: DatabaseSync,
   user: AuthenticatedUser | null,
   workspace: Workspace,
   question: string,
-): AdvisorQuestionResponse {
+): Promise<AdvisorQuestionResponse> {
   const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
   const toCad = (amt: number, curr: string) => (curr === 'USD' ? amt * fxRate : amt);
 
@@ -95,7 +177,7 @@ export function analyzeFinancialQuestion(
   const holdingsRows = normalizeRows<{
     symbol: string;
     currency: string;
-    shares: number;
+    quantity: number;
     current_price: number;
     avg_cost: number;
     asset_class: string;
@@ -103,10 +185,12 @@ export function analyzeFinancialQuestion(
   }>(
     db
       .prepare(
-        `SELECT h.symbol, h.currency, h.shares, h.current_price, h.avg_cost, h.asset_class, h.sector
+        `SELECT h.symbol, h.currency, h.quantity, COALESCE(mq.price, h.avg_cost) AS current_price,
+                h.avg_cost, h.asset_class, h.sector
          FROM holdings h
          JOIN accounts a ON a.id = h.account_id
-         WHERE a.workspace = ? AND a.is_hidden = 0 AND h.shares > 0`,
+         LEFT JOIN market_quotes mq ON mq.symbol = h.symbol
+         WHERE a.workspace = ? AND a.is_hidden = 0 AND h.quantity > 0`,
       )
       .all(workspace) as Record<string, unknown>[],
   );
@@ -117,10 +201,14 @@ export function analyzeFinancialQuestion(
   let topHoldingValCad = 0;
   let unrealizedGainCad = 0;
   const sectorTotals = new Map<string, number>();
+  const ownedBySymbol = new Map<string, number>();
 
   for (const h of holdingsRows) {
-    const mv = toCad(Number(h.shares) * Number(h.current_price), String(h.currency || 'CAD'));
-    const cb = toCad(Number(h.shares) * Number(h.avg_cost), String(h.currency || 'CAD'));
+    const qty = Number(h.quantity);
+    const mv = toCad(qty * Number(h.current_price), String(h.currency || 'CAD'));
+    const cb = toCad(qty * Number(h.avg_cost), String(h.currency || 'CAD'));
+    const sym = String(h.symbol).toUpperCase();
+    ownedBySymbol.set(sym, (ownedBySymbol.get(sym) ?? 0) + mv);
     holdingsTotalCad += mv;
     unrealizedGainCad += mv - cb;
     if (String(h.currency).toUpperCase() === 'USD') usdHoldingsCad += mv;
@@ -128,7 +216,7 @@ export function analyzeFinancialQuestion(
     sectorTotals.set(sec, (sectorTotals.get(sec) ?? 0) + mv);
     if (mv > topHoldingValCad) {
       topHoldingValCad = mv;
-      topHoldingSymbol = String(h.symbol);
+      topHoldingSymbol = sym;
     }
   }
   const topHoldingPct = holdingsTotalCad > 0 ? (topHoldingValCad / holdingsTotalCad) * 100 : 0;
@@ -218,9 +306,80 @@ export function analyzeFinancialQuestion(
   }
 
   // 6. Classify intent & generate CFP-grade recommendations
+  const comparisonPair = parseComparisonTickers(question);
   const q = question.toLowerCase();
   const recs: AdvisorRecommendation[] = [];
   const highlights: string[] = [];
+
+  if (comparisonPair) {
+    const [symA, symB] = comparisonPair;
+    const [snapARes, snapBRes, perfA, perfB] = await Promise.all([
+      fetchDailySnapshot(db, symA).catch(() => null),
+      fetchDailySnapshot(db, symB).catch(() => null),
+      fetchOneYearPerf(symA),
+      fetchOneYearPerf(symB),
+    ]);
+
+    const nameA = snapARes?.name ?? symA;
+    const nameB = snapBRes?.name ?? symB;
+    const knowA = ETF_KNOWLEDGE[symA];
+    const knowB = ETF_KNOWLEDGE[symB];
+    const ownedA = ownedBySymbol.get(symA) ?? 0;
+    const ownedB = ownedBySymbol.get(symB) ?? 0;
+
+    highlights.push(`${symA} (${nameA}) vs ${symB} (${nameB})`);
+
+    recs.push({
+      priority: 'opportunity',
+      title: '1. Objectives & Strategy',
+      detail: `${symA}: ${knowA?.objective ?? `${nameA} (${snapARes?.currency ?? 'USD'} listed).`}\n${symB}: ${knowB?.objective ?? `${nameB} (${snapBRes?.currency ?? 'USD'} listed).`}`,
+      actionLabel: `Compare ${symA} vs ${symB} Chart`,
+      actionTo: `/stocks?symbol=${encodeURIComponent(symA)}&benchmarks=${encodeURIComponent(symB)}`,
+    });
+
+    const overlapNote =
+      ownedA > 0 || ownedB > 0
+        ? ` In your portfolio: you currently hold ${fmt(ownedA)} in ${symA} and ${fmt(ownedB)} in ${symB}.`
+        : holdingsTotalCad > 0
+          ? ` Your current holdings (${fmt(holdingsTotalCad)}) are led by ${topSector ? `${topSector.sector} (${topSector.pct.toFixed(0)}%)` : 'your core positions'}.`
+          : '';
+    recs.push({
+      priority: 'medium',
+      title: '2. Stock Holdings & Diversification',
+      detail: `${symA}: ${knowA?.holdings ?? 'Single-equity or focused exposure.'} ${symB}: ${knowB?.holdings ?? 'Single-equity or focused exposure.'}${overlapNote}`,
+      actionLabel: 'Inspect Your Holdings',
+      actionTo: '/investments',
+    });
+
+    const fmtPerf = (sym: string, snap: typeof snapARes, perf: typeof perfA) => {
+      if (!snap) return `${sym}: live quote unavailable`;
+      const ret1y = perf.return1yPct !== null ? `${perf.return1yPct >= 0 ? '+' : ''}${perf.return1yPct.toFixed(1)}% 1Y` : '1Y N/A';
+      const hi52 = snap.fiftyTwoWeekHigh ? ` · 52W High $${snap.fiftyTwoWeekHigh.toFixed(2)}` : '';
+      return `${sym} $${snap.price.toFixed(2)} ${snap.currency} (${ret1y}${hi52})`;
+    };
+    recs.push({
+      priority: 'positive',
+      title: '3. Live Performance',
+      detail: `${fmtPerf(symA, snapARes, perfA)} vs ${fmtPerf(symB, snapBRes, perfB)}.`,
+      actionLabel: `View ${symA} Chart`,
+      actionTo: `/stocks?symbol=${encodeURIComponent(symA)}&benchmarks=${encodeURIComponent(symB)}`,
+    });
+
+    const volA = perfA.volatilityPct !== null ? `${perfA.volatilityPct.toFixed(1)}% annualized vol` : null;
+    const volB = perfB.volatilityPct !== null ? `${perfB.volatilityPct.toFixed(1)}% annualized vol` : null;
+    const volLine = volA && volB ? `Measured 1Y volatility: ${symA} ${volA} vs ${symB} ${volB}. ` : '';
+    recs.push({
+      priority: 'medium',
+      title: '4. Risk & Canadian Account Fit',
+      detail: `${volLine}${knowA?.risk ?? ''} ${knowB?.risk ?? ''} Tip: for Canadian investors, holding USD ETFs like ${symA}/${symB} inside an RRSP avoids the 15% US dividend withholding tax (unlike TFSA/Non-Reg).`,
+    });
+
+    return {
+      answer: highlights[0]!,
+      recommendations: recs,
+      contextSummary: `Live comparison · ${fmt(investedCad)} invested in your portfolio · TFSA Room ${fmt(tfsaRemaining)}`,
+    };
+  }
 
   const isTaxOrWithdrawal =
     /withdraw|rrsp|rrif|non-reg|tfsa|tax|oas|clawback|qpp|cpp|pension|rregop|meltdown|split/.test(q);
