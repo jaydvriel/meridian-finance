@@ -1029,6 +1029,22 @@ export interface PostRetirementConfigResponse {
   config: PostRetirementConfig | null;
 }
 
+export interface PostRetirementScenario {
+  id: string;
+  name: string;
+  config: PostRetirementConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PostRetirementScenariosResponse {
+  scenarios: PostRetirementScenario[];
+}
+
+export interface PostRetirementScenarioResponse {
+  scenario: PostRetirementScenario;
+}
+
 export type CreatePlanningScenarioRequest = Omit<
   PlanningScenario,
   'id' | 'workspace' | 'createdAt' | 'updatedAt'

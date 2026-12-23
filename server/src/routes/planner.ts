@@ -28,6 +28,9 @@ import type {
   PlannerScope,
   PlanningScenarioResponse,
   PostRetirementConfigResponse,
+  PostRetirementScenario,
+  PostRetirementScenarioResponse,
+  PostRetirementScenariosResponse,
 } from '@shared/types/api';
 
 const PROVINCE_CODES = [
@@ -641,6 +644,120 @@ export function createPlannerRouter(db: DatabaseSync): Router {
 
     const response: PostRetirementConfigResponse = { config };
     res.json(response);
+  });
+
+  const postRetirementScenarioCreateSchema = z.object({
+    name: z.string().trim().min(1, 'Projection name is required').max(80),
+    config: postRetirementConfigSchema,
+  });
+
+  const postRetirementScenarioUpdateSchema = z.object({
+    name: z.string().trim().min(1).max(80).optional(),
+    config: postRetirementConfigSchema.optional(),
+  });
+
+  const readPostRetirementScenarios = (workspace: string): PostRetirementScenario[] => {
+    const row = normalizeRow<{ value: string }>(
+      db
+        .prepare(`SELECT value FROM app_settings WHERE key = ?`)
+        .get(`post_retirement_scenarios:${workspace}`) as Record<string, unknown> | undefined,
+    );
+    if (!row?.value) return [];
+    try {
+      const parsed = JSON.parse(row.value);
+      if (!Array.isArray(parsed)) return [];
+      const out: PostRetirementScenario[] = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const cfgParsed = storedPostRetirementConfigSchema.safeParse(rec.config);
+        if (typeof rec.id === 'string' && typeof rec.name === 'string' && cfgParsed.success) {
+          out.push({
+            id: rec.id,
+            name: rec.name,
+            config: cfgParsed.data,
+            createdAt: typeof rec.createdAt === 'string' ? rec.createdAt : new Date().toISOString(),
+            updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date().toISOString(),
+          });
+        }
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  };
+
+  const writePostRetirementScenarios = (
+    workspace: string,
+    scenarios: PostRetirementScenario[],
+    nowIso: string,
+  ): void => {
+    db.prepare(
+      `INSERT INTO app_settings (key, value, updated_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+    ).run(`post_retirement_scenarios:${workspace}`, JSON.stringify(scenarios), nowIso);
+  };
+
+  router.get('/post-retirement/scenarios', (req, res) => {
+    const { workspace } = resolvePlannerWorkspace(db, req);
+    const scenarios = readPostRetirementScenarios(workspace);
+    const response: PostRetirementScenariosResponse = { scenarios };
+    res.json(response);
+  });
+
+  router.post('/post-retirement/scenarios', (req, res) => {
+    const { workspace } = resolvePlannerWorkspace(db, req);
+    const body = postRetirementScenarioCreateSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+    const scenarios = readPostRetirementScenarios(workspace);
+    const scenario: PostRetirementScenario = {
+      id: crypto.randomUUID(),
+      name: body.name,
+      config: { ...body.config, updatedAt: nowIso },
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    scenarios.push(scenario);
+    writePostRetirementScenarios(workspace, scenarios, nowIso);
+    const response: PostRetirementScenarioResponse = { scenario };
+    res.status(201).json(response);
+  });
+
+  router.patch('/post-retirement/scenarios/:id', (req, res) => {
+    const { workspace } = resolvePlannerWorkspace(db, req);
+    const { id } = req.params;
+    const body = postRetirementScenarioUpdateSchema.parse(req.body);
+    const nowIso = new Date().toISOString();
+    const scenarios = readPostRetirementScenarios(workspace);
+    const idx = scenarios.findIndex((s) => s.id === id);
+    if (idx < 0) {
+      throw new HttpError(404, 'SCENARIO_NOT_FOUND', 'Post-retirement projection not found');
+    }
+    const existing = scenarios[idx];
+    const updated: PostRetirementScenario = {
+      ...existing,
+      name: body.name ?? existing.name,
+      config: body.config ? { ...body.config, updatedAt: nowIso } : existing.config,
+      updatedAt: nowIso,
+    };
+    scenarios[idx] = updated;
+    writePostRetirementScenarios(workspace, scenarios, nowIso);
+    const response: PostRetirementScenarioResponse = { scenario: updated };
+    res.json(response);
+  });
+
+  router.delete('/post-retirement/scenarios/:id', (req, res) => {
+    const { workspace } = resolvePlannerWorkspace(db, req);
+    const { id } = req.params;
+    const nowIso = new Date().toISOString();
+    const scenarios = readPostRetirementScenarios(workspace);
+    const next = scenarios.filter((s) => s.id !== id);
+    if (next.length === scenarios.length) {
+      throw new HttpError(404, 'SCENARIO_NOT_FOUND', 'Post-retirement projection not found');
+    }
+    writePostRetirementScenarios(workspace, next, nowIso);
+    res.json({ ok: true });
   });
 
   router.post('/scenarios', (req, res) => {

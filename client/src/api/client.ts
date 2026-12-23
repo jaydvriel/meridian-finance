@@ -70,6 +70,8 @@ import type {
   PlannerScope,
   PlanningScenarioResponse,
   PostRetirementConfigResponse,
+  PostRetirementScenarioResponse,
+  PostRetirementScenariosResponse,
   RebalanceCalculateRequest,
   RecoverUsernameRequest,
   RecoverUsernameResponse,
@@ -939,6 +941,40 @@ export const api = {
         {
           method: 'PUT',
           body: JSON.stringify(config),
+        },
+      ),
+    listPostRetirementScenarios: (scope?: PlannerScope) =>
+      request<PostRetirementScenariosResponse>(
+        `/api/planner/post-retirement/scenarios${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+      ),
+    createPostRetirementScenario: (
+      req: { name: string; config: PostRetirementConfig },
+      scope?: PlannerScope,
+    ) =>
+      request<PostRetirementScenarioResponse>(
+        `/api/planner/post-retirement/scenarios${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(req),
+        },
+      ),
+    updatePostRetirementScenario: (
+      id: string,
+      req: { name?: string; config?: PostRetirementConfig },
+      scope?: PlannerScope,
+    ) =>
+      request<PostRetirementScenarioResponse>(
+        `/api/planner/post-retirement/scenarios/${encodeURIComponent(id)}${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(req),
+        },
+      ),
+    deletePostRetirementScenario: (id: string, scope?: PlannerScope) =>
+      request<{ ok?: boolean }>(
+        `/api/planner/post-retirement/scenarios/${encodeURIComponent(id)}${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+        {
+          method: 'DELETE',
         },
       ),
   },

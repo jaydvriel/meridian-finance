@@ -15,7 +15,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { ArrowUpRight, ChevronDown, ChevronRight, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { ArrowUpRight, BookmarkPlus, ChevronDown, ChevronRight, Plus, RotateCcw, Save, Trash2, X } from 'lucide-react';
 import {
   getPensionLabel,
   runPostRetirementSimulation,
@@ -28,7 +28,7 @@ import {
   type SpendingPhase,
   type WithdrawalOrder,
 } from '@shared/simulation/postRetirement';
-import type { PlannerScope } from '@shared/types/api';
+import type { PlannerScope, PostRetirementScenario } from '@shared/types/api';
 import type { PostRetirementConfig, ProvinceCode, Workspace } from '@shared/types/finance';
 import { api } from '../../api/client';
 import { RetirementRiskCard } from './RetirementRiskCard';
@@ -411,6 +411,14 @@ export function PostRetirementView({
   const [expandedAges, setExpandedAges] = useState<Set<number>>(() => new Set());
   const [syncPulseKey, setSyncPulseKey] = useState<number>(0);
 
+  // Saved Post-Retirement projections (separate list per Me / Household scope)
+  const [savedScenarios, setSavedScenarios] = useState<PostRetirementScenario[]>([]);
+  const [activeScenarioId, setActiveScenarioId] = useState<string | null>(null);
+  const [showSaveAs, setShowSaveAs] = useState<boolean>(false);
+  const [scenarioNameInput, setScenarioNameInput] = useState<string>('');
+  const [savingScenario, setSavingScenario] = useState<boolean>(false);
+  const [scenarioFeedback, setScenarioFeedback] = useState<string | null>(null);
+
   const prefersReducedMotion =
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -468,8 +476,16 @@ export function PostRetirementView({
 
     void (async () => {
       try {
-        const res = await api.planner.getPostRetirement(scope);
+        const [res, scenariosRes] = await Promise.all([
+          api.planner.getPostRetirement(scope),
+          api.planner.listPostRetirementScenarios(scope).catch(() => ({ scenarios: [] })),
+        ]);
         if (seq !== loadSeqRef.current) return;
+        setSavedScenarios(scenariosRes.scenarios ?? []);
+        setActiveScenarioId(null);
+        setShowSaveAs(false);
+        setScenarioNameInput('');
+        setScenarioFeedback(null);
 
         if (res.config) {
           const normalized = normalizeLegacyInputs(res.config.inputs) ?? res.config.inputs;
@@ -780,8 +796,109 @@ export function PostRetirementView({
     }));
   };
 
+  const buildCurrentConfig = (): PostRetirementConfig => ({
+    inputs,
+    locked: lockedFields.length > 0,
+    lockedFields,
+    valuationMode,
+  });
+
+  const showTempScenarioFeedback = (msg: string) => {
+    setScenarioFeedback(msg);
+    window.setTimeout(() => {
+      setScenarioFeedback((prev) => (prev === msg ? null : prev));
+    }, 2600);
+  };
+
+  const handleLoadSavedScenario = (scenario: PostRetirementScenario) => {
+    const normalized = normalizeLegacyInputs(scenario.config.inputs) ?? scenario.config.inputs;
+    const nextLocked: LockedFieldKey[] = scenario.config.lockedFields
+      ? [...scenario.config.lockedFields]
+      : scenario.config.locked
+        ? ['startingBalances', 'retirementAge', 'monthlySpendingCad', 'inflationPct']
+        : [];
+    const nextMode = scenario.config.valuationMode ?? valuationMode;
+    hasUserEditedRef.current = true;
+    setActiveScenarioId(scenario.id);
+    setInputs(normalized);
+    setLockedFields(nextLocked);
+    if (scenario.config.valuationMode) {
+      onValuationModeChange(nextMode);
+    }
+    setResyncDismissed(false);
+    setSyncPulseKey((k) => k + 1);
+    schedulePersistConfig(normalized, nextLocked, nextMode);
+    showTempScenarioFeedback(`Loaded "${scenario.name}"`);
+  };
+
+  const handleUpdateActiveScenario = async () => {
+    if (!activeScenarioId) {
+      setShowSaveAs(true);
+      return;
+    }
+    const current = savedScenarios.find((s) => s.id === activeScenarioId);
+    if (!current) {
+      setShowSaveAs(true);
+      return;
+    }
+    setSavingScenario(true);
+    try {
+      const res = await api.planner.updatePostRetirementScenario(
+        activeScenarioId,
+        { config: buildCurrentConfig() },
+        scope,
+      );
+      setSavedScenarios((prev) =>
+        prev.map((s) => (s.id === res.scenario.id ? res.scenario : s)),
+      );
+      showTempScenarioFeedback(`Saved "${res.scenario.name}"`);
+    } catch {
+      showTempScenarioFeedback('Could not save projection');
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const handleCreateScenario = async () => {
+    const trimmed = scenarioNameInput.trim();
+    if (!trimmed) return;
+    setSavingScenario(true);
+    try {
+      const res = await api.planner.createPostRetirementScenario(
+        { name: trimmed, config: buildCurrentConfig() },
+        scope,
+      );
+      setSavedScenarios((prev) => [...prev, res.scenario]);
+      setActiveScenarioId(res.scenario.id);
+      setScenarioNameInput('');
+      setShowSaveAs(false);
+      showTempScenarioFeedback(`Saved "${res.scenario.name}"`);
+    } catch {
+      showTempScenarioFeedback('Could not save projection');
+    } finally {
+      setSavingScenario(false);
+    }
+  };
+
+  const handleDeleteSavedScenario = async (id: string) => {
+    const target = savedScenarios.find((s) => s.id === id);
+    try {
+      await api.planner.deletePostRetirementScenario(id, scope);
+      setSavedScenarios((prev) => prev.filter((s) => s.id !== id));
+      if (activeScenarioId === id) {
+        setActiveScenarioId(null);
+      }
+      if (target) {
+        showTempScenarioFeedback(`Deleted "${target.name}"`);
+      }
+    } catch {
+      showTempScenarioFeedback('Could not delete projection');
+    }
+  };
+
   const handleReset = () => {
     hasUserEditedRef.current = true;
+    setActiveScenarioId(null);
     setInputs(computedDefaults);
     setLockedFields([]);
     setResyncDismissed(false);
@@ -1048,6 +1165,117 @@ export function PostRetirementView({
           </div>
 
           <div className="card-body planner-controls-body">
+            {/* 0. Saved Post-Retirement Projections */}
+            <div className="control-block">
+              <div className="control-header">
+                <span className="control-label">Saved Projections</span>
+                <div className="row-sm" style={{ gap: 4 }}>
+                  {activeScenarioId ? (
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={savingScenario}
+                      onClick={() => void handleUpdateActiveScenario()}
+                      title="Overwrite the active saved projection with current values"
+                    >
+                      <Save size={12} />
+                      <span>Save</span>
+                    </button>
+                  ) : null}
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm"
+                    disabled={savingScenario}
+                    onClick={() => setShowSaveAs((v) => !v)}
+                    title="Save current settings as a named post-retirement projection"
+                  >
+                    <BookmarkPlus size={12} />
+                    <span>Save As…</span>
+                  </button>
+                </div>
+              </div>
+
+              {savedScenarios.length > 0 ? (
+                <div className="scenario-chips-row">
+                  {savedScenarios.map((sc) => {
+                    const isActive = sc.id === activeScenarioId;
+                    return (
+                      <div key={sc.id} className={`scenario-chip${isActive ? ' is-active' : ''}`}>
+                        <button
+                          type="button"
+                          className="scenario-chip-btn"
+                          onClick={() => handleLoadSavedScenario(sc)}
+                          title={`Load "${sc.name}"`}
+                        >
+                          <span>{sc.name}</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="scenario-chip-delete"
+                          onClick={() => void handleDeleteSavedScenario(sc.id)}
+                          aria-label={`Delete projection ${sc.name}`}
+                          title={`Delete "${sc.name}"`}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : !showSaveAs ? (
+                <p className="field-hint" style={{ margin: 0 }}>
+                  Save multiple post-retirement spending plans (e.g. Base, Early Retire, Conservative) to compare or reload later.
+                </p>
+              ) : null}
+
+              {showSaveAs ? (
+                <div className="row-sm" style={{ gap: 6, marginTop: 6 }}>
+                  <input
+                    type="text"
+                    className="input input-sm"
+                    placeholder="Projection name (e.g. Base Plan)"
+                    value={scenarioNameInput}
+                    onChange={(e) => setScenarioNameInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') void handleCreateScenario();
+                      if (e.key === 'Escape') {
+                        setShowSaveAs(false);
+                        setScenarioNameInput('');
+                      }
+                    }}
+                    disabled={savingScenario}
+                    aria-label="Post-retirement projection name"
+                    style={{ flex: 1 }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={savingScenario || !scenarioNameInput.trim()}
+                    onClick={() => void handleCreateScenario()}
+                  >
+                    Save
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-sm btn-icon"
+                    onClick={() => {
+                      setShowSaveAs(false);
+                      setScenarioNameInput('');
+                    }}
+                    aria-label="Cancel save projection"
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              ) : null}
+
+              {scenarioFeedback ? (
+                <p className="field-hint" style={{ margin: '4px 0 0', color: 'var(--accent-primary)' }}>
+                  {scenarioFeedback}
+                </p>
+              ) : null}
+            </div>
+
             {/* 1. Starting Buckets */}
             <div className="control-block">
               <div className="control-header">

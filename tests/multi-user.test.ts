@@ -1484,6 +1484,50 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       .expect(200);
     expect(momHhAfter.body.scenarios).toHaveLength(0);
 
+    // Post-retirement multiple named projections (create, read by partner, update, delete, isolate)
+    const createdPr = await request(app)
+      .post('/api/planner/post-retirement/scenarios?scope=household')
+      .set('Cookie', momCookie)
+      .send({ name: 'Early Retire 62', config: postConfig })
+      .expect(201);
+    const prId = createdPr.body.scenario.id as string;
+
+    const dadPrList = await request(app)
+      .get('/api/planner/post-retirement/scenarios?scope=household')
+      .set('Cookie', dadCookie)
+      .expect(200);
+    expect(dadPrList.body.scenarios).toHaveLength(1);
+    expect(dadPrList.body.scenarios[0].name).toBe('Early Retire 62');
+
+    // Personal and other household stay isolated
+    const momPersonalPrList = await request(app)
+      .get('/api/planner/post-retirement/scenarios')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momPersonalPrList.body.scenarios).toHaveLength(0);
+
+    const jayPrList = await request(app)
+      .get('/api/planner/post-retirement/scenarios?scope=household')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(jayPrList.body.scenarios).toHaveLength(0);
+
+    await request(app)
+      .patch(`/api/planner/post-retirement/scenarios/${prId}?scope=household`)
+      .set('Cookie', dadCookie)
+      .send({ name: 'Early Retire 62 (Revised)' })
+      .expect(200);
+
+    await request(app)
+      .delete(`/api/planner/post-retirement/scenarios/${prId}?scope=household`)
+      .set('Cookie', dadCookie)
+      .expect(200);
+    const momPrAfter = await request(app)
+      .get('/api/planner/post-retirement/scenarios?scope=household')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momPrAfter.body.scenarios).toHaveLength(0);
+
     // Demo guest is blocked
     const demoRes = await request(app).post('/api/system/auth/demo').expect(200);
     const demoCookie = (demoRes.headers['set-cookie'] as string[])[0];
