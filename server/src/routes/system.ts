@@ -22,6 +22,7 @@ import {
   runInTransaction,
 } from '../db/connection.js';
 import { resetDemoWorkspace } from '../db/seedDemo.js';
+import { analyzeFinancialQuestion } from '../services/advisorEngine.js';
 import {
   SESSION_COOKIE_NAME,
   type AuthenticatedUser,
@@ -4519,6 +4520,19 @@ export function createSystemRouter(db: DatabaseSync): Router {
   router.post('/backup/drive-now', (_req, res) => {
     const result: DriveBackupRunResponse = runDriveBackupNow(db);
     res.json(result);
+  });
+
+  router.post('/advisor', (req, res) => {
+    const user = getAuthenticatedUser(req, db);
+    const workspace = resolveWorkspace(db, req);
+    const body = z
+      .object({
+        question: z.string().trim().min(1).max(600),
+        scope: z.enum(['personal', 'household']).optional(),
+      })
+      .parse(req.body);
+
+    res.json(analyzeFinancialQuestion(db, user, workspace, body.question));
   });
 
   return router;

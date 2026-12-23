@@ -237,6 +237,179 @@ function resolvePlannerWorkspace(
   };
 }
 
+const INTERNAL_MOVEMENT_CATEGORY_RE =
+  /\b(transfer|transfers|credit card payment|cc payment|card payment|internal movement|internal transfer|account transfer|balance transfer|investment transfer|wire transfer|e-transfer)\b/i;
+
+const INTERNAL_MOVEMENT_TEXT_RE =
+  /\b(internal transfer|account transfer|transfer between|transfer to savings|transfer from|self transfer|auto-transfer|credit card payment|cc payment|paiement mastercard|paiement visa|paiement carte|virement interne|balance transfer)\b/i;
+
+function computeMedian(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+}
+
+function computeQuantile(sorted: number[], q: number): number {
+  if (sorted.length === 0) return 0;
+  const pos = (sorted.length - 1) * q;
+  const base = Math.floor(pos);
+  const rest = pos - base;
+  if (sorted[base + 1] !== undefined) {
+    return sorted[base] + rest * (sorted[base + 1] - sorted[base]);
+  }
+  return sorted[base];
+}
+
+function isInternalOrTransferTransaction(
+  category: string,
+  merchant: string,
+  description: string,
+): boolean {
+  if (INTERNAL_MOVEMENT_CATEGORY_RE.test(category)) return true;
+  const combined = `${merchant} ${description}`;
+  return INTERNAL_MOVEMENT_TEXT_RE.test(combined);
+}
+
+function computeCleanedMonthlyLivingExpenses(db: DatabaseSync, ws: Workspace): number {
+  const livingTxRows = normalizeRows<{
+    ym: string;
+    day: number;
+    amount_cad: number;
+    category: string;
+    merchant: string;
+    description: string;
+    is_recurring: number;
+  }>(
+    db
+      .prepare(
+        `SELECT
+           substr(date, 1, 7) AS ym,
+           CAST(substr(date, 9, 2) AS INTEGER) AS day,
+           amount_cad,
+           category,
+           merchant,
+           description,
+           is_recurring
+         FROM transactions
+         WHERE workspace = ?
+           AND is_transfer = 0
+           AND transfer_pair_id IS NULL
+           AND pending = 0
+           AND (audit_tag IS NULL OR audit_tag != 'remove')
+           AND bucket IN ('needs', 'wants')
+           AND amount_cad < 0
+           AND substr(date, 1, 7) IN (
+             SELECT DISTINCT substr(date, 1, 7) AS ym
+             FROM transactions
+             WHERE workspace = ?
+               AND is_transfer = 0
+               AND transfer_pair_id IS NULL
+               AND pending = 0
+               AND (audit_tag IS NULL OR audit_tag != 'remove')
+               AND bucket IN ('needs', 'wants')
+               AND amount_cad < 0
+             ORDER BY ym DESC
+             LIMIT 12
+           )`,
+      )
+      .all(ws, ws) as Record<string, unknown>[],
+  ).filter((row) => !isInternalOrTransferTransaction(row.category, row.merchant, row.description));
+
+  if (livingTxRows.length === 0) {
+    const budgetNeedsWants = normalizeRow<{ total: number | null }>(
+      db
+        .prepare(
+          `SELECT SUM(monthly_limit) AS total
+           FROM budget_categories
+           WHERE workspace = ? AND bucket IN ('needs', 'wants')`,
+        )
+        .get(ws) as Record<string, unknown> | undefined,
+    );
+    return round2(Math.max(0, Number(budgetNeedsWants?.total ?? 0)));
+  }
+
+  const maxDayByMonth = new Map<string, number>();
+  for (const row of livingTxRows) {
+    const prev = maxDayByMonth.get(row.ym) ?? 0;
+    const day = Number(row.day);
+    if (day > prev) maxDayByMonth.set(row.ym, day);
+  }
+
+  const allMonths = Array.from(maxDayByMonth.keys()).sort((a, b) => b.localeCompare(a));
+  const fullMonths = allMonths.filter((ym) => (maxDayByMonth.get(ym) ?? 0) >= 24);
+  const candidateMonthSet = new Set(fullMonths.length > 0 ? fullMonths : allMonths);
+
+  const candidateTxs = livingTxRows
+    .filter((row) => candidateMonthSet.has(row.ym))
+    .map((row) => ({
+      ym: row.ym,
+      absAmount: Math.abs(Number(row.amount_cad)),
+      isRecurring: Number(row.is_recurring) === 1,
+      groupKey: (row.merchant.trim() || row.category.trim()).toLowerCase(),
+    }))
+    .filter((tx) => Number.isFinite(tx.absAmount) && tx.absAmount > 0);
+
+  if (candidateTxs.length === 0) return 0;
+
+  // Identify merchants/categories that recur across multiple months at consistent amounts
+  const groupMonths = new Map<string, Set<string>>();
+  const groupAmounts = new Map<string, number[]>();
+  for (const tx of candidateTxs) {
+    if (!tx.groupKey) continue;
+    let months = groupMonths.get(tx.groupKey);
+    if (!months) {
+      months = new Set<string>();
+      groupMonths.set(tx.groupKey, months);
+    }
+    months.add(tx.ym);
+
+    let amounts = groupAmounts.get(tx.groupKey);
+    if (!amounts) {
+      amounts = [];
+      groupAmounts.set(tx.groupKey, amounts);
+    }
+    amounts.push(tx.absAmount);
+  }
+
+  const groupMedian = new Map<string, number>();
+  for (const [key, months] of groupMonths.entries()) {
+    if (months.size >= 2) {
+      groupMedian.set(key, computeMedian(groupAmounts.get(key) ?? []));
+    }
+  }
+
+  // Filter out one-off non-recurring transaction spikes using Tukey upper fence
+  let cleanedTxs = candidateTxs;
+  if (candidateTxs.length >= 6) {
+    const sortedAmounts = candidateTxs.map((t) => t.absAmount).sort((a, b) => a - b);
+    const med = computeMedian(sortedAmounts);
+    const q1 = computeQuantile(sortedAmounts, 0.25);
+    const q3 = computeQuantile(sortedAmounts, 0.75);
+    const iqr = Math.max(q3 - q1, med * 0.5);
+    const upperFence = Math.max(q3 + 3 * iqr, 500);
+
+    cleanedTxs = candidateTxs.filter((tx) => {
+      if (tx.isRecurring) return true;
+      const recurringMed = groupMedian.get(tx.groupKey);
+      if (recurringMed !== undefined && tx.absAmount <= recurringMed * 2.5) {
+        return true;
+      }
+      return tx.absAmount <= upperFence;
+    });
+  }
+
+  const spentByMonth = new Map<string, number>();
+  for (const tx of cleanedTxs) {
+    spentByMonth.set(tx.ym, (spentByMonth.get(tx.ym) ?? 0) + tx.absAmount);
+  }
+
+  const monthlyTotals = Array.from(spentByMonth.values()).filter((v) => v > 0);
+  if (monthlyTotals.length === 0) return 0;
+
+  return round2(Math.max(0, computeMedian(monthlyTotals)));
+}
+
 function computeWorkspacePlannerDefaults(
   db: DatabaseSync,
   ws: Workspace,
@@ -376,44 +549,8 @@ function computeWorkspacePlannerDefaults(
     }
   }
 
-  // Monthly expenses from full months of needs + wants outflows (or budget limits fallback)
-  const expenseMonths = normalizeRows<{ ym: string; max_day: number; spent: number }>(
-    db
-      .prepare(
-        `SELECT
-           substr(date, 1, 7) AS ym,
-           MAX(CAST(substr(date, 9, 2) AS INTEGER)) AS max_day,
-           SUM(-amount_cad) AS spent
-         FROM transactions
-         WHERE workspace = ?
-           AND is_transfer = 0
-           AND bucket IN ('needs', 'wants')
-         GROUP BY ym
-         ORDER BY ym DESC
-         LIMIT 6`,
-      )
-      .all(ws) as Record<string, unknown>[],
-  );
-
-  let monthlyExpenses = 0;
-  if (expenseMonths.length > 0) {
-    const fullMonths = expenseMonths.filter((m) => Number(m.max_day) >= 24);
-    const sample = (fullMonths.length > 0 ? fullMonths : expenseMonths).slice(0, 3);
-    monthlyExpenses = round2(
-      Math.max(0, sample.reduce((sum, m) => sum + Number(m.spent), 0) / sample.length),
-    );
-  } else {
-    const budgetNeedsWants = normalizeRow<{ total: number | null }>(
-      db
-        .prepare(
-          `SELECT SUM(monthly_limit) AS total
-           FROM budget_categories
-           WHERE workspace = ? AND bucket IN ('needs', 'wants')`,
-        )
-        .get(ws) as Record<string, unknown> | undefined,
-    );
-    monthlyExpenses = round2(Number(budgetNeedsWants?.total ?? 0));
-  }
+  // Monthly expenses from cleaned recurring median monthly living expenses (or budget limits fallback)
+  const monthlyExpenses = computeCleanedMonthlyLivingExpenses(db, ws);
 
   // Monthly contribution from investment transfers / savings transactions / savings budget
   const savingsFlowMonths = normalizeRows<{ ym: string; total: number }>(

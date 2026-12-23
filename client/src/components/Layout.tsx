@@ -397,9 +397,13 @@ export function Layout({ children }: { children: ReactNode }) {
     };
   }, [alertsOpen]);
 
-  // Save & restore scroll position keyed by pathname+search, and honor #hash anchors
+  const prevPathnameRef = useRef<string>(location.pathname);
+
+  // Save & restore scroll position keyed by pathname (ignore query-param-only updates), and honor #hash anchors
   useEffect(() => {
-    const routeKey = `${location.pathname}${location.search}`;
+    const pathnameChanged = prevPathnameRef.current !== location.pathname;
+    prevPathnameRef.current = location.pathname;
+    const routeKey = location.pathname;
     const rawHash = location.hash ? location.hash.slice(1) : '';
     let decodedHashId = '';
     if (rawHash) {
@@ -470,7 +474,7 @@ export function Layout({ children }: { children: ReactNode }) {
         window.addEventListener('keydown', stopRestoring);
         timeoutId = window.setTimeout(stopRestoring, RESTORE_TIMEOUT_MS);
       }
-    } else {
+    } else if (pathnameChanged) {
       const saved = tabScrollMemory.get(routeKey);
       const shouldRestore =
         saved !== undefined && saved.y > 0 && Date.now() - saved.savedAt <= TAB_SCROLL_TTL_MS;

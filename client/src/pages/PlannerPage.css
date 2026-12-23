@@ -202,9 +202,22 @@
 
 .pr-phase-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   align-items: end;
+}
+
+.pr-horizon-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  align-items: end;
+}
+
+.pr-income-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .pr-income-row {
@@ -226,6 +239,70 @@
 
 .pr-field > span {
   line-height: 1.25;
+  white-space: nowrap;
+}
+
+.pr-collapsible-section {
+  gap: 0;
+}
+
+.pr-section-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+
+.pr-section-toggle-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.pr-section-title {
+  font-size: 0.84375rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.pr-section-content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+}
+
+.pr-tax-subblock {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pr-spending-header {
+  gap: 8px;
+}
+
+.pr-spending-label {
+  white-space: nowrap;
+}
+
+.control-inline-input--compact {
+  width: 108px;
+}
+
+.pr-tax-split {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.75rem;
+  line-height: 1.35;
 }
 
 .pr-pensions-header {

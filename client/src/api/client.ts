@@ -536,6 +536,11 @@ export const api = {
         method: 'PATCH',
         body: JSON.stringify(req),
       }),
+    askAdvisor: (req: { question: string; scope?: 'personal' | 'household' }) =>
+      request<import('@shared/types/api').AdvisorQuestionResponse>('/api/system/advisor', {
+        method: 'POST',
+        body: JSON.stringify(req),
+      }),
     deleteUser: (id: string) =>
       request<{ ok: boolean; status: SystemStatusResponse }>(
         `/api/system/users/${encodeURIComponent(id)}`,

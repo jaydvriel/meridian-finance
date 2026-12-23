@@ -47,6 +47,7 @@ import {
   InfoTooltip,
   Modal,
   MoneyText,
+  RecommendationsBox,
   SegmentedControl,
   StatusBadge,
   type SegmentedOption,
@@ -3449,6 +3450,13 @@ export function PlannerPage() {
         </div>
         )
       ) : null}
+
+      <RecommendationsBox
+        title="Meridian Financial Advisor"
+        subtitle="Ask any question about your retirement, taxes, withdrawal order, or portfolio"
+        items={[]}
+        storageKey="planner-advisor"
+      />
 
       {/* Save As New Scenario Modal */}
       <Modal

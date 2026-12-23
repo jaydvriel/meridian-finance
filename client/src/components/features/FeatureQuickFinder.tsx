@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowRight, Mic, MicOff, Play, Search, Sparkles, TrendingUp, X } from 'lucide-react';
+import type { AdvisorQuestionResponse } from '@shared/types/api';
+import { api } from '../../api/client';
 import {
   FEATURE_CATEGORIES,
   FEATURES_REGISTRY,
@@ -28,16 +30,12 @@ export type FeatureQuickFinderProps = {
 
 const CATEGORY_LABEL_BY_ID = new Map(FEATURE_CATEGORIES.map((c) => [c.id, c.label]));
 
-const TOP_FLAGSHIP_ITEMS: readonly FeatureSearchResult[] = FEATURES_REGISTRY.filter(
-  (f) => Boolean(f.isVisual && f.demoId),
-)
-  .slice(0, 8)
-  .map((feature) => ({
-    feature,
-    score: 1,
-    matchReason: '',
-    matchedTerms: [],
-  }));
+const ADVISOR_SEARCH_EXAMPLES = [
+  'How can I diversify my investments into profitable sectors?',
+  'Should I withdraw RRSP or Non-Reg first?',
+  'Where should I invest my next $5,000?',
+  'Will my retirement portfolio last?',
+];
 
 const QF_EXIT_DURATION_MS = 160;
 const VOICE_AUTOSTART_STORAGE_KEY = 'meridian:qf-voice-autostart';
@@ -119,6 +117,10 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const [voiceAutoStart, setVoiceAutoStart] = useState<boolean>(readVoiceAutoStartPref);
+  const [advisorAnswer, setAdvisorAnswer] = useState<AdvisorQuestionResponse | null>(null);
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorError, setAdvisorError] = useState<string | null>(null);
+  const lastAdvisorQueryRef = useRef<string>('');
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
@@ -214,6 +216,28 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
     });
   }, []);
 
+  const askAdvisorNow = useCallback(async (questionText: string) => {
+    const clean = questionText.trim();
+    if (!clean) return;
+    lastAdvisorQueryRef.current = clean;
+    setAdvisorLoading(true);
+    setAdvisorError(null);
+    try {
+      const res = await api.system.askAdvisor({ question: clean });
+      if (lastAdvisorQueryRef.current === clean) {
+        setAdvisorAnswer(res);
+      }
+    } catch (err) {
+      if (lastAdvisorQueryRef.current === clean) {
+        setAdvisorError(err instanceof Error ? err.message : 'Unable to analyze question.');
+      }
+    } finally {
+      if (lastAdvisorQueryRef.current === clean) {
+        setAdvisorLoading(false);
+      }
+    }
+  }, []);
+
   // Automatically start/stop voice capture when the search bar opens/closes
   useEffect(() => {
     if (!open) {
@@ -232,10 +256,7 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
   const trimmedQuery = query.trim();
   const isTyping = trimmedQuery.length > 0;
 
-  const featureResults = useMemo<readonly FeatureSearchResult[]>(() => {
-    if (!isTyping) return TOP_FLAGSHIP_ITEMS;
-    return searchFeatures(trimmedQuery).slice(0, 8);
-  }, [isTyping, trimmedQuery]);
+  const featureResults = useMemo<readonly FeatureSearchResult[]>(() => [], []);
 
   const { items: marketItems, loading: marketLoading } = useMarketSmartSearch(trimmedQuery, {
     enabled: open && isTyping,
@@ -312,6 +333,39 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
       ? [...marketEntries, ...featureEntries]
       : [...featureEntries, ...marketEntries];
   }, [isTyping, marketFirst, marketEntries, featureEntries]);
+
+  const looksLikeAdvisorQuestion =
+    isTyping && (trimmedQuery.endsWith('?') || trimmedQuery.split(/\s+/).length >= 3);
+
+  // Auto-analyze when user types/speaks a question and no direct feature/ticker matches exist
+  useEffect(() => {
+    if (!open || !looksLikeAdvisorQuestion) {
+      if (!isTyping) {
+        setAdvisorAnswer(null);
+        setAdvisorError(null);
+        lastAdvisorQueryRef.current = '';
+      }
+      return undefined;
+    }
+    if (navigableItems.length > 0 || marketLoading) {
+      return undefined;
+    }
+    if (lastAdvisorQueryRef.current === trimmedQuery) {
+      return undefined;
+    }
+    const timer = window.setTimeout(() => {
+      void askAdvisorNow(trimmedQuery);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    open,
+    isTyping,
+    looksLikeAdvisorQuestion,
+    trimmedQuery,
+    navigableItems.length,
+    marketLoading,
+    askAdvisorNow,
+  ]);
 
   // Manage open/close lifecycle with exit animation before unmount
   useEffect(() => {
@@ -674,8 +728,8 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
             onKeyDown={handleInputKeyDown}
             placeholder={
               voiceListening
-                ? 'Listening… speak a feature, ticker, or question'
-                : 'Search features, tickers, benchmarks, or companies (e.g. AAPL, TSX, S&P 500, CELI room)…'
+                ? 'Listening… ask a financial question or say a ticker'
+                : 'Ask the Advisor or search tickers & benchmarks (e.g. AAPL, TSX, How can I diversify?)…'
             }
             aria-label="Search Meridian features, tickers, benchmarks, and companies"
           />
@@ -734,15 +788,19 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
             <>
               <div className="qf-section">
                 <div className="qf-section-label">
-                  <span>Try asking</span>
+                  <span>Ask Meridian Advisor</span>
                 </div>
                 <div className="qf-examples-wrap">
-                  {SMART_SEARCH_EXAMPLES.map((example) => (
+                  {ADVISOR_SEARCH_EXAMPLES.map((example) => (
                     <button
                       key={example}
                       type="button"
                       className="qf-example-chip"
-                      onClick={() => handleSelectExample(example)}
+                      onClick={() => {
+                        setQuery(example);
+                        setActiveIndex(0);
+                        void askAdvisorNow(example);
+                      }}
                     >
                       <Sparkles size={11} aria-hidden="true" />
                       <span>{example}</span>
@@ -785,19 +843,60 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
             </>
           ) : null}
 
+          {looksLikeAdvisorQuestion ? (
+            <div className="qf-advisor-panel">
+              <div className="qf-advisor-head">
+                <span className="qf-advisor-badge">
+                  <Sparkles size={12} aria-hidden="true" />
+                  <span>Meridian Financial Advisor</span>
+                </span>
+                {(!advisorAnswer || lastAdvisorQueryRef.current !== trimmedQuery) && !advisorLoading ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void askAdvisorNow(trimmedQuery)}
+                  >
+                    <span>Analyze my situation</span>
+                  </button>
+                ) : null}
+              </div>
+
+              {advisorLoading ? (
+                <div className="qf-advisor-status">Analyzing your live portfolio, taxes, and goals…</div>
+              ) : advisorError ? (
+                <div className="qf-advisor-error">{advisorError}</div>
+              ) : advisorAnswer && lastAdvisorQueryRef.current === trimmedQuery ? (
+                <div className="qf-advisor-body">
+                  <div className="qf-advisor-summary">{advisorAnswer.answer}</div>
+                  <div className="qf-advisor-context">{advisorAnswer.contextSummary}</div>
+                  <div className="qf-advisor-recs">
+                    {advisorAnswer.recommendations.map((rec, idx) => (
+                      <div key={`${rec.title}-${idx}`} className="qf-advisor-rec">
+                        <div className="qf-advisor-rec-title">
+                          <strong>{rec.title}</strong>
+                        </div>
+                        <p>{rec.detail}</p>
+                        {rec.actionLabel && rec.actionTo ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => handleNavigateHref(rec.actionTo!)}
+                          >
+                            <span>{rec.actionLabel}</span>
+                            <ArrowRight size={12} aria-hidden="true" />
+                          </button>
+                        ) : null}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {navigableItems.length > 0 || (isTyping && marketLoading) ? (
-            marketFirst ? (
-              <>
-                {renderMarketSection(marketStartIdx)}
-                {renderFeaturesSection(featureStartIdx)}
-              </>
-            ) : (
-              <>
-                {renderFeaturesSection(featureStartIdx)}
-                {renderMarketSection(marketStartIdx)}
-              </>
-            )
-          ) : (
+            renderMarketSection(marketStartIdx)
+          ) : looksLikeAdvisorQuestion ? null : (
             <div className="qf-empty">
               <div className="qf-empty-title">No matching results for &ldquo;{trimmedQuery}&rdquo;</div>
               <p className="qf-empty-desc">

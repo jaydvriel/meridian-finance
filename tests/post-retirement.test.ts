@@ -3,6 +3,7 @@ import { estimateAnnualIncomeTax } from '../shared/src/analytics/payrollTax';
 import {
   getPensionLabel,
   runPostRetirementSimulation,
+  simulateHouseholdPostRetirement,
   splitTotalByProportions,
   type PostRetirementInputs,
 } from '../shared/src/simulation/postRetirement';
@@ -286,5 +287,154 @@ describe('Quebec Post-Retirement Tax & Drawdown Engine', () => {
     expect(flatBc.province).toBe('BC');
     expect(flatBc.pensionLabel).toBe('CPP');
     expect(flatBc.rows[0].effectiveTaxRatePct).toBe(20);
+  });
+
+  it('splits portfolioTaxesPaidReal from guaranteedIncomeTaxesPaidReal so pension/QPP/OAS tax is never misattributed to a small depleted portfolio', () => {
+    // Small TFSA-only portfolio ($20k) + large taxable pension ($60k/yr) + QPP + OAS:
+    // Portfolio draws are 0% taxable (TFSA) and deplete in year 0, while pensions pay decades of tax.
+    const tfsaWithBigPension = runPostRetirementSimulation(
+      baseInputs({
+        startingBalances: { tfsa: 20_000, rrsp: 0, nonReg: 0, cash: 0 },
+        retirementAge: 65,
+        planUntilAge: 85,
+        monthlySpendingCad: 6_500,
+        qppMonthly: 900,
+        qppStartAge: 65,
+        oasMonthly: 720,
+        oasStartAge: 65,
+        pensionMonthly: 3_500,
+        pensionStartAge: 65,
+      }),
+    );
+
+    expect(tfsaWithBigPension.depletedAge).toBe(65);
+    expect(tfsaWithBigPension.portfolioTaxesPaidReal).toBe(0);
+    expect(tfsaWithBigPension.guaranteedIncomeTaxesPaidReal).toBeGreaterThan(50_000);
+    expect(tfsaWithBigPension.totalTaxesPaidReal).toBeCloseTo(
+      tfsaWithBigPension.portfolioTaxesPaidReal + tfsaWithBigPension.guaranteedIncomeTaxesPaidReal,
+      1,
+    );
+
+    // RRSP-only portfolio with no guaranteed income: all tax is attributable to portfolio draws.
+    const rrspOnly = runPostRetirementSimulation(
+      baseInputs({
+        startingBalances: { tfsa: 0, rrsp: 600_000, nonReg: 0, cash: 0 },
+        retirementAge: 65,
+        planUntilAge: 85,
+        monthlySpendingCad: 4_000,
+        qppMonthly: 0,
+        oasMonthly: 0,
+        pensionMonthly: 0,
+      }),
+    );
+
+    expect(rrspOnly.guaranteedIncomeTaxesPaidReal).toBe(0);
+    expect(rrspOnly.portfolioTaxesPaidReal).toBeCloseTo(rrspOnly.totalTaxesPaidReal, 1);
+    expect(rrspOnly.portfolioTaxesPaidReal).toBeGreaterThan(0);
+
+    // Mixed scenario: both guaranteed income and RRSP draws contribute; sum equals totalTaxesPaidReal
+    const mixed = runPostRetirementSimulation(
+      baseInputs({
+        startingBalances: { tfsa: 0, rrsp: 400_000, nonReg: 0, cash: 0 },
+        retirementAge: 65,
+        planUntilAge: 85,
+        monthlySpendingCad: 5_000,
+        qppMonthly: 900,
+        qppStartAge: 65,
+        oasMonthly: 720,
+        oasStartAge: 65,
+        pensionMonthly: 1_500,
+        pensionStartAge: 65,
+      }),
+    );
+
+    expect(mixed.guaranteedIncomeTaxesPaidReal).toBeGreaterThan(0);
+    expect(mixed.portfolioTaxesPaidReal).toBeGreaterThan(0);
+    expect(
+      mixed.portfolioTaxesPaidReal + mixed.guaranteedIncomeTaxesPaidReal,
+    ).toBeCloseTo(mixed.totalTaxesPaidReal, 0);
+
+    // Household simulation aggregates portfolio vs guaranteed tax splits
+    const hh = simulateHouseholdPostRetirement([
+      {
+        id: 'p1',
+        name: 'Partner 1',
+        inputs: baseInputs({
+          startingBalances: { tfsa: 20_000, rrsp: 0, nonReg: 0, cash: 0 },
+          qppMonthly: 900,
+          qppStartAge: 65,
+          oasMonthly: 720,
+          oasStartAge: 65,
+          pensionMonthly: 2_500,
+          pensionStartAge: 65,
+        }),
+      },
+      {
+        id: 'p2',
+        name: 'Partner 2',
+        inputs: baseInputs({
+          startingBalances: { tfsa: 0, rrsp: 400_000, nonReg: 0, cash: 0 },
+          qppMonthly: 0,
+          oasMonthly: 0,
+          pensionMonthly: 0,
+        }),
+      },
+    ]);
+
+    expect(hh.combinedPortfolioTaxesPaidReal).toBeCloseTo(
+      hh.partners[0].portfolioTaxesPaidReal + hh.partners[1].portfolioTaxesPaidReal,
+      2,
+    );
+    expect(hh.combinedGuaranteedIncomeTaxesPaidReal).toBeCloseTo(
+      hh.partners[0].guaranteedIncomeTaxesPaidReal + hh.partners[1].guaranteedIncomeTaxesPaidReal,
+      2,
+    );
+    expect(
+      hh.combinedPortfolioTaxesPaidReal + hh.combinedGuaranteedIncomeTaxesPaidReal,
+    ).toBeCloseTo(hh.combinedTaxesPaidReal, 1);
+  });
+
+  it('tracks yearOneShortfallReal and firstShortfallAge accurately for funded, year-1 short, and later-short plans', () => {
+    // 1. Fully funded plan: no shortfall
+    const funded = runPostRetirementSimulation(
+      baseInputs({
+        startingBalances: { tfsa: 400_000, rrsp: 400_000, nonReg: 200_000, cash: 50_000 },
+        monthlySpendingCad: 4_000,
+      }),
+    );
+    expect(funded.firstShortfallAge).toBeNull();
+    expect(funded.yearOneShortfallReal).toBe(0);
+
+    // 2. Immediate Year-1 shortfall (tiny portfolio, high spending, no pensions)
+    const yearOneShort = runPostRetirementSimulation(
+      baseInputs({
+        startingBalances: { tfsa: 10_000, rrsp: 0, nonReg: 0, cash: 0 },
+        retirementAge: 60,
+        planUntilAge: 85,
+        monthlySpendingCad: 4_000,
+        qppMonthly: 0,
+        oasMonthly: 0,
+        pensionMonthly: 0,
+      }),
+    );
+    expect(yearOneShort.firstShortfallAge).toBe(60);
+    expect(yearOneShort.yearOneShortfallReal).toBeCloseTo(38_000, 0);
+
+    // 3. Funded in Year 1, runs out later
+    const laterShort = runPostRetirementSimulation(
+      baseInputs({
+        startingBalances: { tfsa: 60_000, rrsp: 60_000, nonReg: 0, cash: 0 },
+        retirementAge: 60,
+        planUntilAge: 85,
+        monthlySpendingCad: 5_000,
+        qppMonthly: 0,
+        oasMonthly: 0,
+        pensionMonthly: 0,
+        expectedReturnPct: 2.0,
+      }),
+    );
+    expect(laterShort.yearOneShortfallReal).toBe(0);
+    expect(laterShort.firstShortfallAge).not.toBeNull();
+    expect(laterShort.firstShortfallAge!).toBeGreaterThan(60);
   });
 });

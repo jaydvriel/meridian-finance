@@ -312,6 +312,25 @@ export interface UsersListResponse {
   users: UserProfile[];
 }
 
+export interface AdvisorRecommendation {
+  title: string;
+  detail: string;
+  priority: 'high' | 'medium' | 'opportunity' | 'positive';
+  actionLabel?: string;
+  actionTo?: string;
+}
+
+export interface AdvisorQuestionRequest {
+  question: string;
+  scope?: 'personal' | 'household';
+}
+
+export interface AdvisorQuestionResponse {
+  answer: string;
+  recommendations: AdvisorRecommendation[];
+  contextSummary: string;
+}
+
 export interface PasskeySummary {
   id: string;
   label: string;

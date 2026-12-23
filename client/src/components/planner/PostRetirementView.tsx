@@ -150,9 +150,9 @@ function buildDefaults(props: {
     noGoAge: Math.max(retireAge + 10, 85),
     noGoPct: 75,
     noGoHealthcareMonthly: 0,
-    qppMonthly: 900,
+    qppMonthly: 0,
     qppStartAge: 65,
-    oasMonthly: 720,
+    oasMonthly: 0,
     oasStartAge: 65,
     pensionMonthly: 0,
     pensionStartAge: 65,
@@ -1091,6 +1091,48 @@ export function PostRetirementView({
 
   const isReal = valuationMode === 'real';
   const lastsFullPlan = result.depletedAge === null;
+  const shortfallStats = useMemo(() => {
+    let totalShortfallReal = 0;
+    let shortfallYears = 0;
+    let firstShortfallAge: number | null = null;
+    for (const row of result.rows) {
+      if (row.shortfallReal > 1) {
+        totalShortfallReal += row.shortfallReal;
+        shortfallYears += 1;
+        if (firstShortfallAge === null) firstShortfallAge = row.age;
+      }
+    }
+    return {
+      totalShortfallReal: Math.round(totalShortfallReal),
+      shortfallYears,
+      firstShortfallAge,
+      avgAnnualShortfallReal:
+        shortfallYears > 0 ? Math.round(totalShortfallReal / shortfallYears) : 0,
+    };
+  }, [result.rows]);
+  const resultWithTaxSplit = result as typeof result & {
+    portfolioTaxesPaidReal?: number;
+    guaranteedIncomeTaxesPaidReal?: number;
+  };
+  const portfolioTaxesPaidReal = resultWithTaxSplit?.portfolioTaxesPaidReal;
+  const guaranteedIncomeTaxesPaidReal = resultWithTaxSplit?.guaranteedIncomeTaxesPaidReal;
+  const hasTaxSplit =
+    typeof portfolioTaxesPaidReal === 'number' &&
+    typeof guaranteedIncomeTaxesPaidReal === 'number';
+  const [openSections, setOpenSections] = useState<{
+    buckets: boolean;
+    spending: boolean;
+    income: boolean;
+    tax: boolean;
+  }>({
+    buckets: true,
+    spending: true,
+    income: true,
+    tax: true,
+  });
+  const toggleSection = useCallback((key: 'buckets' | 'spending' | 'income' | 'tax') => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  }, []);
   const totalStarting =
     inputs.startingBalances.tfsa +
     inputs.startingBalances.rrsp +
@@ -1415,46 +1457,24 @@ export function PostRetirementView({
                 />
               </p>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={handleReset}
-              title="Re-sync starting balances and defaults from Retirement tab"
-            >
-              <RotateCcw size={14} />
-              <span>Reset</span>
-            </button>
           </div>
 
           <div className="card-body planner-controls-body">
-            {/* 1. Starting Buckets */}
-            <div className="control-block">
-              <div className="control-header">
-                <span className="control-label title-with-info">
-                  <span>Starting Portfolio Buckets</span>
-                  <InfoTooltip
-                    ariaLabel="About starting portfolio buckets"
-                    title="Starting Portfolio Buckets"
-                    description="Your investable balances at retirement split by tax treatment. Each bucket is drawn down according to your selected withdrawal order."
-                    items={[
-                      {
-                        label: 'TFSA',
-                        description:
-                          'Withdrawals are completely tax-free and do not trigger OAS clawback.',
-                      },
-                      {
-                        label: 'RRSP / RRIF',
-                        description:
-                          'Withdrawals are 100% taxable as income. Mandatory minimum RRIF withdrawals begin after age 71.',
-                      },
-                      {
-                        label: 'Non-Reg & Cash',
-                        description:
-                          'Taxable accounts drawn with lower taxable inclusion than RRSP/RRIF withdrawals.',
-                      },
-                    ]}
-                    align="left"
-                  />
+            {/* 1. Starting Buckets & Horizon */}
+            <div className="control-block pr-collapsible-section">
+              <button
+                type="button"
+                className="pr-section-toggle"
+                aria-expanded={openSections.buckets}
+                onClick={() => toggleSection('buckets')}
+              >
+                <span className="pr-section-toggle-left">
+                  {openSections.buckets ? (
+                    <ChevronDown size={15} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={15} aria-hidden="true" />
+                  )}
+                  <span className="pr-section-title">1. Starting Buckets &amp; Horizon</span>
                 </span>
                 <span
                   className="text-secondary tabular-nums"
@@ -1462,629 +1482,765 @@ export function PostRetirementView({
                 >
                   <MoneyText amount={totalStarting} currency="CAD" />
                 </span>
-              </div>
-              <div className="pr-buckets-grid">
-                <div className="pr-field">
-                  <div className="pr-bucket-header">
-                    <label htmlFor="pr-bucket-tfsa">TFSA (tax-free)</label>
-                    <Link
-                      to={buildInvestmentsHref({ tab: 'contribution', accountType: 'tfsa' })}
-                      className="inline-jump-link"
-                      title="Open TFSA in Investments"
-                      aria-label="Open TFSA in Investments"
-                    >
-                      <ArrowUpRight size={11} aria-hidden="true" />
-                    </Link>
-                  </div>
-                  <div className="input-group">
-                    <span className="input-group-addon">$</span>
-                    <input
-                      id="pr-bucket-tfsa"
-                      type="number"
-                      min={0}
-                      step={5000}
-                      className="input input-sm tabular-nums"
-                      value={inputs.startingBalances.tfsa}
-                      onChange={(e) => updateBucket('tfsa', Number(e.target.value) || 0)}
-                    />
-                  </div>
-                </div>
+              </button>
 
-                <div className="pr-field">
-                  <div className="pr-bucket-header">
-                    <label htmlFor="pr-bucket-rrsp">RRSP / RRIF</label>
-                    <Link
-                      to={buildInvestmentsHref({ tab: 'contribution', accountType: 'rrsp' })}
-                      className="inline-jump-link"
-                      title="Open RRSP in Investments"
-                      aria-label="Open RRSP in Investments"
-                    >
-                      <ArrowUpRight size={11} aria-hidden="true" />
-                    </Link>
+              {openSections.buckets ? (
+                <div className="pr-section-content">
+                  <div className="control-header">
+                    <span className="control-label title-with-info">
+                      <span>Starting Portfolio Buckets</span>
+                      <InfoTooltip
+                        ariaLabel="About starting portfolio buckets"
+                        title="Starting Portfolio Buckets"
+                        description="Your investable balances at retirement split by tax treatment. Each bucket is drawn down according to your selected withdrawal order."
+                        items={[
+                          {
+                            label: 'TFSA',
+                            description:
+                              'Withdrawals are completely tax-free and do not trigger OAS clawback.',
+                          },
+                          {
+                            label: 'RRSP / RRIF',
+                            description:
+                              'Withdrawals are 100% taxable as income. Mandatory minimum RRIF withdrawals begin after age 71.',
+                          },
+                          {
+                            label: 'Non-Reg & Cash',
+                            description:
+                              'Taxable accounts drawn with lower taxable inclusion than RRSP/RRIF withdrawals.',
+                          },
+                        ]}
+                        align="left"
+                      />
+                    </span>
                   </div>
-                  <div className="input-group">
-                    <span className="input-group-addon">$</span>
-                    <input
-                      id="pr-bucket-rrsp"
-                      type="number"
-                      min={0}
-                      step={5000}
-                      className="input input-sm tabular-nums"
-                      value={inputs.startingBalances.rrsp}
-                      onChange={(e) => updateBucket('rrsp', Number(e.target.value) || 0)}
-                    />
-                  </div>
-                </div>
-
-                <div className="pr-field">
-                  <div className="pr-bucket-header">
-                    <label htmlFor="pr-bucket-nonreg">Non-Reg</label>
-                    <Link
-                      to={buildInvestmentsHref()}
-                      className="inline-jump-link"
-                      title="Open Non-Registered holdings in Investments"
-                      aria-label="Open Non-Registered holdings in Investments"
-                    >
-                      <ArrowUpRight size={11} aria-hidden="true" />
-                    </Link>
-                  </div>
-                  <div className="input-group">
-                    <span className="input-group-addon">$</span>
-                    <input
-                      id="pr-bucket-nonreg"
-                      type="number"
-                      min={0}
-                      step={5000}
-                      className="input input-sm tabular-nums"
-                      value={inputs.startingBalances.nonReg}
-                      onChange={(e) => updateBucket('nonReg', Number(e.target.value) || 0)}
-                    />
-                  </div>
-                </div>
-
-                <div className="pr-field">
-                  <div className="pr-bucket-header">
-                    <label htmlFor="pr-bucket-cash">Cash</label>
-                    <Link
-                      to={buildBankingHref()}
-                      className="inline-jump-link"
-                      title="Open Banking cash accounts"
-                      aria-label="Open Banking cash accounts"
-                    >
-                      <ArrowUpRight size={11} aria-hidden="true" />
-                    </Link>
-                  </div>
-                  <div className="input-group">
-                    <span className="input-group-addon">$</span>
-                    <input
-                      id="pr-bucket-cash"
-                      type="number"
-                      min={0}
-                      step={1000}
-                      className="input input-sm tabular-nums"
-                      value={inputs.startingBalances.cash}
-                      onChange={(e) => updateBucket('cash', Number(e.target.value) || 0)}
-                    />
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* 2. Base Spending & 3 Phases */}
-            <div className="control-block">
-              <div className="control-header">
-                <label htmlFor="pr-spending" className="control-label">
-                  Go-Go Monthly Spending (After-Tax)
-                </label>
-                <div className="input-group control-inline-input">
-                  <span className="input-group-addon">$</span>
-                  <input
-                    id="pr-spending"
-                    type="number"
-                    min={0}
-                    step={100}
-                    className="input input-sm tabular-nums"
-                    value={Math.round(inputs.monthlySpendingCad)}
-                    onChange={(e) =>
-                      updateField('monthlySpendingCad', Math.max(0, Number(e.target.value) || 0))
-                    }
-                  />
-                </div>
-              </div>
-              <input
-                type="range"
-                aria-label="Go-Go Monthly Spending slider"
-                className="planner-range"
-                min={1000}
-                max={15000}
-                step={100}
-                value={Math.min(15000, Math.max(1000, inputs.monthlySpendingCad))}
-                onChange={(e) => updateField('monthlySpendingCad', Number(e.target.value))}
-              />
-              <div className="control-meta-row">
-                <span>Baseline expenses</span>
-                <Link to={buildBudgetHref()} className="planner-provenance-link">
-                  Check Budget ↗
-                </Link>
-              </div>
-
-              <div className="pr-phase-grid">
-                <label className="pr-field">
-                  <span>Slow-Go Age</span>
-                  <input
-                    type="number"
-                    min={inputs.retirementAge + 1}
-                    max={100}
-                    className="input input-sm tabular-nums"
-                    value={inputs.slowGoAge}
-                    onChange={(e) => updateField('slowGoAge', Number(e.target.value) || 75)}
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>Slow-Go %</span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={150}
-                    className="input input-sm tabular-nums"
-                    value={inputs.slowGoPct}
-                    onChange={(e) => updateField('slowGoPct', Number(e.target.value) || 85)}
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>No-Go Age</span>
-                  <input
-                    type="number"
-                    min={inputs.slowGoAge + 1}
-                    max={105}
-                    className="input input-sm tabular-nums"
-                    value={inputs.noGoAge}
-                    onChange={(e) => updateField('noGoAge', Number(e.target.value) || 85)}
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>No-Go %</span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={150}
-                    className="input input-sm tabular-nums"
-                    value={inputs.noGoPct}
-                    onChange={(e) => updateField('noGoPct', Number(e.target.value) || 75)}
-                  />
-                </label>
-              </div>
-              <label className="pr-field">
-                <span>No-Go Healthcare Add-On (Monthly, Today&apos;s CAD)</span>
-                <div className="input-group">
-                  <span className="input-group-addon">$</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    className="input input-sm tabular-nums"
-                    value={inputs.noGoHealthcareMonthly}
-                    onChange={(e) =>
-                      updateField('noGoHealthcareMonthly', Math.max(0, Number(e.target.value) || 0))
-                    }
-                  />
-                </div>
-              </label>
-            </div>
-
-            {/* 3. QPP/CPP, OAS, Other Pensions */}
-            <div className="control-block">
-              <span className="control-label title-with-info">
-                <span>{activeProvinceName} &amp; Federal Retirement Income</span>
-                <InfoTooltip
-                  ariaLabel="About provincial and Federal retirement income"
-                  title="Government Pensions"
-                  description="Inflation-indexed monthly benefits entered in today's dollars. Starting earlier reduces the payout; delaying past 65 increases it."
-                  items={[
-                    {
-                      label: pensionLabel,
-                      description:
-                        activeProvince === 'QC'
-                          ? 'Quebec Pension Plan. Can start between 60 and 72.'
-                          : 'Canada Pension Plan. Can start between 60 and 70.',
-                    },
-                    {
-                      label: oasLabel,
-                      description:
-                        'Old Age Security. Starts between 65 and 70; higher taxable income can trigger partial clawback.',
-                    },
-                  ]}
-                  align="left"
-                />
-              </span>
-              <div className="pr-income-row">
-                <label className="pr-field">
-                  <span>{pensionLabel} ($/mo)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    className="input input-sm tabular-nums"
-                    value={inputs.qppMonthly}
-                    onChange={(e) => updateField('qppMonthly', Math.max(0, Number(e.target.value) || 0))}
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>Start Age</span>
-                  <input
-                    type="number"
-                    min={60}
-                    max={70}
-                    className="input input-sm tabular-nums"
-                    value={inputs.qppStartAge}
-                    onChange={(e) =>
-                      updateField(
-                        'qppStartAge',
-                        Math.min(70, Math.max(60, Number(e.target.value) || 65)),
-                      )
-                    }
-                  />
-                </label>
-              </div>
-              <div className="pr-income-row">
-                <label className="pr-field">
-                  <span>{oasLabel} ($/mo)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    className="input input-sm tabular-nums"
-                    value={inputs.oasMonthly}
-                    onChange={(e) => updateField('oasMonthly', Math.max(0, Number(e.target.value) || 0))}
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>Start Age</span>
-                  <input
-                    type="number"
-                    min={65}
-                    max={70}
-                    className="input input-sm tabular-nums"
-                    value={inputs.oasStartAge}
-                    onChange={(e) =>
-                      updateField(
-                        'oasStartAge',
-                        Math.min(70, Math.max(65, Number(e.target.value) || 65)),
-                      )
-                    }
-                  />
-                </label>
-              </div>
-              <div className="pr-pensions-header">
-                <span className="control-label" style={{ marginBottom: 0 }}>
-                  Pensions
-                </span>
-                {totalAdditionalPensionMonthly > 0 ? (
-                  <span className="pr-pension-total tabular-nums">
-                    ${totalAdditionalPensionMonthly.toLocaleString('en-CA', { maximumFractionDigits: 0 })}
-                    /mo total
-                  </span>
-                ) : null}
-                <button
-                  type="button"
-                  className="btn btn-secondary btn-sm"
-                  onClick={() => addPension('employer_db')}
-                >
-                  <Plus size={14} />
-                  <span>Add Pension</span>
-                </button>
-              </div>
-
-              {additionalPensions.length === 0 ? (
-                <div className="pr-pensions-empty">
-                  No extra pensions added. Click <strong>Add Pension</strong> for RREGOP, employer
-                  DB/DC, bridge benefits, annuities, or supplemental CPP/QPP.
-                </div>
-              ) : (
-                <div className="pr-pensions-list">
-                  {additionalPensions.map((pension) => (
-                    <div key={pension.id} className="pr-pension-card">
-                      <div className="pr-pension-card-top">
+                  <div className="pr-buckets-grid">
+                    <div className="pr-field">
+                      <div className="pr-bucket-header">
+                        <label htmlFor="pr-bucket-tfsa">TFSA (tax-free)</label>
+                        <Link
+                          to={buildInvestmentsHref({ tab: 'contribution', accountType: 'tfsa' })}
+                          className="inline-jump-link"
+                          title="Open TFSA in Investments"
+                          aria-label="Open TFSA in Investments"
+                        >
+                          <ArrowUpRight size={11} aria-hidden="true" />
+                        </Link>
+                      </div>
+                      <div className="input-group">
+                        <span className="input-group-addon">$</span>
                         <input
-                          type="text"
-                          className="input input-sm pr-pension-name"
-                          value={pension.name}
-                          placeholder="Pension name"
-                          aria-label="Pension name"
-                          onChange={(e) => updatePension(pension.id, { name: e.target.value })}
+                          id="pr-bucket-tfsa"
+                          type="number"
+                          min={0}
+                          step={5000}
+                          className="input input-sm tabular-nums"
+                          value={inputs.startingBalances.tfsa}
+                          onChange={(e) => updateBucket('tfsa', Number(e.target.value) || 0)}
                         />
-                        <select
-                          className="input input-sm"
-                          value={pension.category}
-                          aria-label="Pension category"
-                          onChange={(e) =>
-                            updatePension(pension.id, {
-                              category: e.target.value as PensionCategory,
-                            })
-                          }
-                        >
-                          {PENSION_CATEGORY_OPTIONS.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          className="pr-pension-remove"
-                          onClick={() => removePension(pension.id)}
-                          aria-label={`Remove ${pension.name || 'pension'}`}
-                          title="Remove pension"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </div>
-                      <div className="pr-pension-row">
-                        <label className="pr-field">
-                          <span>Monthly ($/mo)</span>
-                          <DraftNumberInput
-                            min={0}
-                            step={50}
-                            className="input input-sm tabular-nums"
-                            value={pension.monthlyAmount}
-                            onCommit={(next) =>
-                              updatePension(pension.id, {
-                                monthlyAmount: Math.max(0, next ?? 0),
-                              })
-                            }
-                          />
-                        </label>
-                        <label className="pr-field">
-                          <span>Start Age</span>
-                          <DraftNumberInput
-                            min={45}
-                            max={85}
-                            className="input input-sm tabular-nums"
-                            value={pension.startAge}
-                            onCommit={(next) =>
-                              updatePension(pension.id, {
-                                startAge: next ?? 65,
-                              })
-                            }
-                          />
-                        </label>
-                        <label className="pr-field">
-                          <span>End Age</span>
-                          <DraftNumberInput
-                            min={pension.startAge}
-                            max={105}
-                            placeholder="Lifetime"
-                            allowEmpty
-                            className="input input-sm tabular-nums"
-                            value={pension.endAge}
-                            onCommit={(next) =>
-                              updatePension(pension.id, {
-                                endAge: next,
-                              })
-                            }
-                          />
-                        </label>
-                      </div>
-                      <div className="pr-pension-meta">
-                        <label className="pr-pension-indexed">
-                          <input
-                            type="checkbox"
-                            checked={pension.indexed !== false}
-                            onChange={(e) =>
-                              updatePension(pension.id, { indexed: e.target.checked })
-                            }
-                          />
-                          <span>Indexed to inflation</span>
-                        </label>
                       </div>
                     </div>
-                  ))}
+
+                    <div className="pr-field">
+                      <div className="pr-bucket-header">
+                        <label htmlFor="pr-bucket-rrsp">RRSP / RRIF</label>
+                        <Link
+                          to={buildInvestmentsHref({ tab: 'contribution', accountType: 'rrsp' })}
+                          className="inline-jump-link"
+                          title="Open RRSP in Investments"
+                          aria-label="Open RRSP in Investments"
+                        >
+                          <ArrowUpRight size={11} aria-hidden="true" />
+                        </Link>
+                      </div>
+                      <div className="input-group">
+                        <span className="input-group-addon">$</span>
+                        <input
+                          id="pr-bucket-rrsp"
+                          type="number"
+                          min={0}
+                          step={5000}
+                          className="input input-sm tabular-nums"
+                          value={inputs.startingBalances.rrsp}
+                          onChange={(e) => updateBucket('rrsp', Number(e.target.value) || 0)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pr-field">
+                      <div className="pr-bucket-header">
+                        <label htmlFor="pr-bucket-nonreg">Non-Reg</label>
+                        <Link
+                          to={buildInvestmentsHref()}
+                          className="inline-jump-link"
+                          title="Open Non-Registered holdings in Investments"
+                          aria-label="Open Non-Registered holdings in Investments"
+                        >
+                          <ArrowUpRight size={11} aria-hidden="true" />
+                        </Link>
+                      </div>
+                      <div className="input-group">
+                        <span className="input-group-addon">$</span>
+                        <input
+                          id="pr-bucket-nonreg"
+                          type="number"
+                          min={0}
+                          step={5000}
+                          className="input input-sm tabular-nums"
+                          value={inputs.startingBalances.nonReg}
+                          onChange={(e) => updateBucket('nonReg', Number(e.target.value) || 0)}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="pr-field">
+                      <div className="pr-bucket-header">
+                        <label htmlFor="pr-bucket-cash">Cash</label>
+                        <Link
+                          to={buildBankingHref()}
+                          className="inline-jump-link"
+                          title="Open Banking cash accounts"
+                          aria-label="Open Banking cash accounts"
+                        >
+                          <ArrowUpRight size={11} aria-hidden="true" />
+                        </Link>
+                      </div>
+                      <div className="input-group">
+                        <span className="input-group-addon">$</span>
+                        <input
+                          id="pr-bucket-cash"
+                          type="number"
+                          min={0}
+                          step={1000}
+                          className="input input-sm tabular-nums"
+                          value={inputs.startingBalances.cash}
+                          onChange={(e) => updateBucket('cash', Number(e.target.value) || 0)}
+                        />
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="pr-horizon-grid">
+                    <label className="pr-field">
+                      <span>Retire Age</span>
+                      <input
+                        type="number"
+                        min={30}
+                        max={80}
+                        className="input input-sm tabular-nums"
+                        value={inputs.retirementAge}
+                        onChange={(e) => {
+                          const val = Math.min(80, Math.max(30, Number(e.target.value) || 60));
+                          applyInputsUpdate(
+                            (prev) => ({
+                              ...prev,
+                              retirementAge: val,
+                              planUntilAge: prev.planUntilAge <= val ? val + 25 : prev.planUntilAge,
+                            }),
+                            'retirementAge',
+                          );
+                        }}
+                      />
+                    </label>
+                    <label className="pr-field">
+                      <span>Plan Until</span>
+                      <input
+                        type="number"
+                        min={inputs.retirementAge + 5}
+                        max={105}
+                        className="input input-sm tabular-nums"
+                        value={inputs.planUntilAge}
+                        onChange={(e) =>
+                          updateField(
+                            'planUntilAge',
+                            Math.min(
+                              105,
+                              Math.max(inputs.retirementAge + 5, Number(e.target.value) || 90),
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  </div>
                 </div>
-              )}
+              ) : null}
             </div>
 
-            {/* 4. Withdrawal Order & Province/Tax */}
-            <div className="control-block">
-              <span className="control-label title-with-info">
-                <span>Withdrawal Order (TFSA Always Last)</span>
-                <InfoTooltip
-                  ariaLabel="About withdrawal order"
-                  title="Bucket Withdrawal Order"
-                  description="Decides which account is tapped first after Cash (0% tax) to cover spending shortfalls:"
-                  items={[
-                    {
-                      label: 'RRSP-first',
-                      description:
-                        'Draws RRSP/RRIF first (100% taxable), then Non-Reg. Good for low-income early-retirement years before QPP/OAS start.',
-                    },
-                    {
-                      label: 'Balanced',
-                      description:
-                        'Splits draws 50/50 between RRSP/RRIF and Non-Reg to smooth out tax brackets and avoid OAS clawback.',
-                    },
-                    {
-                      label: 'Non-Reg',
-                      description:
-                        'Draws Non-Reg first (50% capital-gains inclusion), then RRSP/RRIF. Keeps early taxes lower.',
-                    },
-                    {
-                      label: 'TFSA (Last)',
-                      description:
-                        'Included automatically once Cash, RRSP, and Non-Reg run out — 0% tax and 0% OAS clawback impact.',
-                    },
-                  ]}
-                  align="left"
-                />
-              </span>
-              <SegmentedControl
-                size="sm"
-                ariaLabel="Withdrawal order preset"
-                options={WITHDRAWAL_OPTIONS}
-                value={inputs.withdrawalOrder}
-                onChange={(val) => updateField('withdrawalOrder', val)}
-              />
-            </div>
-
-            <div id="pr-tax-model-block" className="control-block">
-              <label className="pr-field">
-                <span>Province / Territory (Tax &amp; Pension)</span>
-                <select
-                  className="select select-sm pr-province-select"
-                  aria-label="Province or territory for post-retirement tax"
-                  value={activeProvince}
-                  onChange={(e) => updateField('province', e.target.value as ProvinceCode)}
-                >
-                  {PROVINCE_OPTIONS.map((prov) => (
-                    <option key={prov.code} value={prov.code}>
-                      {prov.name} ({prov.code})
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <div className="control-header">
-                <span className="control-label title-with-info">
-                  <span>Tax Rate Model</span>
-                  <InfoTooltip
-                    ariaLabel="About tax rate model"
-                    title="Tax Rate Model"
-                    description={
-                      activeProvince === 'QC'
-                        ? "Auto uses 2026 progressive Quebec + Federal income tax brackets (with Quebec's 16.5% federal abatement). Custom applies a single flat effective tax rate you choose."
-                        : `Auto uses 2026 progressive ${activeProvinceName} + Federal income tax brackets. Custom applies a single flat effective tax rate you choose.`
-                    }
-                    align="left"
-                  />
+            {/* 2. Spending & Phases */}
+            <div className="control-block pr-collapsible-section">
+              <button
+                type="button"
+                className="pr-section-toggle"
+                aria-expanded={openSections.spending}
+                onClick={() => toggleSection('spending')}
+              >
+                <span className="pr-section-toggle-left">
+                  {openSections.spending ? (
+                    <ChevronDown size={15} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={15} aria-hidden="true" />
+                  )}
+                  <span className="pr-section-title">2. Spending &amp; Phases</span>
                 </span>
-                <SegmentedControl
-                  size="sm"
-                  ariaLabel="Tax calculation mode"
-                  options={taxModeOptions}
-                  value={inputs.taxMode}
-                  onChange={(val) => updateField('taxMode', val)}
-                />
-              </div>
-              {inputs.taxMode === 'custom_flat' ? (
-                <label className="pr-field">
-                  <span>Custom Effective Tax Rate (%)</span>
+                <span className="text-secondary tabular-nums" style={{ fontSize: '0.8125rem' }}>
+                  ${Math.round(inputs.monthlySpendingCad).toLocaleString('en-CA')}/mo
+                </span>
+              </button>
+
+              {openSections.spending ? (
+                <div className="pr-section-content">
+                  <div className="control-header pr-spending-header">
+                    <label htmlFor="pr-spending" className="control-label pr-spending-label">
+                      Go-Go Monthly Spending
+                    </label>
+                    <div className="input-group control-inline-input control-inline-input--compact">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        id="pr-spending"
+                        type="number"
+                        min={0}
+                        step={100}
+                        className="input input-sm tabular-nums"
+                        value={Math.round(inputs.monthlySpendingCad)}
+                        onChange={(e) =>
+                          updateField('monthlySpendingCad', Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </div>
+                  </div>
                   <input
-                    type="number"
-                    min={0}
-                    max={55}
-                    step={0.5}
-                    className="input input-sm tabular-nums"
-                    value={inputs.customTaxRatePct}
-                    onChange={(e) =>
-                      updateField(
-                        'customTaxRatePct',
-                        Math.min(55, Math.max(0, Number(e.target.value) || 0)),
-                      )
-                    }
+                    type="range"
+                    aria-label="Go-Go Monthly Spending slider"
+                    className="planner-range"
+                    min={1000}
+                    max={15000}
+                    step={100}
+                    value={Math.min(15000, Math.max(1000, inputs.monthlySpendingCad))}
+                    onChange={(e) => updateField('monthlySpendingCad', Number(e.target.value))}
                   />
-                </label>
-              ) : (
-                <p className="text-muted" style={{ fontSize: '0.75rem', lineHeight: 1.4 }}>
-                  Uses 2026 Federal + {activeProvinceName} brackets
-                  {activeProvince === 'QC' ? ' (with 16.5% QC abatement)' : ''}. Non-Reg draws assume{' '}
-                  {inputs.nonRegInclusionPct}% taxable portion; TFSA &amp; Cash are 0% tax.
-                </p>
-              )}
+                  <div className="control-meta-row">
+                    <span>After-tax baseline expenses</span>
+                    <Link to={buildBudgetHref()} className="planner-provenance-link">
+                      Check Budget ↗
+                    </Link>
+                  </div>
+
+                  <div className="pr-phase-grid">
+                    <label className="pr-field">
+                      <span>Slow-Go Age</span>
+                      <input
+                        type="number"
+                        min={inputs.retirementAge + 1}
+                        max={100}
+                        className="input input-sm tabular-nums"
+                        value={inputs.slowGoAge}
+                        onChange={(e) => updateField('slowGoAge', Number(e.target.value) || 75)}
+                      />
+                    </label>
+                    <label className="pr-field">
+                      <span>Slow-Go %</span>
+                      <input
+                        type="number"
+                        min={30}
+                        max={150}
+                        className="input input-sm tabular-nums"
+                        value={inputs.slowGoPct}
+                        onChange={(e) => updateField('slowGoPct', Number(e.target.value) || 85)}
+                      />
+                    </label>
+                    <label className="pr-field">
+                      <span>No-Go Age</span>
+                      <input
+                        type="number"
+                        min={inputs.slowGoAge + 1}
+                        max={105}
+                        className="input input-sm tabular-nums"
+                        value={inputs.noGoAge}
+                        onChange={(e) => updateField('noGoAge', Number(e.target.value) || 85)}
+                      />
+                    </label>
+                    <label className="pr-field">
+                      <span>No-Go %</span>
+                      <input
+                        type="number"
+                        min={30}
+                        max={150}
+                        className="input input-sm tabular-nums"
+                        value={inputs.noGoPct}
+                        onChange={(e) => updateField('noGoPct', Number(e.target.value) || 75)}
+                      />
+                    </label>
+                  </div>
+                  <label className="pr-field">
+                    <span>No-Go Healthcare Add-On (Monthly, Today&apos;s CAD)</span>
+                    <div className="input-group">
+                      <span className="input-group-addon">$</span>
+                      <input
+                        type="number"
+                        min={0}
+                        step={50}
+                        className="input input-sm tabular-nums"
+                        value={inputs.noGoHealthcareMonthly}
+                        onChange={(e) =>
+                          updateField('noGoHealthcareMonthly', Math.max(0, Number(e.target.value) || 0))
+                        }
+                      />
+                    </div>
+                  </label>
+                </div>
+              ) : null}
             </div>
 
-            {/* 5. Horizon, Return, Inflation */}
-            <div className="control-block">
-              <div className="age-inputs-grid age-inputs-grid--3">
-                <label className="pr-field">
-                  <span>Retire Age</span>
-                  <input
-                    type="number"
-                    min={30}
-                    max={80}
-                    className="input input-sm tabular-nums"
-                    value={inputs.retirementAge}
-                    onChange={(e) => {
-                      const val = Math.min(80, Math.max(30, Number(e.target.value) || 60));
-                      applyInputsUpdate(
-                        (prev) => ({
-                          ...prev,
-                          retirementAge: val,
-                          planUntilAge: prev.planUntilAge <= val ? val + 25 : prev.planUntilAge,
-                        }),
-                        'retirementAge',
-                      );
-                    }}
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>Plan Until</span>
-                  <input
-                    type="number"
-                    min={inputs.retirementAge + 5}
-                    max={105}
-                    className="input input-sm tabular-nums"
-                    value={inputs.planUntilAge}
-                    onChange={(e) =>
-                      updateField(
-                        'planUntilAge',
-                        Math.min(
-                          105,
-                          Math.max(inputs.retirementAge + 5, Number(e.target.value) || 90),
-                        ),
-                      )
-                    }
-                  />
-                </label>
-                <label className="pr-field">
-                  <span>Inflation %</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={10}
-                    step={0.1}
-                    className="input input-sm tabular-nums"
-                    value={inputs.inflationPct}
-                    onChange={(e) =>
-                      updateField(
-                        'inflationPct',
-                        Math.min(10, Math.max(0, Number(e.target.value) || 0)),
-                      )
-                    }
-                  />
-                </label>
-              </div>
+            {/* 3. Income & Pensions */}
+            <div className="control-block pr-collapsible-section">
+              <button
+                type="button"
+                className="pr-section-toggle"
+                aria-expanded={openSections.income}
+                onClick={() => toggleSection('income')}
+              >
+                <span className="pr-section-toggle-left">
+                  {openSections.income ? (
+                    <ChevronDown size={15} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={15} aria-hidden="true" />
+                  )}
+                  <span className="pr-section-title">3. Income &amp; Pensions</span>
+                </span>
+                <span className="text-secondary tabular-nums" style={{ fontSize: '0.8125rem' }}>
+                  $
+                  {Math.round(
+                    inputs.qppMonthly + inputs.oasMonthly + totalAdditionalPensionMonthly,
+                  ).toLocaleString('en-CA')}
+                  /mo
+                </span>
+              </button>
 
-              <div className="control-header">
-                <label htmlFor="pr-return" className="control-label">
-                  Return in Retirement (%)
-                </label>
-                <input
-                  id="pr-return"
-                  type="number"
-                  min={0}
-                  max={12}
-                  step={0.1}
-                  className="input input-sm control-inline-input tabular-nums"
-                  value={inputs.expectedReturnPct}
-                  onChange={(e) =>
-                    updateField(
-                      'expectedReturnPct',
-                      Math.min(12, Math.max(0, Number(e.target.value) || 0)),
-                    )
-                  }
-                />
-              </div>
-              <div className="control-presets-row">
-                {RETURN_PRESETS.map((preset) => (
-                  <button
-                    key={preset.value}
-                    type="button"
-                    className={`preset-pill-btn ${Math.abs(inputs.expectedReturnPct - preset.value) < 0.05 ? 'is-active' : ''}`}
-                    onClick={() => updateField('expectedReturnPct', preset.value)}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
+              {openSections.income ? (
+                <div className="pr-section-content">
+                  <span className="control-label title-with-info">
+                    <span>{activeProvinceName} &amp; Federal Retirement Income</span>
+                    <InfoTooltip
+                      ariaLabel="About provincial and Federal retirement income"
+                      title="Government Pensions"
+                      description="Inflation-indexed monthly benefits entered in today's dollars. Starting earlier reduces the payout; delaying past 65 increases it."
+                      items={[
+                        {
+                          label: pensionLabel,
+                          description:
+                            activeProvince === 'QC'
+                              ? 'Quebec Pension Plan. Can start between 60 and 72.'
+                              : 'Canada Pension Plan. Can start between 60 and 70.',
+                        },
+                        {
+                          label: oasLabel,
+                          description:
+                            'Old Age Security. Starts between 65 and 70; higher taxable income can trigger partial clawback.',
+                        },
+                      ]}
+                      align="left"
+                    />
+                  </span>
+                  <div className="pr-income-block">
+                    <div className="pr-income-row">
+                      <label className="pr-field">
+                        <span>{pensionLabel} ($/mo)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50}
+                          className="input input-sm tabular-nums"
+                          value={inputs.qppMonthly}
+                          onChange={(e) =>
+                            updateField('qppMonthly', Math.max(0, Number(e.target.value) || 0))
+                          }
+                        />
+                      </label>
+                      <label className="pr-field">
+                        <span>Start Age</span>
+                        <input
+                          type="number"
+                          min={60}
+                          max={70}
+                          className="input input-sm tabular-nums"
+                          value={inputs.qppStartAge}
+                          onChange={(e) =>
+                            updateField(
+                              'qppStartAge',
+                              Math.min(70, Math.max(60, Number(e.target.value) || 65)),
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                    <div className="control-presets-row">
+                      <button
+                        type="button"
+                        className={`preset-pill-btn${inputs.qppMonthly === 900 ? ' is-active' : ''}`}
+                        onClick={() => updateField('qppMonthly', 900)}
+                        title="Fill estimated Quebec average QPP/CPP monthly benefit"
+                      >
+                        Est. QC Avg ($900)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="pr-income-block">
+                    <div className="pr-income-row">
+                      <label className="pr-field">
+                        <span>{oasLabel} ($/mo)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          step={50}
+                          className="input input-sm tabular-nums"
+                          value={inputs.oasMonthly}
+                          onChange={(e) =>
+                            updateField('oasMonthly', Math.max(0, Number(e.target.value) || 0))
+                          }
+                        />
+                      </label>
+                      <label className="pr-field">
+                        <span>Start Age</span>
+                        <input
+                          type="number"
+                          min={65}
+                          max={70}
+                          className="input input-sm tabular-nums"
+                          value={inputs.oasStartAge}
+                          onChange={(e) =>
+                            updateField(
+                              'oasStartAge',
+                              Math.min(70, Math.max(65, Number(e.target.value) || 65)),
+                            )
+                          }
+                        />
+                      </label>
+                    </div>
+                    <div className="control-presets-row">
+                      <button
+                        type="button"
+                        className={`preset-pill-btn${inputs.oasMonthly === 720 ? ' is-active' : ''}`}
+                        onClick={() => updateField('oasMonthly', 720)}
+                        title="Fill maximum OAS monthly benefit at age 65"
+                      >
+                        Max OAS ($720)
+                      </button>
+                    </div>
+                  </div>
+                  <div className="pr-pensions-header">
+                    <span className="control-label" style={{ marginBottom: 0 }}>
+                      Pensions
+                    </span>
+                    {totalAdditionalPensionMonthly > 0 ? (
+                      <span className="pr-pension-total tabular-nums">
+                        $
+                        {totalAdditionalPensionMonthly.toLocaleString('en-CA', {
+                          maximumFractionDigits: 0,
+                        })}
+                        /mo total
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      onClick={() => addPension('employer_db')}
+                    >
+                      <Plus size={14} />
+                      <span>Add Pension</span>
+                    </button>
+                  </div>
+
+                  {additionalPensions.length === 0 ? (
+                    <div className="pr-pensions-empty">
+                      No extra pensions added. Click <strong>Add Pension</strong> for RREGOP,
+                      employer DB/DC, bridge benefits, annuities, or supplemental CPP/QPP.
+                    </div>
+                  ) : (
+                    <div className="pr-pensions-list">
+                      {additionalPensions.map((pension) => (
+                        <div key={pension.id} className="pr-pension-card">
+                          <div className="pr-pension-card-top">
+                            <input
+                              type="text"
+                              className="input input-sm pr-pension-name"
+                              value={pension.name}
+                              placeholder="Pension name"
+                              aria-label="Pension name"
+                              onChange={(e) => updatePension(pension.id, { name: e.target.value })}
+                            />
+                            <select
+                              className="input input-sm"
+                              value={pension.category}
+                              aria-label="Pension category"
+                              onChange={(e) =>
+                                updatePension(pension.id, {
+                                  category: e.target.value as PensionCategory,
+                                })
+                              }
+                            >
+                              {PENSION_CATEGORY_OPTIONS.map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="pr-pension-remove"
+                              onClick={() => removePension(pension.id)}
+                              aria-label={`Remove ${pension.name || 'pension'}`}
+                              title="Remove pension"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
+                          <div className="pr-pension-row">
+                            <label className="pr-field">
+                              <span>Monthly ($/mo)</span>
+                              <DraftNumberInput
+                                min={0}
+                                step={50}
+                                className="input input-sm tabular-nums"
+                                value={pension.monthlyAmount}
+                                onCommit={(next) =>
+                                  updatePension(pension.id, {
+                                    monthlyAmount: Math.max(0, next ?? 0),
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="pr-field">
+                              <span>Start Age</span>
+                              <DraftNumberInput
+                                min={45}
+                                max={85}
+                                className="input input-sm tabular-nums"
+                                value={pension.startAge}
+                                onCommit={(next) =>
+                                  updatePension(pension.id, {
+                                    startAge: next ?? 65,
+                                  })
+                                }
+                              />
+                            </label>
+                            <label className="pr-field">
+                              <span>End Age</span>
+                              <DraftNumberInput
+                                min={pension.startAge}
+                                max={105}
+                                placeholder="Lifetime"
+                                allowEmpty
+                                className="input input-sm tabular-nums"
+                                value={pension.endAge}
+                                onCommit={(next) =>
+                                  updatePension(pension.id, {
+                                    endAge: next,
+                                  })
+                                }
+                              />
+                            </label>
+                          </div>
+                          <div className="pr-pension-meta">
+                            <label className="pr-pension-indexed">
+                              <input
+                                type="checkbox"
+                                checked={pension.indexed !== false}
+                                onChange={(e) =>
+                                  updatePension(pension.id, { indexed: e.target.checked })
+                                }
+                              />
+                              <span>Indexed to inflation</span>
+                            </label>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+
+            {/* 4. Tax & Return Assumptions */}
+            <div className="control-block pr-collapsible-section">
+              <button
+                type="button"
+                className="pr-section-toggle"
+                aria-expanded={openSections.tax}
+                onClick={() => toggleSection('tax')}
+              >
+                <span className="pr-section-toggle-left">
+                  {openSections.tax ? (
+                    <ChevronDown size={15} aria-hidden="true" />
+                  ) : (
+                    <ChevronRight size={15} aria-hidden="true" />
+                  )}
+                  <span className="pr-section-title">4. Tax &amp; Return Assumptions</span>
+                </span>
+                <span className="text-secondary tabular-nums" style={{ fontSize: '0.8125rem' }}>
+                  {activeProvince} · {inputs.expectedReturnPct.toFixed(1)}%
+                </span>
+              </button>
+
+              {openSections.tax ? (
+                <div className="pr-section-content">
+                  <span className="control-label title-with-info">
+                    <span>Withdrawal Order (TFSA Always Last)</span>
+                    <InfoTooltip
+                      ariaLabel="About withdrawal order"
+                      title="Bucket Withdrawal Order"
+                      description="Decides which account is tapped first after Cash (0% tax) to cover spending shortfalls:"
+                      items={[
+                        {
+                          label: 'RRSP-first',
+                          description:
+                            'Draws RRSP/RRIF first (100% taxable), then Non-Reg. Good for low-income early-retirement years before QPP/OAS start.',
+                        },
+                        {
+                          label: 'Balanced',
+                          description:
+                            'Splits draws 50/50 between RRSP/RRIF and Non-Reg to smooth out tax brackets and avoid OAS clawback.',
+                        },
+                        {
+                          label: 'Non-Reg',
+                          description:
+                            'Draws Non-Reg first (50% capital-gains inclusion), then RRSP/RRIF. Keeps early taxes lower.',
+                        },
+                        {
+                          label: 'TFSA (Last)',
+                          description:
+                            'Included automatically once Cash, RRSP, and Non-Reg run out — 0% tax and 0% OAS clawback impact.',
+                        },
+                      ]}
+                      align="left"
+                    />
+                  </span>
+                  <SegmentedControl
+                    size="sm"
+                    ariaLabel="Withdrawal order preset"
+                    options={WITHDRAWAL_OPTIONS}
+                    value={inputs.withdrawalOrder}
+                    onChange={(val) => updateField('withdrawalOrder', val)}
+                  />
+
+                  <div id="pr-tax-model-block" className="pr-tax-subblock">
+                    <label className="pr-field">
+                      <span>Province / Territory (Tax &amp; Pension)</span>
+                      <select
+                        className="select select-sm pr-province-select"
+                        aria-label="Province or territory for post-retirement tax"
+                        value={activeProvince}
+                        onChange={(e) => updateField('province', e.target.value as ProvinceCode)}
+                      >
+                        {PROVINCE_OPTIONS.map((prov) => (
+                          <option key={prov.code} value={prov.code}>
+                            {prov.name} ({prov.code})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    <div className="control-header">
+                      <span className="control-label title-with-info">
+                        <span>Tax Rate Model</span>
+                        <InfoTooltip
+                          ariaLabel="About tax rate model"
+                          title="Tax Rate Model"
+                          description={
+                            activeProvince === 'QC'
+                              ? "Auto uses 2026 progressive Quebec + Federal income tax brackets (with Quebec's 16.5% federal abatement). Custom applies a single flat effective tax rate you choose."
+                              : `Auto uses 2026 progressive ${activeProvinceName} + Federal income tax brackets. Custom applies a single flat effective tax rate you choose.`
+                          }
+                          align="left"
+                        />
+                      </span>
+                      <SegmentedControl
+                        size="sm"
+                        ariaLabel="Tax calculation mode"
+                        options={taxModeOptions}
+                        value={inputs.taxMode}
+                        onChange={(val) => updateField('taxMode', val)}
+                      />
+                    </div>
+                    {inputs.taxMode === 'custom_flat' ? (
+                      <label className="pr-field">
+                        <span>Custom Effective Tax Rate (%)</span>
+                        <input
+                          type="number"
+                          min={0}
+                          max={55}
+                          step={0.5}
+                          className="input input-sm tabular-nums"
+                          value={inputs.customTaxRatePct}
+                          onChange={(e) =>
+                            updateField(
+                              'customTaxRatePct',
+                              Math.min(55, Math.max(0, Number(e.target.value) || 0)),
+                            )
+                          }
+                        />
+                      </label>
+                    ) : (
+                      <p className="text-muted" style={{ fontSize: '0.75rem', lineHeight: 1.4 }}>
+                        Uses 2026 Federal + {activeProvinceName} brackets
+                        {activeProvince === 'QC' ? ' (with 16.5% QC abatement)' : ''}. Non-Reg draws
+                        assume {inputs.nonRegInclusionPct}% taxable portion; TFSA &amp; Cash are 0%
+                        tax.
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="control-header">
+                    <label htmlFor="pr-return" className="control-label">
+                      Return in Retirement (%)
+                    </label>
+                    <input
+                      id="pr-return"
+                      type="number"
+                      min={0}
+                      max={12}
+                      step={0.1}
+                      className="input input-sm control-inline-input tabular-nums"
+                      value={inputs.expectedReturnPct}
+                      onChange={(e) =>
+                        updateField(
+                          'expectedReturnPct',
+                          Math.min(12, Math.max(0, Number(e.target.value) || 0)),
+                        )
+                      }
+                    />
+                  </div>
+                  <div className="control-presets-row">
+                    {RETURN_PRESETS.map((preset) => (
+                      <button
+                        key={preset.value}
+                        type="button"
+                        className={`preset-pill-btn ${Math.abs(inputs.expectedReturnPct - preset.value) < 0.05 ? 'is-active' : ''}`}
+                        onClick={() => updateField('expectedReturnPct', preset.value)}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <label className="pr-field">
+                    <span>Inflation %</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      step={0.1}
+                      className="input input-sm tabular-nums"
+                      value={inputs.inflationPct}
+                      onChange={(e) =>
+                        updateField(
+                          'inflationPct',
+                          Math.min(10, Math.max(0, Number(e.target.value) || 0)),
+                        )
+                      }
+                    />
+                  </label>
+                </div>
+              ) : null}
             </div>
           </div>
         </aside>
@@ -2219,9 +2375,24 @@ export function PostRetirementView({
                     ariaLabel="About Portfolio Runway"
                     title="Portfolio Runway"
                     description={`The age your combined buckets reach $0 under your steady expected return. "Age ${inputs.planUntilAge}+" means money lasts through the entire plan horizon.`}
+                    items={[
+                      {
+                        label: 'Formula',
+                        description:
+                          'Ending Balance(y) = Starting Balance(y) × (1 + Return) − Gross Withdrawal(y), where Gross Withdrawal covers After-Tax Spending − Guaranteed Income + Income Taxes.',
+                      },
+                      {
+                        label: 'Spending Shortfall',
+                        description:
+                          'If buckets reach $0 before Plan Until age, any unmet after-tax spending target is tracked as a Spending Shortfall.',
+                      },
+                    ]}
                     align="left"
                   />
                 </span>
+                {!lastsFullPlan ? (
+                  <StatusBadge tone="negative" label="Spending Shortfall" />
+                ) : null}
               </div>
               <div
                 className={`kpi-card-value tabular-nums ${lastsFullPlan ? 'text-positive' : 'text-negative'}`}
@@ -2229,9 +2400,24 @@ export function PostRetirementView({
                 {lastsFullPlan ? `Age ${inputs.planUntilAge}+` : `Age ${result.depletedAge}`}
               </div>
               <div className="kpi-card-meta text-muted">
-                {lastsFullPlan
-                  ? `Covers all ${result.horizonYears} years of retirement`
-                  : `Depletes ${inputs.planUntilAge - (result.depletedAge ?? inputs.planUntilAge)} yrs early`}
+                {lastsFullPlan ? (
+                  `Covers all ${result.horizonYears} years of retirement`
+                ) : (
+                  <>
+                    Depletes {inputs.planUntilAge - (result.depletedAge ?? inputs.planUntilAge)} yrs
+                    early
+                    {shortfallStats.totalShortfallReal > 0 ? (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <span className="text-negative" style={{ fontWeight: 600 }}>
+                          <MoneyText amount={shortfallStats.totalShortfallReal} currency="CAD" compact />{' '}
+                          shortfall ({shortfallStats.shortfallYears} yrs)
+                        </span>
+                      </>
+                    ) : null}
+                  </>
+                )}
               </div>
             </div>
 
@@ -2289,16 +2475,43 @@ export function PostRetirementView({
                   <InfoTooltip
                     ariaLabel="About Year-1 Monthly Draw"
                     title="Year-1 Monthly Draw"
-                    description="Average monthly gross amount withdrawn from your portfolio in the first year of retirement (includes extra pulled to cover income taxes). The draw rate is the annual draw divided by your starting balance."
+                    description="Average monthly gross amount withdrawn from your portfolio in the first year of retirement (includes extra pulled to cover income taxes)."
+                    items={[
+                      {
+                        label: 'Monthly Draw Formula',
+                        description:
+                          'Year-1 Monthly Draw = Year-1 Gross Portfolio Withdrawal ÷ 12.',
+                      },
+                      {
+                        label: 'Initial Draw Rate Formula',
+                        description:
+                          'Initial Draw Rate = (Year-1 Gross Portfolio Withdrawal ÷ Starting Total Buckets) × 100.',
+                      },
+                    ]}
                     align="left"
                   />
                 </span>
+                {(result.rows[0]?.shortfallReal ?? 0) > 1 ? (
+                  <StatusBadge tone="negative" label="Yr-1 Shortfall" />
+                ) : null}
               </div>
               <div className="kpi-card-value tabular-nums">
                 <MoneyText amount={result.yearOneNetMonthlyDraw} currency="CAD" />
               </div>
               <div className="kpi-card-meta text-muted">
                 {formatPct(result.initialDrawRatePct, false, 1)} initial draw rate
+                {(result.rows[0]?.shortfallReal ?? 0) > 1 ? (
+                  <>
+                    {' '}
+                    ·{' '}
+                    <span className="text-negative" style={{ fontWeight: 600 }}>
+                      <MoneyText amount={result.rows[0].shortfallReal} currency="CAD" compact />/yr
+                      shortfall
+                    </span>
+                  </>
+                ) : !lastsFullPlan ? (
+                  ' · Unsustainable horizon'
+                ) : null}
               </div>
             </div>
 
@@ -2306,11 +2519,15 @@ export function PostRetirementView({
               className="kpi-card is-clickable"
               role="button"
               tabIndex={0}
-              onClick={() => flashAndScroll('pr-tax-model-block', 'center')}
+              onClick={() => {
+                setOpenSections((prev) => ({ ...prev, tax: true }));
+                window.setTimeout(() => flashAndScroll('pr-tax-model-block', 'center'), 30);
+              }}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  flashAndScroll('pr-tax-model-block', 'center');
+                  setOpenSections((prev) => ({ ...prev, tax: true }));
+                  window.setTimeout(() => flashAndScroll('pr-tax-model-block', 'center'), 30);
                 }
               }}
               title="Focus Tax Rate & Province selector"
@@ -2325,7 +2542,18 @@ export function PostRetirementView({
                   <InfoTooltip
                     ariaLabel="About average tax rate"
                     title="Average Effective Tax Rate"
-                    description={`Total estimated ${activeProvinceName} + Federal income taxes paid over retirement divided by total taxable income (${pensionShort}, OAS, pensions, and taxable withdrawals). Lifetime tax is shown in today's dollars.`}
+                    description={`Total estimated ${activeProvinceName} + Federal income taxes paid over retirement divided by total taxable income. Lifetime tax is shown in today's dollars.`}
+                    items={[
+                      {
+                        label: 'Formula',
+                        description:
+                          'Avg Tax Rate = (Total Lifetime Taxes ÷ Total Taxable Income) × 100, where Taxable Income = QPP/CPP + OAS + Taxable Pensions + 100% RRSP/RRIF + Non-Reg Taxable Gain.',
+                      },
+                      {
+                        label: 'Tax Split',
+                        description: `Separates Portfolio Tax (from RRSP/RRIF & Non-Reg withdrawals) vs ${pensionShort}/OAS/Pension Tax (from guaranteed income).`,
+                      },
+                    ]}
                     align="right"
                   />
                 </span>
@@ -2343,8 +2571,17 @@ export function PostRetirementView({
                 {formatPct(result.avgEffectiveTaxRatePct, false, 1)}
               </div>
               <div className="kpi-card-meta text-muted">
-                <MoneyText amount={result.totalTaxesPaidReal} currency="CAD" compact /> est. lifetime
-                tax
+                <span>
+                  <MoneyText amount={result.totalTaxesPaidReal} currency="CAD" compact /> est.
+                  lifetime tax
+                </span>
+                {hasTaxSplit ? (
+                  <span className="pr-tax-split">
+                    Portfolio: <MoneyText amount={portfolioTaxesPaidReal} currency="CAD" compact />{' '}
+                    · {pensionShort}/OAS/Pension:{' '}
+                    <MoneyText amount={guaranteedIncomeTaxesPaidReal} currency="CAD" compact />
+                  </span>
+                ) : null}
               </div>
             </div>
           </section>
@@ -2360,11 +2597,14 @@ export function PostRetirementView({
             onScrollToRunway={() => flashAndScroll('pr-runway-card', 'start')}
             onScrollToEndOfSchedule={() => scrollToScheduleAge(lastScheduleAge)}
             onAdjustSpending={() => {
-              const el = document.getElementById('pr-spending');
-              if (el) {
-                el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                el.focus();
-              }
+              setOpenSections((prev) => ({ ...prev, spending: true }));
+              window.setTimeout(() => {
+                const el = document.getElementById('pr-spending');
+                if (el) {
+                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                  el.focus();
+                }
+              }, 30);
             }}
             onReturnToRetirement={onReturnToRetirement}
           />

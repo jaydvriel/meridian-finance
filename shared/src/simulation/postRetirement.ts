@@ -116,10 +116,14 @@ export interface PostRetirementResult {
   pensionLabel: 'QPP (RRQ)' | 'CPP';
   rows: PostRetirementYearRow[];
   depletedAge: number | null;
+  firstShortfallAge: number | null;
+  yearOneShortfallReal: number;
   horizonYears: number;
   yearOneNetMonthlyDraw: number;
   initialDrawRatePct: number;
   totalTaxesPaidReal: number;
+  portfolioTaxesPaidReal: number;
+  guaranteedIncomeTaxesPaidReal: number;
   avgEffectiveTaxRatePct: number;
   endingTotalReal: number;
   endingTotalNominal: number;
@@ -277,7 +281,10 @@ export function runPostRetirementSimulation(
 
   const rows: PostRetirementYearRow[] = [];
   let depletedAge: number | null = null;
+  let firstShortfallAge: number | null = null;
   let totalTaxesPaidReal = 0;
+  let portfolioTaxesPaidReal = 0;
+  let guaranteedIncomeTaxesPaidReal = 0;
   let totalTaxableIncomeReal = 0;
 
   for (let y = 0; y <= horizonYears; y += 1) {
@@ -368,8 +375,17 @@ export function runPostRetirementSimulation(
     if (depletedAge === null && endingTotalReal <= 1) {
       depletedAge = age;
     }
+    if (firstShortfallAge === null && shortfallReal > 1) {
+      firstShortfallAge = age;
+    }
+
+    const guaranteedTaxInfo = computeTaxForIncome(guaranteedIncomeReal, inputs);
+    const guaranteedTaxReal = Math.min(taxInfo.totalTax, guaranteedTaxInfo.totalTax);
+    const portfolioTaxReal = Math.max(0, taxInfo.totalTax - guaranteedTaxReal);
 
     totalTaxesPaidReal += taxInfo.totalTax;
+    guaranteedIncomeTaxesPaidReal += guaranteedTaxReal;
+    portfolioTaxesPaidReal += portfolioTaxReal;
     totalTaxableIncomeReal += taxableIncomeReal;
 
     rows.push({
@@ -415,6 +431,8 @@ export function runPostRetirementSimulation(
   const lastRow = rows[rows.length - 1];
   const startingTotal = sumBuckets(inputs.startingBalances);
   const yearOneNetMonthlyDraw = firstRow ? round2(firstRow.totalDrawReal / 12) : 0;
+  const yearOneShortfallReal =
+    firstRow && firstRow.shortfallReal > 1 ? firstRow.shortfallReal : 0;
   const initialDrawRatePct =
     startingTotal > 0 && firstRow ? round2((firstRow.totalDrawReal / startingTotal) * 100) : 0;
   const avgEffectiveTaxRatePct =
@@ -428,10 +446,14 @@ export function runPostRetirementSimulation(
     pensionLabel,
     rows,
     depletedAge,
+    firstShortfallAge,
+    yearOneShortfallReal,
     horizonYears,
     yearOneNetMonthlyDraw,
     initialDrawRatePct,
     totalTaxesPaidReal: round2(totalTaxesPaidReal),
+    portfolioTaxesPaidReal: round2(portfolioTaxesPaidReal),
+    guaranteedIncomeTaxesPaidReal: round2(guaranteedIncomeTaxesPaidReal),
     avgEffectiveTaxRatePct,
     endingTotalReal: lastRow?.endingTotalReal ?? 0,
     endingTotalNominal: lastRow?.endingTotalNominal ?? 0,
@@ -450,6 +472,8 @@ export interface HouseholdPartnerResultSummary {
   startingTotal: number;
   retirementAge: number;
   totalTaxesPaidReal: number;
+  portfolioTaxesPaidReal: number;
+  guaranteedIncomeTaxesPaidReal: number;
   avgEffectiveTaxRatePct: number;
   endingTotalReal: number;
   endingTotalNominal: number;
@@ -487,6 +511,8 @@ export interface HouseholdPostRetirementResult {
   rows: HouseholdPostRetirementYearRow[];
   combinedStartingTotal: number;
   combinedTaxesPaidReal: number;
+  combinedPortfolioTaxesPaidReal: number;
+  combinedGuaranteedIncomeTaxesPaidReal: number;
   combinedAvgEffectiveTaxRatePct: number;
   combinedEndingTotalReal: number;
   combinedEndingTotalNominal: number;
@@ -511,6 +537,8 @@ export function simulateHouseholdPostRetirement(
       startingTotal: round2(startingTotal),
       retirementAge: p.inputs.retirementAge,
       totalTaxesPaidReal: res.totalTaxesPaidReal,
+      portfolioTaxesPaidReal: res.portfolioTaxesPaidReal,
+      guaranteedIncomeTaxesPaidReal: res.guaranteedIncomeTaxesPaidReal,
       avgEffectiveTaxRatePct: res.avgEffectiveTaxRatePct,
       endingTotalReal: res.endingTotalReal,
       endingTotalNominal: res.endingTotalNominal,
@@ -577,6 +605,12 @@ export function simulateHouseholdPostRetirement(
 
   const combinedStartingTotal = round2(partners.reduce((s, p) => s + p.startingTotal, 0));
   const combinedTaxesPaidReal = round2(partners.reduce((s, p) => s + p.totalTaxesPaidReal, 0));
+  const combinedPortfolioTaxesPaidReal = round2(
+    partners.reduce((s, p) => s + p.portfolioTaxesPaidReal, 0),
+  );
+  const combinedGuaranteedIncomeTaxesPaidReal = round2(
+    partners.reduce((s, p) => s + p.guaranteedIncomeTaxesPaidReal, 0),
+  );
   const combinedEndingTotalReal = round2(partners.reduce((s, p) => s + p.endingTotalReal, 0));
   const combinedEndingTotalNominal = round2(
     partners.reduce((s, p) => s + p.endingTotalNominal, 0),
@@ -593,6 +627,8 @@ export function simulateHouseholdPostRetirement(
     rows,
     combinedStartingTotal,
     combinedTaxesPaidReal,
+    combinedPortfolioTaxesPaidReal,
+    combinedGuaranteedIncomeTaxesPaidReal,
     combinedAvgEffectiveTaxRatePct,
     combinedEndingTotalReal,
     combinedEndingTotalNominal,

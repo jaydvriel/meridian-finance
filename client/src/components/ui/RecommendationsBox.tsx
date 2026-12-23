@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Check, ChevronDown, ChevronUp, RotateCcw, Sparkles } from 'lucide-react';
+import { ArrowRight, Check, ChevronDown, ChevronUp, RotateCcw, Send, Sparkles } from 'lucide-react';
+import type { AdvisorQuestionResponse } from '@shared/types/api';
 import type { Transaction } from '@shared/types/finance';
+import { api } from '../../api/client';
 import { useOptionalApp } from '../../context/AppContext';
 import { StatusBadge, type StatusTone } from './StatusBadge';
 import './RecommendationsBox.css';
@@ -31,7 +33,14 @@ export interface RecommendationsBoxProps {
   items: RecommendationItem[];
   maxVisible?: number;
   storageKey?: string;
+  enableAdvisorQa?: boolean;
 }
+
+const QUICK_ADVISOR_QUESTIONS = [
+  'Should I withdraw RRSP or Non-Reg first?',
+  'Where should I invest my next $5,000?',
+  'Will my retirement portfolio last?',
+];
 
 function priorityToBadgeTone(priority: RecommendationPriority): StatusTone {
   switch (priority) {
@@ -67,6 +76,7 @@ export function RecommendationsBox({
   items,
   maxVisible = 4,
   storageKey,
+  enableAdvisorQa = true,
 }: RecommendationsBoxProps) {
   const app = useOptionalApp();
   const userScope = app?.currentUser?.id ?? 'local';
@@ -76,6 +86,26 @@ export function RecommendationsBox({
 
   const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => loadDismissedIds(resolvedKey));
+  const [advisorQuery, setAdvisorQuery] = useState('');
+  const [advisorLoading, setAdvisorLoading] = useState(false);
+  const [advisorError, setAdvisorError] = useState<string | null>(null);
+  const [advisorResult, setAdvisorResult] = useState<AdvisorQuestionResponse | null>(null);
+
+  const submitAdvisorQuestion = async (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
+    if (!trimmed || advisorLoading) return;
+    setAdvisorQuery(trimmed);
+    setAdvisorLoading(true);
+    setAdvisorError(null);
+    try {
+      const res = await api.system.askAdvisor({ question: trimmed });
+      setAdvisorResult(res);
+    } catch (err) {
+      setAdvisorError(err instanceof Error ? err.message : 'Unable to analyze your situation right now.');
+    } finally {
+      setAdvisorLoading(false);
+    }
+  };
 
   useEffect(() => {
     setDismissedIds(loadDismissedIds(resolvedKey));
@@ -99,7 +129,7 @@ export function RecommendationsBox({
   const visibleItems = remainingItems.slice(0, maxVisible);
   const dismissedInCurrentCount = items.length - remainingItems.length;
 
-  if (items.length === 0) {
+  if (items.length === 0 && !enableAdvisorQa) {
     return null;
   }
 
@@ -164,6 +194,78 @@ export function RecommendationsBox({
           />
         </div>
       </div>
+
+      {enableAdvisorQa ? (
+        <div className="recommendation-qa-panel">
+          <form
+            className="recommendation-qa-form"
+            onSubmit={(e: FormEvent) => {
+              e.preventDefault();
+              void submitAdvisorQuestion(advisorQuery);
+            }}
+          >
+            <input
+              type="text"
+              className="input input-sm recommendation-qa-input"
+              placeholder="Ask a question about your situation (e.g. Should I draw RRSP or Non-Reg first?)…"
+              value={advisorQuery}
+              onChange={(e) => setAdvisorQuery(e.target.value)}
+              disabled={advisorLoading}
+              aria-label="Ask Meridian Advisor about your financial situation"
+            />
+            <button
+              type="submit"
+              className="btn btn-primary btn-sm"
+              disabled={advisorLoading || !advisorQuery.trim()}
+            >
+              <Send size={13} />
+              <span>{advisorLoading ? 'Analyzing…' : 'Analyze'}</span>
+            </button>
+          </form>
+
+          <div className="recommendation-qa-chips">
+            {QUICK_ADVISOR_QUESTIONS.map((q) => (
+              <button
+                key={q}
+                type="button"
+                className="recommendation-qa-chip"
+                onClick={() => void submitAdvisorQuestion(q)}
+                disabled={advisorLoading}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+
+          {advisorError ? (
+            <p className="recommendation-qa-error">{advisorError}</p>
+          ) : null}
+
+          {advisorResult ? (
+            <div className="recommendation-qa-result">
+              <div className="recommendation-qa-answer">{advisorResult.answer}</div>
+              <div className="recommendation-qa-context">{advisorResult.contextSummary}</div>
+              <div className="recommendation-qa-recs">
+                {advisorResult.recommendations.map((rec, idx) => (
+                  <div key={`${rec.title}-${idx}`} className="recommendation-qa-rec-item">
+                    <div className="recommendation-qa-rec-head">
+                      <StatusBadge tone={priorityToBadgeTone(rec.priority)} label={rec.priority} />
+                      <strong>{rec.title}</strong>
+                    </div>
+                    <p>{rec.detail}</p>
+                    {rec.actionLabel && rec.actionTo ? (
+                      <Link to={rec.actionTo} className="btn btn-ghost btn-sm recommendation-action">
+                        <span>{rec.actionLabel}</span>
+                        <ArrowRight size={13} />
+                      </Link>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {visibleItems.length === 0 ? (
         <div className="recommendation-empty-done">
