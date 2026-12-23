@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 
 export interface ModalProps {
@@ -81,7 +82,7 @@ export function Modal({
 
   if (!rendered) return null;
 
-  return (
+  const modalContent = (
     <div
       className={`modal-backdrop${closing ? ' is-closing' : ''}`}
       role="presentation"
@@ -121,4 +122,8 @@ export function Modal({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined'
+    ? createPortal(modalContent, document.body)
+    : modalContent;
 }

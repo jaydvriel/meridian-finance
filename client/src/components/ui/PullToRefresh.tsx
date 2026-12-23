@@ -220,7 +220,6 @@ export function PullToRefresh({
                 transition: refreshing ? 'transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1)' : 'none',
               }
             : {
-                transform: 'translate3d(0, 0, 0)',
                 transition: 'transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1)',
               }
         }
