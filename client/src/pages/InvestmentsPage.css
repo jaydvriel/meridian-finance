@@ -143,12 +143,31 @@
 
 .allocation-tabs-wrap {
   width: 100%;
+  max-width: 100%;
+  min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.allocation-tabs-wrap::-webkit-scrollbar {
+  display: none;
 }
 
 .allocation-tabs-wrap .segmented-control {
+  display: flex;
   width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
   justify-content: space-between;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.allocation-tabs-wrap .segmented-control::-webkit-scrollbar {
+  display: none;
 }
 
 .allocation-tabs-wrap .segmented-option {
@@ -156,6 +175,33 @@
   white-space: nowrap;
   padding-left: 8px;
   padding-right: 8px;
+}
+
+@media (max-width: 768px) {
+  .allocation-tabs-wrap .segmented-control {
+    padding: 3px;
+    gap: 2px;
+  }
+
+  .allocation-tabs-wrap .segmented-option {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 26px;
+    padding: 0 6px;
+    font-size: 0.75rem;
+  }
+}
+
+@media (max-width: 420px) {
+  .allocation-tabs-wrap .segmented-control {
+    padding: 2px;
+    gap: 1px;
+  }
+
+  .allocation-tabs-wrap .segmented-option {
+    padding: 0 4px;
+    font-size: 0.7rem;
+  }
 }
 
 .allocation-header-row {
