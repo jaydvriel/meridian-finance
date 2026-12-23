@@ -283,7 +283,7 @@ describe('Cloud Auth, Bootstrap, Rate Limiting, and Security Headers', () => {
       expect(apiRes.headers['x-content-type-options']).toBe('nosniff');
       expect(apiRes.headers['x-frame-options']).toBe('DENY');
       expect(apiRes.headers['referrer-policy']).toBe('strict-origin-when-cross-origin');
-      expect(apiRes.headers['permissions-policy']).toBe('camera=(), microphone=(), geolocation=()');
+      expect(apiRes.headers['permissions-policy']).toBe('camera=(), microphone=(self), geolocation=()');
       expect(apiRes.headers['strict-transport-security']).toBe(
         'max-age=31536000; includeSubDomains',
       );

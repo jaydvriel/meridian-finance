@@ -162,12 +162,43 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
     setVoiceListening(false);
   }, []);
 
-  const startListening = useCallback(() => {
+  const startListening = useCallback(async (fromUserGesture = false) => {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) return;
 
     stopListening();
     setVoiceError(null);
+
+    if (!fromUserGesture && typeof navigator !== 'undefined' && navigator.permissions?.query) {
+      try {
+        const perm = await navigator.permissions.query({
+          name: 'microphone' as PermissionName,
+        });
+        if (perm.state === 'prompt') {
+          setVoiceError('Click mic once to allow');
+          return;
+        }
+        if (perm.state === 'denied') {
+          setVoiceError('Microphone access blocked');
+          return;
+        }
+      } catch {
+        // Permissions API may not support 'microphone' in all browsers; proceed
+      }
+    }
+
+    if (fromUserGesture && typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        for (const track of stream.getTracks()) {
+          track.stop();
+        }
+      } catch {
+        setVoiceError('Microphone access blocked');
+        setVoiceListening(false);
+        return;
+      }
+    }
 
     try {
       const rec = new Ctor();
@@ -764,7 +795,7 @@ export function FeatureQuickFinder({ open, onClose }: FeatureQuickFinderProps) {
               <button
                 type="button"
                 className={`qf-mic-btn${voiceListening ? ' is-listening' : ''}`}
-                onClick={() => (voiceListening ? stopListening() : startListening())}
+                onClick={() => (voiceListening ? stopListening() : void startListening(true))}
                 aria-label={voiceListening ? 'Stop voice search' : 'Start voice search'}
                 aria-pressed={voiceListening}
                 title={
