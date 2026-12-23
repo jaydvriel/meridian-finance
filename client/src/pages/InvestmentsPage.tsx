@@ -8,7 +8,7 @@ import {
   type CSSProperties,
   type FormEvent,
 } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Area,
   AreaChart,
@@ -90,6 +90,7 @@ import {
 } from '../components/ui';
 import { CanadianTaxCard } from '../components/CanadianTaxCard';
 import { AllocationDonut } from '../components/investments/AllocationDonut';
+import { PortfolioSummaryCard } from '../components/investments/PortfolioSummaryCard';
 import { useApp } from '../context/AppContext';
 import { resolveInstitutionLinks } from '../utils/institutions';
 import {
@@ -483,6 +484,7 @@ function DividendTooltip({
 }
 
 export function InvestmentsPage() {
+  const navigate = useNavigate();
   const { workspace, refreshKey, fhsaEligible, province, refreshAll, bumpRefresh, notify } =
     useApp();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -939,35 +941,24 @@ export function InvestmentsPage() {
     const topLosers = movers
       .filter((m) => m.dayChangeCad < -0.005)
       .sort((a, b) => a.dayChangeCad - b.dayChangeCad);
+    const topMoversByDollar = [...movers]
+      .filter((m) => Math.abs(m.dayChangeCad) > 0.005)
+      .sort((a, b) => Math.abs(b.dayChangeCad) - Math.abs(a.dayChangeCad))
+      .slice(0, 6);
+    const topMoversByPct = [...movers]
+      .filter((m) => Math.abs(m.dayChangePct) > 0.0005)
+      .sort((a, b) => Math.abs(b.dayChangePct) - Math.abs(a.dayChangePct))
+      .slice(0, 6);
 
     return {
       topGainer: topGainers[0] ?? null,
       topDrag: topLosers[0] ?? null,
       topGainers,
       topLosers,
+      topMoversByDollar,
+      topMoversByPct,
     };
   }, [data]);
-
-  const [openMoverMenu, setOpenMoverMenu] = useState<'gainers' | 'losers' | null>(null);
-  const moverStripRef = useRef<HTMLElement | null>(null);
-
-  useEffect(() => {
-    if (!openMoverMenu) return;
-    const handlePointerDown = (e: PointerEvent) => {
-      if (moverStripRef.current && !moverStripRef.current.contains(e.target as Node)) {
-        setOpenMoverMenu(null);
-      }
-    };
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenMoverMenu(null);
-    };
-    document.addEventListener('pointerdown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('pointerdown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [openMoverMenu]);
 
   const dividendSummary = useMemo(() => {
     if (!data) return null;
@@ -2463,262 +2454,21 @@ export function InvestmentsPage() {
         </div>
       ) : data ? (
         <>
-          {/* Today's Portfolio Change Strip */}
-          <section
-            ref={moverStripRef}
-            className="portfolio-insights-strip"
-            aria-label="Today's portfolio change"
-          >
-            <div
-              className="insight-pill-card insight-pill-link"
-              role="button"
-              tabIndex={0}
-              onClick={() => {
-                setHoldingsSort({ key: 'dayChangeCad', dir: 'desc' });
-                scrollAndFlash('holdings-section');
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  setHoldingsSort({ key: 'dayChangeCad', dir: 'desc' });
-                  scrollAndFlash('holdings-section');
-                }
-              }}
-              title="Sort holdings by today's dollar change"
-            >
-              <span className="insight-label">Today&apos;s Change</span>
-              <span className="insight-value tabular-nums">
-                <MoneyText amount={data.dayChangeCad} currency="CAD" signed colorize />
-                <span
-                  className={`insight-sub-delta ${
-                    data.dayChangePct > 0
-                      ? 'text-positive'
-                      : data.dayChangePct < 0
-                        ? 'text-negative'
-                        : 'text-muted'
-                  }`}
-                >
-                  ({formatPct(data.dayChangePct, true, 2)})
-                </span>
-              </span>
-            </div>
-
-            <div
-              className="insight-pill-card insight-pill-link"
-              role="button"
-              tabIndex={0}
-              onClick={() => scrollAndFlash('holdings-section')}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') {
-                  e.preventDefault();
-                  scrollAndFlash('holdings-section');
-                }
-              }}
-              title="Jump to holdings & cash ledger"
-            >
-              <div className="row-between">
-                <span className="insight-label">Portfolio Value</span>
-                <Link
-                  to={buildAccountsHref({ tab: 'accounts', class: 'investment' })}
-                  className="inline-jump-link"
-                  data-no-blur-gate="true"
-                  onClick={(e) => e.stopPropagation()}
-                  title="Manage investment accounts"
-                >
-                  Accounts ↗
-                </Link>
-              </div>
-              <span className="insight-value tabular-nums">
-                <MoneyText amount={data.totalPortfolioCad} currency="CAD" />
-              </span>
-            </div>
-
-            {todaySummary?.topGainer ? (
-              <div
-                className={`insight-mover-wrap${openMoverMenu === 'gainers' ? ' is-open' : ''}`}
-                onMouseEnter={() => {
-                  if (window.matchMedia?.('(hover: hover)').matches) {
-                    setOpenMoverMenu('gainers');
-                  }
-                }}
-                onMouseLeave={() => {
-                  if (window.matchMedia?.('(hover: hover)').matches) {
-                    setOpenMoverMenu((cur) => (cur === 'gainers' ? null : cur));
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  className="insight-pill-card insight-pill-link insight-mover-trigger"
-                  aria-expanded={openMoverMenu === 'gainers'}
-                  aria-haspopup="menu"
-                  onClick={() =>
-                    setOpenMoverMenu((cur) => (cur === 'gainers' ? null : 'gainers'))
-                  }
-                >
-                  <span className="row-between">
-                    <span className="insight-label">Top Gainer Today</span>
-                    <ChevronDown
-                      size={14}
-                      className="insight-mover-chevron"
-                      aria-hidden="true"
-                    />
-                  </span>
-                  <span className="insight-value tabular-nums">
-                    <span>{todaySummary.topGainer.symbol}</span>
-                    <span className="is-gain">
-                      <MoneyText
-                        amount={todaySummary.topGainer.dayChangeCad}
-                        currency="CAD"
-                        signed
-                      />
-                    </span>
-                    <span className="insight-sub-delta is-gain">
-                      ({formatPct(todaySummary.topGainer.dayChangePct, true, 1)})
-                    </span>
-                  </span>
-                </button>
-
-                {openMoverMenu === 'gainers' ? (
-                  <div className="insight-mover-menu" role="menu" aria-label="Top gainers today">
-                    <div className="insight-mover-menu-head">
-                      <span>Top Gainers Today ({todaySummary.topGainers.length})</span>
-                      <button
-                        type="button"
-                        className="insight-mover-close"
-                        aria-label="Close top gainers"
-                        onClick={() => setOpenMoverMenu(null)}
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                    <div className="insight-mover-list">
-                      {todaySummary.topGainers.map((m, idx) => (
-                        <Link
-                          key={m.symbol}
-                          to={buildStocksHref({ symbol: m.symbol, range: '1D' })}
-                          className="insight-mover-row"
-                          role="menuitem"
-                          onClick={() => setOpenMoverMenu(null)}
-                        >
-                          <span className="insight-mover-sym">
-                            <span className="insight-mover-rank">{idx + 1}.</span>
-                            <span>{m.symbol}</span>
-                          </span>
-                          <span className="insight-mover-nums tabular-nums is-gain">
-                            <MoneyText amount={m.dayChangeCad} currency="CAD" signed />
-                            <span className="insight-mover-pct">
-                              ({formatPct(m.dayChangePct, true, 1)})
-                            </span>
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="insight-pill-card">
-                <span className="insight-label">Top Gainer Today</span>
-                <span className="insight-value text-muted">—</span>
-              </div>
-            )}
-
-            {todaySummary?.topDrag ? (
-              <div
-                className={`insight-mover-wrap${openMoverMenu === 'losers' ? ' is-open' : ''}`}
-                onMouseEnter={() => {
-                  if (window.matchMedia?.('(hover: hover)').matches) {
-                    setOpenMoverMenu('losers');
-                  }
-                }}
-                onMouseLeave={() => {
-                  if (window.matchMedia?.('(hover: hover)').matches) {
-                    setOpenMoverMenu((cur) => (cur === 'losers' ? null : cur));
-                  }
-                }}
-              >
-                <button
-                  type="button"
-                  className="insight-pill-card insight-pill-link insight-mover-trigger"
-                  aria-expanded={openMoverMenu === 'losers'}
-                  aria-haspopup="menu"
-                  onClick={() =>
-                    setOpenMoverMenu((cur) => (cur === 'losers' ? null : 'losers'))
-                  }
-                >
-                  <span className="row-between">
-                    <span className="insight-label">Biggest Drag Today</span>
-                    <ChevronDown
-                      size={14}
-                      className="insight-mover-chevron"
-                      aria-hidden="true"
-                    />
-                  </span>
-                  <span className="insight-value tabular-nums">
-                    <span>{todaySummary.topDrag.symbol}</span>
-                    <span className="is-loss">
-                      <MoneyText
-                        amount={todaySummary.topDrag.dayChangeCad}
-                        currency="CAD"
-                        signed
-                      />
-                    </span>
-                    <span className="insight-sub-delta is-loss">
-                      ({formatPct(todaySummary.topDrag.dayChangePct, true, 1)})
-                    </span>
-                  </span>
-                </button>
-
-                {openMoverMenu === 'losers' ? (
-                  <div
-                    className="insight-mover-menu insight-mover-menu--right"
-                    role="menu"
-                    aria-label="Top losers today"
-                  >
-                    <div className="insight-mover-menu-head">
-                      <span>Top Losers Today ({todaySummary.topLosers.length})</span>
-                      <button
-                        type="button"
-                        className="insight-mover-close"
-                        aria-label="Close top losers"
-                        onClick={() => setOpenMoverMenu(null)}
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                    <div className="insight-mover-list">
-                      {todaySummary.topLosers.map((m, idx) => (
-                        <Link
-                          key={m.symbol}
-                          to={buildStocksHref({ symbol: m.symbol, range: '1D' })}
-                          className="insight-mover-row"
-                          role="menuitem"
-                          onClick={() => setOpenMoverMenu(null)}
-                        >
-                          <span className="insight-mover-sym">
-                            <span className="insight-mover-rank">{idx + 1}.</span>
-                            <span>{m.symbol}</span>
-                          </span>
-                          <span className="insight-mover-nums tabular-nums is-loss">
-                            <MoneyText amount={m.dayChangeCad} currency="CAD" signed />
-                            <span className="insight-mover-pct">
-                              ({formatPct(m.dayChangePct, true, 1)})
-                            </span>
-                          </span>
-                        </Link>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
-            ) : (
-              <div className="insight-pill-card">
-                <span className="insight-label">Biggest Drag Today</span>
-                <span className="insight-value text-muted">—</span>
-              </div>
-            )}
-          </section>
+          {/* Portfolio Summary & Top Movers */}
+          <PortfolioSummaryCard
+            totalValue={data.totalPortfolioCad}
+            dayChange={data.dayChangeCad}
+            dayChangePct={data.dayChangePct}
+            currency="CAD"
+            topMoversByDollar={todaySummary?.topMoversByDollar ?? []}
+            topMoversByPct={todaySummary?.topMoversByPct ?? []}
+            onSelectSymbol={(symbol) => navigate(buildStocksHref({ symbol, range: '1D' }))}
+            onClickTotal={() => scrollAndFlash('holdings-section')}
+            onClickDayChange={() => {
+              setHoldingsSort({ key: 'dayChangeCad', dir: 'desc' });
+              scrollAndFlash('holdings-section');
+            }}
+          />
 
           {/* Performance Chart & Multi-Angle Allocation */}
           <section className="investments-top-grid">
