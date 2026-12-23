@@ -845,6 +845,45 @@ describe('Connectors (Plaid, SnapTrade, Market Data, Connections Router)', () =>
     const offline = await refreshMarketQuotesAndBenchmarks(db, 'demo');
     expect(offline.fxRate).toBe(1.3912);
     expect(offline.updatedQuotes.length).toBeGreaterThan(0);
+
+    // 4. Intraday quote before today's daily bar appears must use yesterday's close (not 2 days ago)
+    const dec21 = Math.floor(Date.UTC(2026, 11, 21, 21, 0, 0) / 1000);
+    const dec22 = Math.floor(Date.UTC(2026, 11, 22, 21, 0, 0) / 1000);
+    const dec23Intraday = Math.floor(Date.UTC(2026, 11, 23, 15, 26, 0) / 1000);
+    globalThis.fetch = vi.fn(async (url: string | URL | Request) => {
+      const s = String(url);
+      if (s.includes('query1.finance.yahoo.com')) {
+        return new Response(
+          JSON.stringify({
+            chart: {
+              result: [
+                {
+                  meta: {
+                    currency: 'USD',
+                    regularMarketPrice: 725.44,
+                    regularMarketTime: dec23Intraday,
+                    gmtoffset: -18000,
+                    chartPreviousClose: 500.0,
+                    shortName: 'Test Index',
+                  },
+                  timestamp: [dec21, dec22],
+                  indicators: {
+                    quote: [{ close: [653.24, 718.76] }],
+                  },
+                },
+              ],
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+
+    const intradayRefreshed = await refreshMarketQuotesAndBenchmarks(db, 'demo');
+    const intradayGspc = intradayRefreshed.updatedQuotes.find((q) => q.symbol === '^GSPC');
+    expect(intradayGspc?.previousClose).toBe(718.76);
+    expect(intradayGspc?.changePct).toBeCloseTo(((725.44 - 718.76) / 718.76) * 100, 2);
   });
 
   it('serves all /api/connections REST endpoints and preserves accounts when deleting a connection', async () => {

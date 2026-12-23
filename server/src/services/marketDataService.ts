@@ -155,9 +155,11 @@ interface YahooChartResponse {
         symbol?: string;
         currency?: string;
         regularMarketPrice?: number;
+        regularMarketTime?: number;
         regularMarketPreviousClose?: number;
         chartPreviousClose?: number;
         previousClose?: number;
+        gmtoffset?: number;
         shortName?: string;
         longName?: string;
       };
@@ -172,6 +174,14 @@ interface YahooChartResponse {
       };
     }>;
   };
+}
+
+function toExchangeDate(unixSeconds: number, gmtOffsetSeconds?: number): string {
+  const offset =
+    typeof gmtOffsetSeconds === 'number' && Number.isFinite(gmtOffsetSeconds)
+      ? gmtOffsetSeconds
+      : 0;
+  return new Date((unixSeconds + offset) * 1000).toISOString().slice(0, 10);
 }
 
 function inferAssetType(symbol: string, assetClass?: string): 'etf' | 'equity' | 'fx' | 'index' {
@@ -313,7 +323,7 @@ export async function refreshMarketQuotesAndBenchmarks(
         const ts = timestamps[i];
         const c = closes[i];
         if (typeof ts === 'number' && typeof c === 'number' && Number.isFinite(c) && c > 0) {
-          const date = new Date(ts * 1000).toISOString().slice(0, 10);
+          const date = toExchangeDate(ts, meta.gmtoffset);
           validCloses.push({ date, close: round2(c) });
         }
       }
@@ -328,8 +338,31 @@ export async function refreshMarketQuotesAndBenchmarks(
       if (!Number.isFinite(rawPrice) || rawPrice <= 0) continue;
 
       const price = round2(rawPrice);
+      const marketDate =
+        typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime)
+          ? toExchangeDate(meta.regularMarketTime, meta.gmtoffset)
+          : null;
+
+      // On range=1y Yahoo chart responses, regularMarketPreviousClose / previousClose are often
+      // omitted, and validCloses may NOT include today's intraday bar yet — so blindly taking
+      // validCloses[length - 2] yields the close from TWO sessions ago (yesterday + today gains).
+      // Pick the latest daily bar strictly BEFORE marketDate when available.
+      let priorSessionClose: number | null = null;
+      if (marketDate && validCloses.length > 0) {
+        for (let i = validCloses.length - 1; i >= 0; i -= 1) {
+          if (validCloses[i].date < marketDate) {
+            priorSessionClose = validCloses[i].close;
+            break;
+          }
+        }
+      }
+
       const fallbackPrev =
-        validCloses.length >= 2 ? validCloses[validCloses.length - 2].close : price;
+        priorSessionClose !== null
+          ? priorSessionClose
+          : validCloses.length >= 2
+            ? validCloses[validCloses.length - 2].close
+            : price;
       // Note: On range=1y charts, Yahoo's meta.chartPreviousClose is the close from 1 year ago,
       // NOT yesterday's close. Prefer regularMarketPreviousClose / previousClose / prior daily bar.
       const rawPrev =
