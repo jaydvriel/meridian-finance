@@ -473,7 +473,7 @@ export function PlannerPage() {
           if (urlHorizonRef.current && Number.isFinite(horizonVal)) {
             nextInputs = {
               ...nextInputs,
-              horizonYears: Math.min(40, Math.max(5, Math.round(horizonVal))),
+              horizonYears: Math.min(40, Math.max(1, Math.round(horizonVal))),
             };
           }
           const extraDebtVal = Number(urlExtraDebtRef.current);
@@ -683,7 +683,7 @@ export function PlannerPage() {
     if (urlHorizonParam) {
       const h = Number(urlHorizonParam);
       if (Number.isFinite(h)) {
-        const clamped = Math.min(40, Math.max(5, Math.round(h)));
+        const clamped = Math.min(40, Math.max(1, Math.round(h)));
         if (clamped !== inputs.horizonYears) {
           setInputs((prev) => (prev ? { ...prev, horizonYears: clamped } : prev));
         }
@@ -2134,7 +2134,7 @@ export function PlannerPage() {
                       <input
                         id="ctrl-horizon"
                         type="number"
-                        min={5}
+                        min={1}
                         max={40}
                         step={1}
                         className="input input-sm"
@@ -2142,7 +2142,7 @@ export function PlannerPage() {
                         onChange={(e) =>
                           updateInput(
                             'horizonYears',
-                            Math.min(40, Math.max(5, Math.round(Number(e.target.value) || 5))),
+                            Math.min(40, Math.max(1, Math.round(Number(e.target.value) || 1))),
                           )
                         }
                       />
@@ -2153,14 +2153,14 @@ export function PlannerPage() {
                     type="range"
                     aria-label="Time Horizon slider"
                     className="planner-range"
-                    min={5}
+                    min={1}
                     max={40}
                     step={1}
                     value={inputs.horizonYears}
                     onChange={(e) => updateInput('horizonYears', Number(e.target.value))}
                   />
                   <div className="control-meta-row">
-                    <span>5 yrs</span>
+                    <span>1 yr</span>
                     <span>
                       Target year: {startCalendarYear + inputs.horizonYears}
                       {inputs.currentAge ? ` (Age ${inputs.currentAge + inputs.horizonYears})` : ''}
@@ -2357,6 +2357,62 @@ export function PlannerPage() {
                     </div>
                   </div>
                 </div>
+
+                {/* 9. Time to Retirement */}
+                {(() => {
+                  const baseAge = inputs.currentAge ?? 31;
+                  const targetAge = inputs.retirementAge ?? 60;
+                  const yearsToRetire = Math.min(40, Math.max(1, Math.round(targetAge - baseAge)));
+                  const applyYearsToRetire = (rawYears: number) => {
+                    const clamped = Math.min(40, Math.max(1, Math.round(rawYears || 1)));
+                    updateInput('retirementAge', Math.min(100, baseAge + clamped));
+                    updateInput('horizonYears', clamped);
+                  };
+                  return (
+                    <div className="control-block">
+                      <div className="control-header">
+                        <label htmlFor="ctrl-time-to-retire" className="control-label title-with-info">
+                          <span>Time to Retirement</span>
+                          <InfoTooltip
+                            ariaLabel="About Time to Retirement"
+                            title="Time to Retirement"
+                            description="Years remaining until retirement. Adjusting this updates Target Retire Age and sets the projection horizon so Post-Retirement uses this exact timeline."
+                          />
+                        </label>
+                        <div className="input-group control-inline-input control-inline-input--narrow">
+                          <input
+                            id="ctrl-time-to-retire"
+                            type="number"
+                            min={1}
+                            max={40}
+                            step={1}
+                            className="input input-sm tabular-nums"
+                            value={yearsToRetire}
+                            onChange={(e) => applyYearsToRetire(Number(e.target.value))}
+                          />
+                          <span className="input-group-addon">yrs</span>
+                        </div>
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Time to Retirement slider"
+                        className="planner-range"
+                        min={1}
+                        max={40}
+                        step={1}
+                        value={yearsToRetire}
+                        onChange={(e) => applyYearsToRetire(Number(e.target.value))}
+                      />
+                      <div className="control-meta-row">
+                        <span>1 yr</span>
+                        <span>
+                          Retires {startCalendarYear + yearsToRetire} (Age {baseAge + yearsToRetire})
+                        </span>
+                        <span>40 yrs</span>
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             </aside>
 
@@ -2386,9 +2442,9 @@ export function PlannerPage() {
                       inputs.currentAge != null &&
                       inputs.retirementAge != null &&
                       inputs.retirementAge > inputs.currentAge
-                        ? Math.min(40, Math.max(5, Math.round(inputs.retirementAge - inputs.currentAge)))
+                        ? Math.min(40, Math.max(1, Math.round(inputs.retirementAge - inputs.currentAge)))
                         : null;
-                    const presetValues = [5, 10, 15, 20, 30, 40];
+                    const presetValues = [1, 5, 10, 15, 20, 30, 40];
                     const options: Array<SegmentedOption<string>> = presetValues.map((y) => ({
                       value: String(y),
                       label: `${y}Y`,
@@ -2417,7 +2473,7 @@ export function PlannerPage() {
                               ? Number(next.slice('retire:'.length))
                               : Number(next);
                             if (Number.isFinite(years)) {
-                              updateInput('horizonYears', Math.min(40, Math.max(5, years)));
+                              updateInput('horizonYears', Math.min(40, Math.max(1, years)));
                             }
                           }}
                         />
