@@ -84,6 +84,7 @@ import type {
   DriveBackupRunResponse,
   DriveBackupStatusResponse,
   HouseholdCategorySummary,
+  HouseholdGroupInfo,
   HouseholdMemberSummary,
   HouseholdSummaryResponse,
   LogoutResponse,
@@ -263,15 +264,20 @@ function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): 
            u.recovery_email,
            u.is_admin,
            u.household_opt_in,
+           u.household_id,
+           h.name AS household_name,
            u.created_at,
            EXISTS(SELECT 1 FROM passkeys p WHERE p.user_id = u.id) AS has_passkey
          FROM users u
+         LEFT JOIN households h ON h.id = u.household_id
          ORDER BY u.created_at ASC, LOWER(u.username) ASC`,
       )
       .all() as Record<string, unknown>[],
   ).map((r) => {
     const id = String(r.id);
     const canSeeRecovery = Boolean(viewer && (viewer.isAdmin || viewer.id === id));
+    const householdId = r.household_id ? String(r.household_id) : null;
+    const householdName = r.household_name ? String(r.household_name) : null;
     return {
       id,
       username: String(r.username),
@@ -284,7 +290,9 @@ function listUserProfiles(db: DatabaseSync, viewer?: AuthenticatedUser | null): 
         : {}),
       isAdmin: Boolean(r.is_admin),
       hasPasskey: Boolean(r.has_passkey),
-      householdOptIn: Boolean(r.household_opt_in),
+      householdOptIn: Boolean(householdId || r.household_opt_in),
+      householdId,
+      householdName,
       createdAt: String(r.created_at),
     };
   });
@@ -1658,6 +1666,38 @@ export function createSystemRouter(db: DatabaseSync): Router {
     res.json(response);
   });
 
+  const generateHouseholdInviteCode = (): string => {
+    const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    for (let attempt = 0; attempt < 16; attempt++) {
+      const bytes = crypto.randomBytes(8);
+      let raw = '';
+      for (let i = 0; i < 8; i++) {
+        raw += alphabet[bytes[i] % alphabet.length];
+      }
+      const code = `${raw.slice(0, 4)}-${raw.slice(4)}`;
+      const exists = db
+        .prepare(`SELECT 1 FROM households WHERE UPPER(invite_code) = UPPER(?)`)
+        .get(code);
+      if (!exists) return code;
+    }
+    return crypto.randomBytes(4).toString('hex').toUpperCase();
+  };
+
+  const ensureDefaultHousehold = (now: string): string => {
+    const existing = normalizeRow<{ id: string }>(
+      db.prepare(`SELECT id FROM households WHERE id = 'hh-default'`).get() as
+        | Record<string, unknown>
+        | undefined,
+    );
+    if (existing?.id) return existing.id;
+    const code = generateHouseholdInviteCode();
+    db.prepare(
+      `INSERT INTO households (id, name, invite_code, created_by_user_id, created_at, updated_at)
+       VALUES ('hh-default', 'Shared Household', ?, NULL, ?, ?)`,
+    ).run(code, now, now);
+    return 'hh-default';
+  };
+
   router.patch('/household/opt-in', (req, res) => {
     if (isDemoGuestSession(req)) {
       throw new HttpError(
@@ -1671,12 +1711,242 @@ export function createSystemRouter(db: DatabaseSync): Router {
       throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to update household sharing.');
     }
     const body = z.object({ optedIn: z.boolean() }).parse(req.body);
-    db.prepare(`UPDATE users SET household_opt_in = ?, updated_at = ? WHERE id = ?`).run(
-      body.optedIn ? 1 : 0,
-      new Date().toISOString(),
-      user.id,
+    const now = new Date().toISOString();
+    if (body.optedIn) {
+      const selfRow = normalizeRow<{ household_id: string | null }>(
+        db.prepare(`SELECT household_id FROM users WHERE id = ?`).get(user.id) as
+          | Record<string, unknown>
+          | undefined,
+      );
+      const householdId = selfRow?.household_id || ensureDefaultHousehold(now);
+      db.prepare(
+        `UPDATE users SET household_id = ?, household_opt_in = 1, updated_at = ? WHERE id = ?`,
+      ).run(householdId, now, user.id);
+      res.json({ householdOptIn: true, householdId });
+      return;
+    }
+    db.prepare(
+      `UPDATE users SET household_id = NULL, household_opt_in = 0, updated_at = ? WHERE id = ?`,
+    ).run(now, user.id);
+    res.json({ householdOptIn: false, householdId: null });
+  });
+
+  router.get('/households', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(403, 'DEMO_RESTRICTED', 'Admin access is disabled in demo mode.');
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to manage households.');
+    }
+    if (!user.isAdmin) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only admins can list all households.');
+    }
+    const rows = normalizeRows<{
+      id: string;
+      name: string;
+      invite_code: string;
+      created_at: string;
+      member_count: number;
+    }>(
+      db
+        .prepare(
+          `SELECT
+             h.id,
+             h.name,
+             h.invite_code,
+             h.created_at,
+             COUNT(u.id) AS member_count
+           FROM households h
+           LEFT JOIN users u ON u.household_id = h.id
+           GROUP BY h.id
+           ORDER BY h.created_at ASC, LOWER(h.name) ASC`,
+        )
+        .all() as Record<string, unknown>[],
     );
-    res.json({ householdOptIn: body.optedIn });
+    const households: HouseholdGroupInfo[] = rows.map((r) => ({
+      id: String(r.id),
+      name: String(r.name),
+      inviteCode: String(r.invite_code),
+      memberCount: Number(r.member_count ?? 0),
+      createdAt: String(r.created_at),
+    }));
+    res.json({ households });
+  });
+
+  router.post('/households', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(
+        403,
+        'DEMO_RESTRICTED',
+        'Sign in to a personal profile to create a household.',
+      );
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to create a household.');
+    }
+    const body = z
+      .object({
+        name: z.string().trim().min(1, 'Household name is required.').max(80),
+        assignCurrentUser: z.boolean().optional(),
+      })
+      .parse(req.body);
+    const assignSelf = body.assignCurrentUser !== false;
+    if (!assignSelf && !user.isAdmin) {
+      throw new HttpError(
+        403,
+        'FORBIDDEN',
+        'Only admins can create a household without joining it.',
+      );
+    }
+    const id = `hh-${crypto.randomUUID()}`;
+    const inviteCode = generateHouseholdInviteCode();
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO households (id, name, invite_code, created_by_user_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+    ).run(id, body.name, inviteCode, user.id, now, now);
+    if (assignSelf) {
+      db.prepare(
+        `UPDATE users SET household_id = ?, household_opt_in = 1, updated_at = ? WHERE id = ?`,
+      ).run(id, now, user.id);
+    }
+    const household: HouseholdGroupInfo = {
+      id,
+      name: body.name,
+      inviteCode,
+      memberCount: assignSelf ? 1 : 0,
+      createdAt: now,
+    };
+    res.status(201).json({ household });
+  });
+
+  router.post('/households/join', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(
+        403,
+        'DEMO_RESTRICTED',
+        'Sign in to a personal profile to join a household.',
+      );
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to join a household.');
+    }
+    const body = z
+      .object({ inviteCode: z.string().trim().min(4, 'Enter a valid invite code.').max(32) })
+      .parse(req.body);
+    const normalizedCode = body.inviteCode.toUpperCase();
+    const row = normalizeRow<{ id: string; name: string; invite_code: string; created_at: string }>(
+      db
+        .prepare(
+          `SELECT id, name, invite_code, created_at FROM households WHERE UPPER(invite_code) = ?`,
+        )
+        .get(normalizedCode) as Record<string, unknown> | undefined,
+    );
+    if (!row) {
+      throw new HttpError(404, 'HOUSEHOLD_NOT_FOUND', 'No household matches that invite code.');
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE users SET household_id = ?, household_opt_in = 1, updated_at = ? WHERE id = ?`,
+    ).run(row.id, now, user.id);
+    res.json({
+      household: {
+        id: String(row.id),
+        name: String(row.name),
+        inviteCode: String(row.invite_code),
+        createdAt: String(row.created_at),
+      },
+    });
+  });
+
+  router.post('/households/leave', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(
+        403,
+        'DEMO_RESTRICTED',
+        'Sign in to a personal profile to leave a household.',
+      );
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to leave a household.');
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE users SET household_id = NULL, household_opt_in = 0, updated_at = ? WHERE id = ?`,
+    ).run(now, user.id);
+    res.json({ householdOptIn: false, householdId: null });
+  });
+
+  router.patch('/households/current', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(403, 'DEMO_RESTRICTED', 'Demo profiles cannot rename households.');
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to rename your household.');
+    }
+    const body = z.object({ name: z.string().trim().min(1).max(80) }).parse(req.body);
+    const selfRow = normalizeRow<{ household_id: string | null }>(
+      db.prepare(`SELECT household_id FROM users WHERE id = ?`).get(user.id) as
+        | Record<string, unknown>
+        | undefined,
+    );
+    if (!selfRow?.household_id) {
+      throw new HttpError(404, 'HOUSEHOLD_NOT_FOUND', 'You are not in a household.');
+    }
+    const now = new Date().toISOString();
+    db.prepare(`UPDATE households SET name = ?, updated_at = ? WHERE id = ?`).run(
+      body.name,
+      now,
+      selfRow.household_id,
+    );
+    res.json({ householdId: selfRow.household_id, name: body.name });
+  });
+
+  router.post('/households/assign', (req, res) => {
+    if (isDemoGuestSession(req)) {
+      throw new HttpError(403, 'DEMO_RESTRICTED', 'Admin access is disabled in demo mode.');
+    }
+    const user = getAuthenticatedUser(req, db);
+    if (!user) {
+      throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to manage household membership.');
+    }
+    if (!user.isAdmin) {
+      throw new HttpError(403, 'FORBIDDEN', 'Only admins can assign users to households.');
+    }
+    const body = z
+      .object({
+        userId: z.string().trim().min(1),
+        householdId: z.string().trim().min(1).nullable(),
+      })
+      .parse(req.body);
+    const targetUser = normalizeRow<{ id: string }>(
+      db.prepare(`SELECT id FROM users WHERE id = ?`).get(body.userId) as
+        | Record<string, unknown>
+        | undefined,
+    );
+    if (!targetUser) {
+      throw new HttpError(404, 'USER_NOT_FOUND', 'Target user not found.');
+    }
+    if (body.householdId !== null) {
+      const targetHh = normalizeRow<{ id: string }>(
+        db.prepare(`SELECT id FROM households WHERE id = ?`).get(body.householdId) as
+          | Record<string, unknown>
+          | undefined,
+      );
+      if (!targetHh) {
+        throw new HttpError(404, 'HOUSEHOLD_NOT_FOUND', 'Target household not found.');
+      }
+    }
+    const now = new Date().toISOString();
+    db.prepare(
+      `UPDATE users SET household_id = ?, household_opt_in = ?, updated_at = ? WHERE id = ?`,
+    ).run(body.householdId, body.householdId ? 1 : 0, now, body.userId);
+    res.json({ userId: body.userId, householdId: body.householdId });
   });
 
   router.get('/household', (req, res) => {
@@ -1696,15 +1966,32 @@ export function createSystemRouter(db: DatabaseSync): Router {
         ? req.query.month
         : getLocalIsoDate().slice(0, 7);
 
-    const selfRow = normalizeRow<{ household_opt_in: number }>(
+    const selfRow = normalizeRow<{
+      household_opt_in: number;
+      household_id: string | null;
+      hh_name: string | null;
+      hh_invite_code: string | null;
+      hh_created_at: string | null;
+    }>(
       db
-        .prepare(`SELECT household_opt_in FROM users WHERE id = ?`)
+        .prepare(
+          `SELECT
+             u.household_opt_in,
+             u.household_id,
+             h.name AS hh_name,
+             h.invite_code AS hh_invite_code,
+             h.created_at AS hh_created_at
+           FROM users u
+           LEFT JOIN households h ON h.id = u.household_id
+           WHERE u.id = ?`,
+        )
         .get(user.id) as Record<string, unknown> | undefined,
     );
-    const isOptedIn = Boolean(selfRow?.household_opt_in);
-    if (!isOptedIn) {
+    const householdId = selfRow?.household_id ? String(selfRow.household_id) : null;
+    if (!householdId || !selfRow?.hh_name) {
       const empty: HouseholdSummaryResponse = {
         isOptedIn: false,
+        household: null,
         month: monthParam,
         memberCount: 0,
         members: [],
@@ -1714,6 +2001,13 @@ export function createSystemRouter(db: DatabaseSync): Router {
       res.json(empty);
       return;
     }
+
+    const householdInfo: HouseholdGroupInfo = {
+      id: householdId,
+      name: String(selfRow.hh_name),
+      inviteCode: String(selfRow.hh_invite_code ?? ''),
+      createdAt: selfRow.hh_created_at ? String(selfRow.hh_created_at) : undefined,
+    };
 
     const fxRate = getEffectiveFxRate(db, user.fxOverride).rate;
     const optedInUsers = normalizeRows<{
@@ -1725,10 +2019,10 @@ export function createSystemRouter(db: DatabaseSync): Router {
         .prepare(
           `SELECT id, username, display_name
            FROM users
-           WHERE household_opt_in = 1
+           WHERE household_id = ?
            ORDER BY created_at ASC, LOWER(username) ASC`,
         )
-        .all() as Record<string, unknown>[],
+        .all(householdId) as Record<string, unknown>[],
     );
 
     const selfWs = userLiveWorkspace(user.id);
@@ -1947,6 +2241,7 @@ export function createSystemRouter(db: DatabaseSync): Router {
 
     const response: HouseholdSummaryResponse = {
       isOptedIn: true,
+      household: { ...householdInfo, memberCount: members.length },
       month: monthParam,
       memberCount: members.length,
       members,

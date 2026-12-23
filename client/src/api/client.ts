@@ -45,6 +45,7 @@ import type {
   DriveBackupRunResponse,
   DriveBackupStatusResponse,
   HoldingResponse,
+  HouseholdGroupInfo,
   HouseholdSummaryResponse,
   ImportConfirmRequest,
   ImportConfirmResponse,
@@ -407,9 +408,35 @@ export const api = {
     household: (month?: string) =>
       request<HouseholdSummaryResponse>(`/api/system/household${buildQuery({ month })}`),
     setHouseholdOptIn: (optedIn: boolean) =>
-      request<{ householdOptIn: boolean }>('/api/system/household/opt-in', {
+      request<{ householdOptIn: boolean; householdId?: string | null }>('/api/system/household/opt-in', {
         method: 'PATCH',
         body: JSON.stringify({ optedIn }),
+      }),
+    listHouseholds: () =>
+      request<{ households: HouseholdGroupInfo[] }>('/api/system/households'),
+    createHousehold: (name: string, assignCurrentUser = true) =>
+      request<{ household: HouseholdGroupInfo }>('/api/system/households', {
+        method: 'POST',
+        body: JSON.stringify({ name, assignCurrentUser }),
+      }),
+    joinHousehold: (inviteCode: string) =>
+      request<{ household: HouseholdGroupInfo }>('/api/system/households/join', {
+        method: 'POST',
+        body: JSON.stringify({ inviteCode }),
+      }),
+    leaveHousehold: () =>
+      request<{ householdOptIn: false; householdId: null }>('/api/system/households/leave', {
+        method: 'POST',
+      }),
+    renameHousehold: (name: string) =>
+      request<{ householdId: string; name: string }>('/api/system/households/current', {
+        method: 'PATCH',
+        body: JSON.stringify({ name }),
+      }),
+    assignHousehold: (userId: string, householdId: string | null) =>
+      request<{ userId: string; householdId: string | null }>('/api/system/households/assign', {
+        method: 'POST',
+        body: JSON.stringify({ userId, householdId }),
       }),
     switchWorkspace: (req: SwitchWorkspaceRequest) =>
       request<SystemStatusResponse>('/api/system/workspace', {

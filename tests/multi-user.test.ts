@@ -823,6 +823,123 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       .expect(403);
   });
 
+  it('supports multiple isolated households with invite codes and admin assignment', async () => {
+    const app = createApp(db);
+
+    const regJay = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'jay', displayName: 'Jay', password: 'password-1234' })
+      .expect(201);
+    const jayCookie = (regJay.headers['set-cookie'] as string[])[0];
+
+    const regPartner = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'partner', displayName: 'Partner', password: 'password-1234' })
+      .expect(201);
+    const partnerCookie = (regPartner.headers['set-cookie'] as string[])[0];
+
+    const regMom = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'mom', displayName: 'Mom', password: 'password-1234' })
+      .expect(201);
+    const momId = regMom.body.user.id as string;
+    const momCookie = (regMom.headers['set-cookie'] as string[])[0];
+
+    const regDad = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'dad', displayName: 'Dad', password: 'password-1234' })
+      .expect(201);
+    const dadId = regDad.body.user.id as string;
+    const dadCookie = (regDad.headers['set-cookie'] as string[])[0];
+
+    // Jay creates his household (joins automatically)
+    const jayHhRes = await request(app)
+      .post('/api/system/households')
+      .set('Cookie', jayCookie)
+      .send({ name: 'Jay & Partner' })
+      .expect(201);
+    const jayCode = jayHhRes.body.household.inviteCode as string;
+
+    // Partner joins via invite code (lowercase)
+    await request(app)
+      .post('/api/system/households/join')
+      .set('Cookie', partnerCookie)
+      .send({ inviteCode: jayCode.toLowerCase() })
+      .expect(200);
+
+    // Admin Jay creates a separate household for Mom & Dad without joining it
+    const parentsHhRes = await request(app)
+      .post('/api/system/households')
+      .set('Cookie', jayCookie)
+      .send({ name: 'Mom & Dad', assignCurrentUser: false })
+      .expect(201);
+    const parentsHhId = parentsHhRes.body.household.id as string;
+
+    // Non-admin cannot list all households or assign others
+    await request(app).get('/api/system/households').set('Cookie', momCookie).expect(403);
+    await request(app)
+      .post('/api/system/households/assign')
+      .set('Cookie', momCookie)
+      .send({ userId: dadId, householdId: parentsHhId })
+      .expect(403);
+
+    // Admin assigns Mom and Dad directly
+    await request(app)
+      .post('/api/system/households/assign')
+      .set('Cookie', jayCookie)
+      .send({ userId: momId, householdId: parentsHhId })
+      .expect(200);
+    await request(app)
+      .post('/api/system/households/assign')
+      .set('Cookie', jayCookie)
+      .send({ userId: dadId, householdId: parentsHhId })
+      .expect(200);
+
+    // Add balances to verify strict isolation between households
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', jayCookie)
+      .send({ institution: 'TD', name: 'Jay Chequing', accountClass: 'banking', subtype: 'chequing', currency: 'CAD', balance: 1000 })
+      .expect(201);
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', momCookie)
+      .send({ institution: 'RBC', name: 'Mom Chequing', accountClass: 'banking', subtype: 'chequing', currency: 'CAD', balance: 4000 })
+      .expect(201);
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', dadCookie)
+      .send({ institution: 'RBC', name: 'Dad Chequing', accountClass: 'banking', subtype: 'chequing', currency: 'CAD', balance: 6000 })
+      .expect(201);
+
+    const hhJay = await request(app)
+      .get('/api/system/household')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(hhJay.body.household.name).toBe('Jay & Partner');
+    expect(hhJay.body.memberCount).toBe(2);
+    expect(hhJay.body.combined.netWorthCad).toBe(1000);
+
+    const hhMom = await request(app)
+      .get('/api/system/household')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(hhMom.body.household.name).toBe('Mom & Dad');
+    expect(hhMom.body.memberCount).toBe(2);
+    expect(hhMom.body.combined.netWorthCad).toBe(10000);
+
+    // Admin list returns both groups with accurate member counts
+    const listRes = await request(app)
+      .get('/api/system/households')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(listRes.body.households).toHaveLength(2);
+    expect(listRes.body.households.map((h: { name: string }) => h.name)).toEqual([
+      'Jay & Partner',
+      'Mom & Dad',
+    ]);
+  });
+
   it('allows admin to reset a family profile password, enforces RBAC, and logs to audit trail', async () => {
     const app = createApp(db);
 

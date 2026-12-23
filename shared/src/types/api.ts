@@ -53,6 +53,8 @@ export interface UserProfile {
   isAdmin: boolean;
   hasPasskey?: boolean;
   householdOptIn?: boolean;
+  householdId?: string | null;
+  householdName?: string | null;
   createdAt?: string;
 }
 
@@ -140,8 +142,17 @@ export interface HouseholdCategorySummary {
   memberCount: number;
 }
 
+export interface HouseholdGroupInfo {
+  id: string;
+  name: string;
+  inviteCode: string;
+  memberCount?: number;
+  createdAt?: string;
+}
+
 export interface HouseholdSummaryResponse {
   isOptedIn: boolean;
+  household?: HouseholdGroupInfo | null;
   month: string;
   memberCount: number;
   members: HouseholdMemberSummary[];

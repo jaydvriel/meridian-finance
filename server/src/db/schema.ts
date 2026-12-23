@@ -9,6 +9,16 @@ export function initSchema(db: DatabaseSync): void {
       updated_at TEXT NOT NULL
     );
 
+    CREATE TABLE IF NOT EXISTS households (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      invite_code TEXT NOT NULL UNIQUE,
+      created_by_user_id TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_households_invite_code_upper ON households(UPPER(invite_code));
+
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       username TEXT NOT NULL UNIQUE,
@@ -22,6 +32,7 @@ export function initSchema(db: DatabaseSync): void {
       privacy_blur INTEGER NOT NULL DEFAULT 0 CHECK (privacy_blur IN (0, 1)),
       fx_override REAL,
       household_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (household_opt_in IN (0, 1)),
+      household_id TEXT REFERENCES households(id) ON DELETE SET NULL,
       province TEXT NOT NULL DEFAULT 'QC',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
@@ -541,8 +552,34 @@ function migrateUsersRecoveryColumns(db: DatabaseSync): void {
       `ALTER TABLE users ADD COLUMN household_opt_in INTEGER NOT NULL DEFAULT 0 CHECK (household_opt_in IN (0, 1));`,
     );
   }
+  if (!names.has('household_id')) {
+    db.exec(
+      `ALTER TABLE users ADD COLUMN household_id TEXT REFERENCES households(id) ON DELETE SET NULL;`,
+    );
+  }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_users_recovery_phone ON users(recovery_phone);`);
   db.exec(`CREATE INDEX IF NOT EXISTS idx_users_recovery_email_lower ON users(LOWER(recovery_email));`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_users_household_id ON users(household_id);`);
+
+  // Ensure legacy opted-in users are migrated into a default household
+  const legacyOptedIn = db
+    .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE household_opt_in = 1 AND household_id IS NULL`)
+    .get() as { cnt?: number } | undefined;
+  if (Number(legacyOptedIn?.cnt ?? 0) > 0) {
+    const now = new Date().toISOString();
+    const existingDefault = db
+      .prepare(`SELECT id FROM households WHERE id = 'hh-default'`)
+      .get() as { id?: string } | undefined;
+    if (!existingDefault?.id) {
+      db.prepare(
+        `INSERT INTO households (id, name, invite_code, created_by_user_id, created_at, updated_at)
+         VALUES ('hh-default', 'Shared Household', 'HOME-0001', NULL, ?, ?)`,
+      ).run(now, now);
+    }
+    db.prepare(
+      `UPDATE users SET household_id = 'hh-default', updated_at = ? WHERE household_opt_in = 1 AND household_id IS NULL`,
+    ).run(now);
+  }
 }
 
 const USER_HISTORICAL_PORTFOLIO_SNAPSHOTS: ReadonlyArray<readonly [string, number]> = [

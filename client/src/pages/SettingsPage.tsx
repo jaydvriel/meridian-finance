@@ -40,6 +40,7 @@ import type {
   BackupImportResponse,
   DemoResetResponse,
   DriveBackupStatusResponse,
+  HouseholdGroupInfo,
   HouseholdSummaryResponse,
   PasskeySummary,
 } from '@shared/types/api';
@@ -390,17 +391,33 @@ export function SettingsPage() {
   const [loadingHousehold, setLoadingHousehold] = useState(false);
   const [togglingHousehold, setTogglingHousehold] = useState(false);
   const [showAllHouseholdCats, setShowAllHouseholdCats] = useState(false);
+  const [newHouseholdName, setNewHouseholdName] = useState('');
+  const [joinInviteCode, setJoinInviteCode] = useState('');
+  const [allHouseholds, setAllHouseholds] = useState<HouseholdGroupInfo[]>([]);
+  const [adminNewHouseholdName, setAdminNewHouseholdName] = useState('');
+  const [assigningUserId, setAssigningUserId] = useState<string | null>(null);
 
   const loadHousehold = useCallback(
     async (monthOverride?: string) => {
       if (!currentUser) {
         setHousehold(null);
+        setAllHouseholds([]);
         return;
       }
       setLoadingHousehold(true);
       try {
         const res = await api.system.household(monthOverride ?? householdMonth);
         setHousehold(res);
+        if (currentUser.isAdmin) {
+          try {
+            const listRes = await api.system.listHouseholds();
+            setAllHouseholds(listRes.households ?? []);
+          } catch {
+            // Non-blocking
+          }
+        } else {
+          setAllHouseholds([]);
+        }
       } catch {
         // Non-blocking
       } finally {
@@ -440,6 +457,91 @@ export function SettingsPage() {
       );
     } finally {
       setTogglingHousehold(false);
+    }
+  };
+
+  const handleCreateHousehold = async () => {
+    const trimmed = newHouseholdName.trim();
+    if (!trimmed) {
+      notify('Enter a name for your household.', 'error');
+      return;
+    }
+    setTogglingHousehold(true);
+    try {
+      const res = await api.system.createHousehold(trimmed, true);
+      setNewHouseholdName('');
+      await loadHousehold(householdMonth);
+      await refreshAll({ sync: false });
+      bumpRefresh();
+      notify(`Created household "${res.household.name}" (Code: ${res.household.inviteCode}).`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create household', 'error');
+    } finally {
+      setTogglingHousehold(false);
+    }
+  };
+
+  const handleJoinHousehold = async () => {
+    const trimmed = joinInviteCode.trim();
+    if (!trimmed) {
+      notify('Enter an invite code to join a household.', 'error');
+      return;
+    }
+    setTogglingHousehold(true);
+    try {
+      const res = await api.system.joinHousehold(trimmed);
+      setJoinInviteCode('');
+      await loadHousehold(householdMonth);
+      await refreshAll({ sync: false });
+      bumpRefresh();
+      notify(`Joined household "${res.household.name}".`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to join household', 'error');
+    } finally {
+      setTogglingHousehold(false);
+    }
+  };
+
+  const handleAdminCreateHousehold = async () => {
+    const trimmed = adminNewHouseholdName.trim();
+    if (!trimmed) {
+      notify('Enter a name for the new household group.', 'error');
+      return;
+    }
+    setTogglingHousehold(true);
+    try {
+      const res = await api.system.createHousehold(trimmed, false);
+      setAdminNewHouseholdName('');
+      await loadHousehold(householdMonth);
+      notify(`Created household "${res.household.name}" (Code: ${res.household.inviteCode}).`, 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to create household', 'error');
+    } finally {
+      setTogglingHousehold(false);
+    }
+  };
+
+  const handleAdminAssignHousehold = async (userId: string, householdId: string | null) => {
+    setAssigningUserId(userId);
+    try {
+      await api.system.assignHousehold(userId, householdId);
+      await loadHousehold(householdMonth);
+      await refreshAll({ sync: false });
+      bumpRefresh();
+      notify('Updated household assignment.', 'success');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Unable to update household assignment', 'error');
+    } finally {
+      setAssigningUserId(null);
+    }
+  };
+
+  const handleCopyInviteCode = async (code: string) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      notify(`Copied invite code ${code}`, 'success');
+    } catch {
+      notify(`Invite code: ${code}`, 'info');
     }
   };
 
@@ -1765,7 +1867,7 @@ export function SettingsPage() {
                           />
                           <StatusBadge
                             tone={p.householdOptIn ? 'benchmark' : 'neutral'}
-                            label={p.householdOptIn ? 'Household' : 'Private'}
+                            label={p.householdOptIn ? p.householdName || 'Household' : 'Private'}
                           />
                         </div>
                       </div>
@@ -2414,36 +2516,106 @@ export function SettingsPage() {
             </div>
 
             <div className="card-body stack-md">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  gap: 12,
-                  flexWrap: 'wrap',
-                }}
-              >
-                <div className="stack-xs">
-                  <strong style={{ fontSize: 'var(--text-sm)' }}>
-                    Include my summary totals in Shared Household
-                  </strong>
-                  <span className="field-hint">
-                    Only profiles that opt in contribute to or can view the combined summary.
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  className={household?.isOptedIn ? 'btn btn-secondary btn-sm' : 'btn btn-primary btn-sm'}
-                  disabled={togglingHousehold || loadingHousehold}
-                  onClick={() => void handleToggleHouseholdOptIn(!household?.isOptedIn)}
+              {household?.isOptedIn ? (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 12,
+                    flexWrap: 'wrap',
+                  }}
                 >
-                  {togglingHousehold
-                    ? 'Saving…'
-                    : household?.isOptedIn
-                      ? 'Leave Household'
-                      : 'Join Household'}
-                </button>
-              </div>
+                  <div className="stack-xs">
+                    <strong style={{ fontSize: 'var(--text-sm)' }}>
+                      {household.household?.name || 'Shared Household'}
+                    </strong>
+                    <span className="field-hint">
+                      Only profiles in this household contribute to or can view the combined summary.
+                    </span>
+                  </div>
+                  <div className="row-sm row-wrap">
+                    {household.household?.inviteCode ? (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        onClick={() => void handleCopyInviteCode(household.household!.inviteCode)}
+                        title="Copy invite code to share with your partner"
+                      >
+                        Code: <strong className="tabular-nums">{household.household.inviteCode}</strong>
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={togglingHousehold || loadingHousehold}
+                      onClick={() => void handleToggleHouseholdOptIn(false)}
+                    >
+                      {togglingHousehold ? 'Saving…' : 'Leave Household'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="stack-sm">
+                  <span className="field-hint">
+                    Create a private household group (e.g., for you and your partner, or Mom &amp; Dad) or enter an invite code to join an existing one.
+                  </span>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                      gap: 12,
+                    }}
+                  >
+                    <div className="row-sm" style={{ gap: 8 }}>
+                      <input
+                        type="text"
+                        className="input input-sm"
+                        placeholder="New household name…"
+                        value={newHouseholdName}
+                        onChange={(e) => setNewHouseholdName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleCreateHousehold();
+                        }}
+                        disabled={togglingHousehold}
+                        aria-label="New household name"
+                        style={{ flex: 1 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        disabled={togglingHousehold || !newHouseholdName.trim()}
+                        onClick={() => void handleCreateHousehold()}
+                      >
+                        Create
+                      </button>
+                    </div>
+                    <div className="row-sm" style={{ gap: 8 }}>
+                      <input
+                        type="text"
+                        className="input input-sm"
+                        placeholder="Invite code (e.g. ABCD-1234)"
+                        value={joinInviteCode}
+                        onChange={(e) => setJoinInviteCode(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') void handleJoinHousehold();
+                        }}
+                        disabled={togglingHousehold}
+                        aria-label="Household invite code"
+                        style={{ flex: 1 }}
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-sm"
+                        disabled={togglingHousehold || !joinInviteCode.trim()}
+                        onClick={() => void handleJoinHousehold()}
+                      >
+                        Join
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {household?.isOptedIn && household.combined ? (
                 <div className="stack-md">
@@ -2578,6 +2750,110 @@ export function SettingsPage() {
                               ) : null}
                             </span>
                           </Link>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {currentUser.isAdmin ? (
+                <div
+                  className="stack-sm"
+                  style={{
+                    borderTop: '1px solid var(--border-subtle)',
+                    paddingTop: 16,
+                    marginTop: 8,
+                  }}
+                >
+                  <div className="row-between row-wrap" style={{ gap: 8 }}>
+                    <div className="stack-xs">
+                      <strong style={{ fontSize: 'var(--text-sm)' }}>
+                        Manage Household Groups (Admin)
+                      </strong>
+                      <span className="field-hint">
+                        Create separate households (e.g., Mom &amp; Dad) and assign profiles directly without logging in as them.
+                      </span>
+                    </div>
+                  </div>
+                  <div className="row-sm" style={{ gap: 8, maxWidth: 420 }}>
+                    <input
+                      type="text"
+                      className="input input-sm"
+                      placeholder="Create household group (e.g. Mom & Dad)"
+                      value={adminNewHouseholdName}
+                      onChange={(e) => setAdminNewHouseholdName(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleAdminCreateHousehold();
+                      }}
+                      disabled={togglingHousehold}
+                      aria-label="Admin new household name"
+                      style={{ flex: 1 }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-secondary btn-sm"
+                      disabled={togglingHousehold || !adminNewHouseholdName.trim()}
+                      onClick={() => void handleAdminCreateHousehold()}
+                    >
+                      Add Group
+                    </button>
+                  </div>
+                  {allHouseholds.length > 0 ? (
+                    <div className="stack-xs">
+                      <span className="micro-label">Existing groups</span>
+                      <div className="row-sm row-wrap" style={{ gap: 8 }}>
+                        {allHouseholds.map((hh) => (
+                          <button
+                            key={hh.id}
+                            type="button"
+                            className="btn btn-ghost btn-sm"
+                            onClick={() => void handleCopyInviteCode(hh.inviteCode)}
+                            title={`Copy invite code for ${hh.name}`}
+                          >
+                            <strong>{hh.name}</strong>
+                            <span className="text-muted">· {hh.memberCount ?? 0}</span>
+                            <span className="text-muted tabular-nums">({hh.inviteCode})</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                  {profiles.length > 0 ? (
+                    <div className="stack-xs">
+                      <span className="micro-label">Assign profiles</span>
+                      <div className="stack-xs">
+                        {profiles.map((p) => (
+                          <div
+                            key={p.id}
+                            className="row-between row-wrap"
+                            style={{ gap: 8, padding: '6px 0' }}
+                          >
+                            <div style={{ fontSize: 'var(--text-sm)' }}>
+                              <strong>{p.displayName}</strong>{' '}
+                              <span className="text-muted">@{p.username}</span>
+                            </div>
+                            <select
+                              aria-label={`Household for ${p.displayName}`}
+                              className="select select-sm"
+                              style={{ width: 'auto', minWidth: 180 }}
+                              value={p.householdId ?? ''}
+                              disabled={assigningUserId === p.id}
+                              onChange={(e) =>
+                                void handleAdminAssignHousehold(
+                                  p.id,
+                                  e.target.value ? e.target.value : null,
+                                )
+                              }
+                            >
+                              <option value="">Private (None)</option>
+                              {allHouseholds.map((hh) => (
+                                <option key={hh.id} value={hh.id}>
+                                  {hh.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
                         ))}
                       </div>
                     </div>
