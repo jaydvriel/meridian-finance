@@ -1236,32 +1236,6 @@ export function PostRetirementView({
 
   return (
     <div className="stack-md">
-      {hasProjectionDrift && !resyncDismissed ? (
-        <div className="pr-resync-banner" role="status">
-          <span>
-            Your <strong>Retirement</strong> projection updated and differs from your custom
-            Post-Retirement balances or spending.
-          </span>
-          <div className="row-sm">
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={handleResyncFromRetirement}
-            >
-              <RotateCcw size={13} />
-              <span>Re-sync from Retirement projection</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-ghost btn-sm"
-              onClick={() => setResyncDismissed(true)}
-            >
-              Keep custom
-            </button>
-          </div>
-        </div>
-      ) : null}
-
       {/* Scenario Toolbar */}
       <section className="card scenario-toolbar" aria-label="Post-retirement saved scenarios">
         <div className="scenario-toolbar-top">
