@@ -392,7 +392,30 @@ export function buildSystemStatus(
       ? 'manual'
       : fx.source;
 
-  const currentUser = resolvedUser ? toUserProfile(resolvedUser) : null;
+  let currentUser = resolvedUser ? toUserProfile(resolvedUser) : null;
+  if (currentUser && resolvedUser) {
+    const hhRow = normalizeRow<{
+      household_opt_in: number;
+      household_id: string | null;
+      household_name: string | null;
+    }>(
+      db
+        .prepare(
+          `SELECT u.household_opt_in, u.household_id, h.name AS household_name
+           FROM users u
+           LEFT JOIN households h ON h.id = u.household_id
+           WHERE u.id = ?`,
+        )
+        .get(resolvedUser.id) as Record<string, unknown> | undefined,
+    );
+    const householdId = hhRow?.household_id ? String(hhRow.household_id) : null;
+    currentUser = {
+      ...currentUser,
+      householdOptIn: Boolean(householdId || hhRow?.household_opt_in),
+      householdId,
+      householdName: hhRow?.household_name ? String(hhRow.household_name) : null,
+    };
+  }
   const profiles =
     !demoGuest && multiUserEnabled && (authMode === 'local' || currentUser !== null)
       ? listUserProfiles(db, resolvedUser)

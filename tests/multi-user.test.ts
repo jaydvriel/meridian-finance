@@ -938,6 +938,15 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       'Jay & Partner',
       'Mom & Dad',
     ]);
+
+    // /api/system/status exposes currentUser.householdId & householdName for non-admin members too
+    const momStatus = await request(app)
+      .get('/api/system/status')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momStatus.body.currentUser.householdId).toBe(parentsHhId);
+    expect(momStatus.body.currentUser.householdName).toBe('Mom & Dad');
+    expect(momStatus.body.currentUser.householdOptIn).toBe(true);
   });
 
   it('allows admin to reset a family profile password, enforces RBAC, and logs to audit trail', async () => {
