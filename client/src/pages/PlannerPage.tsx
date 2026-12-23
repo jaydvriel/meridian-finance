@@ -76,7 +76,7 @@ const VALUATION_OPTIONS: ReadonlyArray<SegmentedOption<ValuationMode>> = [
 ];
 
 const SCOPE_OPTIONS: ReadonlyArray<SegmentedOption<InvestmentsScope>> = [
-  { value: 'personal', label: 'Only Me' },
+  { value: 'personal', label: 'Me' },
   { value: 'household', label: 'Household' },
 ];
 
@@ -1152,7 +1152,7 @@ export function PlannerPage() {
 
   const handleSaveActiveScenario = async () => {
     if (activeScope === 'household') {
-      notify('Switch to Only Me to save personal scenarios.', 'info');
+      notify('Switch to Me to save personal scenarios.', 'info');
       return;
     }
     if (!inputs || !defaults) return;
@@ -1191,7 +1191,7 @@ export function PlannerPage() {
 
   const openSaveAsNewModal = () => {
     if (activeScope === 'household') {
-      notify('Switch to Only Me to save personal scenarios.', 'info');
+      notify('Switch to Me to save personal scenarios.', 'info');
       return;
     }
     const active = activeScenarioId
@@ -1690,7 +1690,7 @@ export function PlannerPage() {
                     disabled={savingScenario || activeScope === 'household'}
                     title={
                       activeScope === 'household'
-                        ? 'Switch to Only Me to save personal scenarios'
+                        ? 'Switch to Me to save personal scenarios'
                         : undefined
                     }
                     onClick={() => {
@@ -1708,7 +1708,7 @@ export function PlannerPage() {
                   disabled={activeScope === 'household'}
                   title={
                     activeScope === 'household'
-                      ? 'Switch to Only Me to save personal scenarios'
+                      ? 'Switch to Me to save personal scenarios'
                       : undefined
                   }
                   onClick={openSaveAsNewModal}
@@ -1724,7 +1724,7 @@ export function PlannerPage() {
                     disabled={activeScope === 'household'}
                     title={
                       activeScope === 'household'
-                        ? 'Switch to Only Me to manage personal scenarios'
+                        ? 'Switch to Me to manage personal scenarios'
                         : undefined
                     }
                     onClick={() => setDeleteTarget(activeScenario)}
@@ -1790,7 +1790,7 @@ export function PlannerPage() {
                         aria-label={`Delete ${scen.name}`}
                         title={
                           activeScope === 'household'
-                            ? 'Switch to Only Me to manage personal scenarios'
+                            ? 'Switch to Me to manage personal scenarios'
                             : `Delete ${scen.name}`
                         }
                       >

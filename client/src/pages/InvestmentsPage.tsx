@@ -297,7 +297,7 @@ const PERF_MODE_OPTIONS: ReadonlyArray<SegmentedOption<PerformanceMode>> = [
 ];
 
 const SCOPE_OPTIONS: ReadonlyArray<SegmentedOption<InvestmentsScope>> = [
-  { value: 'personal', label: 'Only Me' },
+  { value: 'personal', label: 'Me' },
   { value: 'household', label: 'Household' },
 ];
 
@@ -3663,7 +3663,7 @@ export function InvestmentsPage() {
                 <p className="card-subtitle">
                   {isHouseholdView ? (
                     <span>
-                      Showing your personal positions only — other household members&apos; holdings and accounts remain private. Switch to <strong>Only Me</strong> to edit.
+                      Showing your personal positions only — other household members&apos; holdings and accounts remain private. Switch to <strong>Me</strong> to edit.
                     </span>
                   ) : (
                     <span>
