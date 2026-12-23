@@ -977,7 +977,6 @@ export function OverviewPage() {
                         prev ? { ...prev, mouseX: x, mouseY: y } : null,
                       );
                     }}
-                    onMouseLeave={() => setNwDragState(null)}
                   >
                     {nwDragSummary && nwDragState ? (
                       <div

@@ -2946,7 +2946,6 @@ export function InvestmentsPage() {
                         setDragState(null);
                         clearChartHover();
                       }}
-                      onMouseLeave={() => setDragState(null)}
                     >
                       {dragSummary && dragState ? (
                         <div

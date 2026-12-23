@@ -2457,7 +2457,6 @@ export function PostRetirementView({
                     setRunwayDrag((prev) => (prev ? { ...prev, mouseX: x, mouseY: y } : null));
                   }
                 }}
-                onMouseLeave={() => setRunwayDrag(null)}
               >
                 {runwayDragSummary && runwayDrag ? (
                   <div
