@@ -586,6 +586,37 @@ function migrateUsersRecoveryColumns(db: DatabaseSync): void {
 }
 
 const USER_HISTORICAL_PORTFOLIO_SNAPSHOTS: ReadonlyArray<readonly [string, number]> = [
+  ['2025-09-10', 18905],
+  ['2025-09-11', 18953],
+  ['2025-09-12', 18990],
+  ['2025-09-23', 19713],
+  ['2025-10-02', 20050],
+  ['2025-10-08', 20265],
+  ['2025-10-14', 20223],
+  ['2025-10-15', 20392],
+  ['2025-10-16', 20650],
+  ['2025-10-20', 20552],
+  ['2025-10-22', 19868],
+  ['2025-10-23', 20030],
+  ['2025-10-24', 20111],
+  ['2025-10-29', 20144],
+  ['2025-10-31', 20023],
+  ['2025-11-05', 19696],
+  ['2025-11-10', 19925],
+  ['2025-11-12', 20027],
+  ['2025-11-20', 19803],
+  ['2025-11-27', 20087],
+  ['2025-11-28', 20213],
+  ['2025-12-02', 20231],
+  ['2025-12-03', 20300],
+  ['2025-12-09', 20280],
+  ['2025-12-10', 20355],
+  ['2025-12-12', 20540],
+  ['2025-12-16', 20340],
+  ['2025-12-18', 20525],
+  ['2025-12-19', 20610],
+  ['2025-12-25', 20820],
+  ['2025-12-26', 20955],
   ['2025-12-30', 20975],
   ['2026-01-05', 21150],
   ['2026-01-06', 21335],
@@ -621,7 +652,7 @@ function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
   const jayAdmin = db
     .prepare(
       `SELECT id FROM users
-       WHERE is_admin = 1 AND LOWER(username) = 'jay'
+       WHERE is_admin = 1
        ORDER BY created_at ASC
        LIMIT 1`,
     )
@@ -636,7 +667,7 @@ function backfillHistoricalPortfolioSnapshots(db: DatabaseSync): void {
     .prepare(
       `SELECT DISTINCT workspace
        FROM accounts
-       WHERE workspace = 'live' AND account_class = 'investment'`,
+       WHERE account_class = 'investment'`,
     )
     .all() as Array<{ workspace: string }>;
 
