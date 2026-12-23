@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import type { DatabaseSync } from 'node:sqlite';
 import { z } from 'zod';
 import { normalizeRow, normalizeRows } from '../db/connection.js';
@@ -11,8 +11,8 @@ import {
   round2,
 } from './accounts.js';
 import { normalizeProvinceCode, resolveWorkspaceProvince } from './budget.js';
-import { getAuthenticatedUser } from '../middleware/pinAuth.js';
-import { HttpError, resolveWorkspace, toPublicWorkspace } from './system.js';
+import { getAuthenticatedUser, isDemoGuestSession } from '../middleware/pinAuth.js';
+import { HttpError, resolveWorkspace, toPublicWorkspace, userLiveWorkspace } from './system.js';
 import { computeSalarySummary } from '@shared/analytics/budget';
 import type {
   PayFrequency,
@@ -25,6 +25,7 @@ import type {
 } from '@shared/types/finance';
 import type {
   PlannerDefaultsResponse,
+  PlannerScope,
   PlanningScenarioResponse,
   PostRetirementConfigResponse,
 } from '@shared/types/api';
@@ -189,225 +190,374 @@ const storedPostRetirementConfigSchema = z.object({
   locked: z.boolean().optional().default(false),
 });
 
-export function createPlannerRouter(db: DatabaseSync): Router {
-  const router = Router();
+const scopeSchema = z.enum(['personal', 'household']).default('personal');
 
-  router.get('/', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
-    const user = getAuthenticatedUser(req, db);
-    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+function resolvePlannerWorkspace(
+  db: DatabaseSync,
+  req: Request,
+): { workspace: Workspace; scope: PlannerScope; householdId: string | null } {
+  const scope: PlannerScope = scopeSchema.parse(req.query.scope ?? 'personal');
+  if (scope === 'personal') {
+    return { workspace: resolveWorkspace(db, req), scope: 'personal', householdId: null };
+  }
 
-    const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, workspace, fxRate);
-    const visibleAccounts = accountsSummary.filter((a) => !a.isHidden);
+  if (isDemoGuestSession(req)) {
+    throw new HttpError(
+      403,
+      'DEMO_RESTRICTED',
+      'Sign in to a personal profile to manage household plans.',
+    );
+  }
+  const user = getAuthenticatedUser(req, db);
+  if (!user) {
+    throw new HttpError(401, 'AUTH_REQUIRED', 'Sign in to manage household plans.');
+  }
 
-    let totalAssetsCad = 0;
-    let currentInvested = 0;
-    let currentDebt = 0;
-    let weightedAprNumerator = 0;
-    let weightedAprDenominator = 0;
-    let monthlyDebtPayment = 0;
+  const selfRow = normalizeRow<{ household_id: string | null }>(
+    db.prepare(`SELECT household_id FROM users WHERE id = ?`).get(user.id) as
+      | Record<string, unknown>
+      | undefined,
+  );
+  const householdId = selfRow?.household_id ? String(selfRow.household_id) : null;
+  if (!householdId) {
+    throw new HttpError(
+      403,
+      'HOUSEHOLD_REQUIRED',
+      'Join or create a household to manage household plans.',
+    );
+  }
 
-    const debtAccounts: NonNullable<PlannerDefaultsResponse['debtAccounts']> = [];
-    const balancesByAccountType: NonNullable<PlannerDefaultsResponse['balancesByAccountType']> = {
-      tfsa: 0,
-      rrsp: 0,
-      fhsa: 0,
-      nonReg: 0,
-      cash: 0,
+  return {
+    workspace: `h:${householdId}:live` as Workspace,
+    scope: 'household',
+    householdId,
+  };
+}
+
+function computeWorkspacePlannerDefaults(
+  db: DatabaseSync,
+  ws: Workspace,
+  fxRate: number,
+) {
+  const { accountsSummary } = loadWorkspaceAccountsAndSummary(db, ws, fxRate);
+  const visibleAccounts = accountsSummary.filter((a) => !a.isHidden);
+
+  let totalAssetsCad = 0;
+  let currentInvested = 0;
+  let currentDebt = 0;
+  let weightedAprNumerator = 0;
+  let weightedAprDenominator = 0;
+  let monthlyDebtPayment = 0;
+
+  const debtAccounts: NonNullable<PlannerDefaultsResponse['debtAccounts']> = [];
+  const balancesByAccountType: NonNullable<PlannerDefaultsResponse['balancesByAccountType']> = {
+    tfsa: 0,
+    rrsp: 0,
+    fhsa: 0,
+    nonReg: 0,
+    cash: 0,
+  };
+
+  for (const acc of visibleAccounts) {
+    if (acc.accountClass === 'investment') {
+      const val = Math.max(0, acc.totalValueCad);
+      currentInvested += val;
+      totalAssetsCad += val;
+      if (acc.subtype === 'tfsa') {
+        balancesByAccountType.tfsa += val;
+      } else if (acc.subtype === 'rrsp') {
+        balancesByAccountType.rrsp += val;
+      } else if (acc.subtype === 'fhsa') {
+        balancesByAccountType.fhsa += val;
+      } else {
+        balancesByAccountType.nonReg += val;
+      }
+    } else if (acc.accountClass === 'banking') {
+      if (acc.totalValueCad >= 0) {
+        totalAssetsCad += acc.totalValueCad;
+        balancesByAccountType.cash += acc.totalValueCad;
+      } else {
+        currentDebt += Math.abs(acc.totalValueCad);
+      }
+    } else if (acc.accountClass === 'asset') {
+      if (acc.totalValueCad >= 0) {
+        totalAssetsCad += acc.totalValueCad;
+      } else {
+        currentDebt += Math.abs(acc.totalValueCad);
+      }
+    } else if (acc.accountClass === 'credit' || acc.accountClass === 'liability') {
+      const debtAmt = acc.totalValueCad < 0 ? Math.abs(acc.totalValueCad) : 0;
+      currentDebt += debtAmt;
+      if (debtAmt > 0) {
+        const apr = acc.apr !== null && Number.isFinite(acc.apr) ? round2(acc.apr) : 0;
+        debtAccounts.push({
+          id: acc.id,
+          name: acc.name,
+          balanceCad: round2(debtAmt),
+          apr,
+        });
+        if (acc.apr !== null && Number.isFinite(acc.apr)) {
+          weightedAprNumerator += debtAmt * acc.apr;
+          weightedAprDenominator += debtAmt;
+        }
+        if (acc.minimumPayment !== null && Number.isFinite(acc.minimumPayment)) {
+          monthlyDebtPayment += acc.minimumPayment;
+        }
+      }
+    }
+  }
+
+  balancesByAccountType.tfsa = round2(balancesByAccountType.tfsa);
+  balancesByAccountType.rrsp = round2(balancesByAccountType.rrsp);
+  balancesByAccountType.fhsa = round2(balancesByAccountType.fhsa);
+  balancesByAccountType.nonReg = round2(balancesByAccountType.nonReg);
+  balancesByAccountType.cash = round2(balancesByAccountType.cash);
+
+  currentInvested = round2(currentInvested);
+  totalAssetsCad = round2(totalAssetsCad);
+  currentDebt = round2(currentDebt);
+  const currentNetWorth = round2(totalAssetsCad - currentDebt);
+
+  // Monthly income from salary profile or actual average income transactions
+  const salaryRow = normalizeRow<Record<string, unknown>>(
+    db
+      .prepare(`SELECT * FROM salary_profiles WHERE workspace = ? ORDER BY updated_at DESC LIMIT 1`)
+      .get(ws) as Record<string, unknown> | undefined,
+  );
+  let monthlyIncome = 0;
+  let salaryProfileId: string | null = null;
+  let employerMatchMonthlyCad = 0;
+  let salaryProvince: ProvinceCode | null = null;
+
+  if (salaryRow) {
+    let deductions: SalaryDeduction[] = [];
+    try {
+      deductions = JSON.parse(String(salaryRow.deductions_json || '[]')) as SalaryDeduction[];
+    } catch {
+      deductions = [];
+    }
+    salaryProfileId = String(salaryRow.id);
+    salaryProvince = normalizeProvinceCode(salaryRow.province);
+    const profile: SalaryProfile = {
+      id: salaryProfileId,
+      workspace: ws,
+      name: String(salaryRow.name),
+      payFrequency: salaryRow.pay_frequency as PayFrequency,
+      grossPerPay: Number(salaryRow.gross_per_pay),
+      netPerPay: Number(salaryRow.net_per_pay),
+      deductions,
+      employerMatchPerPay: Number(salaryRow.employer_match_per_pay),
+      province: salaryProvince ?? 'QC',
+      updatedAt: String(salaryRow.updated_at),
     };
-
-    for (const acc of visibleAccounts) {
-      if (acc.accountClass === 'investment') {
-        const val = Math.max(0, acc.totalValueCad);
-        currentInvested += val;
-        totalAssetsCad += val;
-        if (acc.subtype === 'tfsa') {
-          balancesByAccountType.tfsa += val;
-        } else if (acc.subtype === 'rrsp') {
-          balancesByAccountType.rrsp += val;
-        } else if (acc.subtype === 'fhsa') {
-          balancesByAccountType.fhsa += val;
-        } else {
-          balancesByAccountType.nonReg += val;
-        }
-      } else if (acc.accountClass === 'banking') {
-        if (acc.totalValueCad >= 0) {
-          totalAssetsCad += acc.totalValueCad;
-          balancesByAccountType.cash += acc.totalValueCad;
-        } else {
-          currentDebt += Math.abs(acc.totalValueCad);
-        }
-      } else if (acc.accountClass === 'asset') {
-        if (acc.totalValueCad >= 0) {
-          totalAssetsCad += acc.totalValueCad;
-        } else {
-          currentDebt += Math.abs(acc.totalValueCad);
-        }
-      } else if (acc.accountClass === 'credit' || acc.accountClass === 'liability') {
-        const debtAmt = acc.totalValueCad < 0 ? Math.abs(acc.totalValueCad) : 0;
-        currentDebt += debtAmt;
-        if (debtAmt > 0) {
-          const apr = acc.apr !== null && Number.isFinite(acc.apr) ? round2(acc.apr) : 0;
-          debtAccounts.push({
-            id: acc.id,
-            name: acc.name,
-            balanceCad: round2(debtAmt),
-            apr,
-          });
-          if (acc.apr !== null && Number.isFinite(acc.apr)) {
-            weightedAprNumerator += debtAmt * acc.apr;
-            weightedAprDenominator += debtAmt;
-          }
-          if (acc.minimumPayment !== null && Number.isFinite(acc.minimumPayment)) {
-            monthlyDebtPayment += acc.minimumPayment;
-          }
-        }
-      }
-    }
-
-    balancesByAccountType.tfsa = round2(balancesByAccountType.tfsa);
-    balancesByAccountType.rrsp = round2(balancesByAccountType.rrsp);
-    balancesByAccountType.fhsa = round2(balancesByAccountType.fhsa);
-    balancesByAccountType.nonReg = round2(balancesByAccountType.nonReg);
-    balancesByAccountType.cash = round2(balancesByAccountType.cash);
-
-    currentInvested = round2(currentInvested);
-    totalAssetsCad = round2(totalAssetsCad);
-    currentDebt = round2(currentDebt);
-    const currentNetWorth = round2(totalAssetsCad - currentDebt);
-    const weightedDebtApr =
-      weightedAprDenominator > 0 ? round2(weightedAprNumerator / weightedAprDenominator) : 0;
-    monthlyDebtPayment = round2(monthlyDebtPayment);
-
-    // Monthly income from salary profile or actual average income transactions
-    const salaryRow = normalizeRow<Record<string, unknown>>(
-      db
-        .prepare(`SELECT * FROM salary_profiles WHERE workspace = ? ORDER BY updated_at DESC LIMIT 1`)
-        .get(workspace) as Record<string, unknown> | undefined,
-    );
-    let monthlyIncome = 0;
-    let salaryProfileId: string | null = null;
-    let employerMatchMonthlyCad = 0;
-    let salaryProvince: ProvinceCode | null = null;
-
-    if (salaryRow) {
-      let deductions: SalaryDeduction[] = [];
-      try {
-        deductions = JSON.parse(String(salaryRow.deductions_json || '[]')) as SalaryDeduction[];
-      } catch {
-        deductions = [];
-      }
-      salaryProfileId = String(salaryRow.id);
-      salaryProvince = normalizeProvinceCode(salaryRow.province);
-      const profile: SalaryProfile = {
-        id: salaryProfileId,
-        workspace,
-        name: String(salaryRow.name),
-        payFrequency: salaryRow.pay_frequency as PayFrequency,
-        grossPerPay: Number(salaryRow.gross_per_pay),
-        netPerPay: Number(salaryRow.net_per_pay),
-        deductions,
-        employerMatchPerPay: Number(salaryRow.employer_match_per_pay),
-        province: salaryProvince ?? 'QC',
-        updatedAt: String(salaryRow.updated_at),
-      };
-      const salarySummary = computeSalarySummary(profile);
-      monthlyIncome = salarySummary.monthlyNetCad;
-      employerMatchMonthlyCad = salarySummary.monthlyEmployerMatchCad;
-    } else {
-      const incomeMonths = normalizeRows<{ ym: string; total: number }>(
-        db
-          .prepare(
-            `SELECT substr(date, 1, 7) AS ym, SUM(amount_cad) AS total
-             FROM transactions
-             WHERE workspace = ? AND is_transfer = 0 AND bucket = 'income' AND amount_cad > 0
-             GROUP BY ym
-             ORDER BY ym DESC
-             LIMIT 3`,
-          )
-          .all(workspace) as Record<string, unknown>[],
-      );
-      if (incomeMonths.length > 0) {
-        monthlyIncome = round2(
-          incomeMonths.reduce((sum, r) => sum + Number(r.total), 0) / incomeMonths.length,
-        );
-      }
-    }
-
-    const province = resolveWorkspaceProvince(db, workspace, user?.id, salaryProvince);
-
-    // Monthly expenses from full months of needs + wants outflows (or budget limits fallback)
-    const expenseMonths = normalizeRows<{ ym: string; max_day: number; spent: number }>(
+    const salarySummary = computeSalarySummary(profile);
+    monthlyIncome = salarySummary.monthlyNetCad;
+    employerMatchMonthlyCad = salarySummary.monthlyEmployerMatchCad;
+  } else {
+    const incomeMonths = normalizeRows<{ ym: string; total: number }>(
       db
         .prepare(
-          `SELECT
-             substr(date, 1, 7) AS ym,
-             MAX(CAST(substr(date, 9, 2) AS INTEGER)) AS max_day,
-             SUM(-amount_cad) AS spent
+          `SELECT substr(date, 1, 7) AS ym, SUM(amount_cad) AS total
            FROM transactions
-           WHERE workspace = ?
-             AND is_transfer = 0
-             AND bucket IN ('needs', 'wants')
-           GROUP BY ym
-           ORDER BY ym DESC
-           LIMIT 6`,
-        )
-        .all(workspace) as Record<string, unknown>[],
-    );
-
-    let monthlyExpenses = 0;
-    if (expenseMonths.length > 0) {
-      const fullMonths = expenseMonths.filter((m) => Number(m.max_day) >= 24);
-      const sample = (fullMonths.length > 0 ? fullMonths : expenseMonths).slice(0, 3);
-      monthlyExpenses = round2(
-        Math.max(0, sample.reduce((sum, m) => sum + Number(m.spent), 0) / sample.length),
-      );
-    } else {
-      const budgetNeedsWants = normalizeRow<{ total: number | null }>(
-        db
-          .prepare(
-            `SELECT SUM(monthly_limit) AS total
-             FROM budget_categories
-             WHERE workspace = ? AND bucket IN ('needs', 'wants')`,
-          )
-          .get(workspace) as Record<string, unknown> | undefined,
-      );
-      monthlyExpenses = round2(Number(budgetNeedsWants?.total ?? 0));
-    }
-
-    // Monthly contribution from investment transfers / savings transactions / savings budget
-    const savingsFlowMonths = normalizeRows<{ ym: string; total: number }>(
-      db
-        .prepare(
-          `SELECT substr(date, 1, 7) AS ym, SUM(ABS(amount_cad)) AS total
-           FROM transactions
-           WHERE workspace = ?
-             AND amount_cad < 0
-             AND (bucket = 'savings' OR (is_transfer = 1 AND category = 'Investment Transfer'))
+           WHERE workspace = ? AND is_transfer = 0 AND bucket = 'income' AND amount_cad > 0
            GROUP BY ym
            ORDER BY ym DESC
            LIMIT 3`,
         )
-        .all(workspace) as Record<string, unknown>[],
+        .all(ws) as Record<string, unknown>[],
     );
-
-    let monthlyContribution = 0;
-    if (savingsFlowMonths.length > 0) {
-      monthlyContribution = round2(
-        savingsFlowMonths.reduce((sum, r) => sum + Number(r.total), 0) / savingsFlowMonths.length,
+    if (incomeMonths.length > 0) {
+      monthlyIncome = round2(
+        incomeMonths.reduce((sum, r) => sum + Number(r.total), 0) / incomeMonths.length,
       );
-    } else {
-      const savingsBudget = normalizeRow<{ total: number | null }>(
-        db
-          .prepare(
-            `SELECT SUM(monthly_limit) AS total FROM budget_categories WHERE workspace = ? AND bucket = 'savings'`,
-          )
-          .get(workspace) as Record<string, unknown> | undefined,
-      );
-      const budgetLimit = Number(savingsBudget?.total ?? 0);
-      monthlyContribution =
-        budgetLimit > 0 ? round2(budgetLimit) : round2(Math.max(0, monthlyIncome - monthlyExpenses));
     }
+  }
+
+  // Monthly expenses from full months of needs + wants outflows (or budget limits fallback)
+  const expenseMonths = normalizeRows<{ ym: string; max_day: number; spent: number }>(
+    db
+      .prepare(
+        `SELECT
+           substr(date, 1, 7) AS ym,
+           MAX(CAST(substr(date, 9, 2) AS INTEGER)) AS max_day,
+           SUM(-amount_cad) AS spent
+         FROM transactions
+         WHERE workspace = ?
+           AND is_transfer = 0
+           AND bucket IN ('needs', 'wants')
+         GROUP BY ym
+         ORDER BY ym DESC
+         LIMIT 6`,
+      )
+      .all(ws) as Record<string, unknown>[],
+  );
+
+  let monthlyExpenses = 0;
+  if (expenseMonths.length > 0) {
+    const fullMonths = expenseMonths.filter((m) => Number(m.max_day) >= 24);
+    const sample = (fullMonths.length > 0 ? fullMonths : expenseMonths).slice(0, 3);
+    monthlyExpenses = round2(
+      Math.max(0, sample.reduce((sum, m) => sum + Number(m.spent), 0) / sample.length),
+    );
+  } else {
+    const budgetNeedsWants = normalizeRow<{ total: number | null }>(
+      db
+        .prepare(
+          `SELECT SUM(monthly_limit) AS total
+           FROM budget_categories
+           WHERE workspace = ? AND bucket IN ('needs', 'wants')`,
+        )
+        .get(ws) as Record<string, unknown> | undefined,
+    );
+    monthlyExpenses = round2(Number(budgetNeedsWants?.total ?? 0));
+  }
+
+  // Monthly contribution from investment transfers / savings transactions / savings budget
+  const savingsFlowMonths = normalizeRows<{ ym: string; total: number }>(
+    db
+      .prepare(
+        `SELECT substr(date, 1, 7) AS ym, SUM(ABS(amount_cad)) AS total
+         FROM transactions
+         WHERE workspace = ?
+           AND amount_cad < 0
+           AND (bucket = 'savings' OR (is_transfer = 1 AND category = 'Investment Transfer'))
+         GROUP BY ym
+         ORDER BY ym DESC
+         LIMIT 3`,
+      )
+      .all(ws) as Record<string, unknown>[],
+  );
+
+  let monthlyContribution = 0;
+  if (savingsFlowMonths.length > 0) {
+    monthlyContribution = round2(
+      savingsFlowMonths.reduce((sum, r) => sum + Number(r.total), 0) / savingsFlowMonths.length,
+    );
+  } else {
+    const savingsBudget = normalizeRow<{ total: number | null }>(
+      db
+        .prepare(
+          `SELECT SUM(monthly_limit) AS total FROM budget_categories WHERE workspace = ? AND bucket = 'savings'`,
+        )
+        .get(ws) as Record<string, unknown> | undefined,
+    );
+    const budgetLimit = Number(savingsBudget?.total ?? 0);
+    monthlyContribution =
+      budgetLimit > 0 ? round2(budgetLimit) : round2(Math.max(0, monthlyIncome - monthlyExpenses));
+  }
+
+  return {
+    totalAssetsCad,
+    currentInvested,
+    currentDebt,
+    currentNetWorth,
+    weightedAprNumerator,
+    weightedAprDenominator,
+    monthlyDebtPayment: round2(monthlyDebtPayment),
+    monthlyIncome,
+    monthlyExpenses,
+    monthlyContribution,
+    salaryProfileId,
+    employerMatchMonthlyCad,
+    salaryProvince,
+    debtAccounts,
+    balancesByAccountType,
+  };
+}
+
+export function createPlannerRouter(db: DatabaseSync): Router {
+  const router = Router();
+
+  router.get('/', (req, res) => {
+    const { workspace, scope, householdId } = resolvePlannerWorkspace(db, req);
+    const user = getAuthenticatedUser(req, db);
+    const fxRate = getEffectiveFxRate(db, user?.fxOverride).rate;
+
+    if (scope === 'household' && householdId) {
+      const householdUsers = normalizeRows<{ id: string }>(
+        db
+          .prepare(`SELECT id FROM users WHERE household_id = ? ORDER BY created_at ASC, LOWER(username) ASC`)
+          .all(householdId) as Record<string, unknown>[],
+      );
+
+      let totalAssetsCad = 0;
+      let currentInvested = 0;
+      let currentDebt = 0;
+      let weightedAprNumerator = 0;
+      let weightedAprDenominator = 0;
+      let monthlyDebtPayment = 0;
+      let monthlyIncome = 0;
+      let monthlyExpenses = 0;
+      let monthlyContribution = 0;
+      let employerMatchMonthlyCad = 0;
+      const balancesByAccountType: NonNullable<PlannerDefaultsResponse['balancesByAccountType']> = {
+        tfsa: 0,
+        rrsp: 0,
+        fhsa: 0,
+        nonReg: 0,
+        cash: 0,
+      };
+
+      for (const member of householdUsers) {
+        const d = computeWorkspacePlannerDefaults(db, userLiveWorkspace(member.id), fxRate);
+        totalAssetsCad += d.totalAssetsCad;
+        currentInvested += d.currentInvested;
+        currentDebt += d.currentDebt;
+        weightedAprNumerator += d.weightedAprNumerator;
+        weightedAprDenominator += d.weightedAprDenominator;
+        monthlyDebtPayment += d.monthlyDebtPayment;
+        monthlyIncome += d.monthlyIncome;
+        monthlyExpenses += d.monthlyExpenses;
+        monthlyContribution += d.monthlyContribution;
+        employerMatchMonthlyCad += d.employerMatchMonthlyCad;
+        balancesByAccountType.tfsa += d.balancesByAccountType.tfsa;
+        balancesByAccountType.rrsp += d.balancesByAccountType.rrsp;
+        balancesByAccountType.fhsa += d.balancesByAccountType.fhsa;
+        balancesByAccountType.nonReg += d.balancesByAccountType.nonReg;
+        balancesByAccountType.cash += d.balancesByAccountType.cash;
+      }
+
+      balancesByAccountType.tfsa = round2(balancesByAccountType.tfsa);
+      balancesByAccountType.rrsp = round2(balancesByAccountType.rrsp);
+      balancesByAccountType.fhsa = round2(balancesByAccountType.fhsa);
+      balancesByAccountType.nonReg = round2(balancesByAccountType.nonReg);
+      balancesByAccountType.cash = round2(balancesByAccountType.cash);
+
+      const province = resolveWorkspaceProvince(db, user ? userLiveWorkspace(user.id) : 'live', user?.id, null);
+      const scenarios = normalizeRows<Record<string, unknown>>(
+        db
+          .prepare(`SELECT * FROM planning_scenarios WHERE workspace = ? ORDER BY created_at ASC, id ASC`)
+          .all(workspace) as Record<string, unknown>[],
+      ).map(mapScenarioRow);
+
+      const response: PlannerDefaultsResponse = {
+        activeWorkspace: 'live',
+        scope: 'household',
+        monthlyIncome: round2(monthlyIncome),
+        monthlyExpenses: round2(monthlyExpenses),
+        monthlyContribution: round2(monthlyContribution),
+        currentNetWorth: round2(totalAssetsCad - currentDebt),
+        currentInvested: round2(currentInvested),
+        currentDebt: round2(currentDebt),
+        weightedDebtApr:
+          weightedAprDenominator > 0 ? round2(weightedAprNumerator / weightedAprDenominator) : 0,
+        monthlyDebtPayment: round2(monthlyDebtPayment),
+        province,
+        salaryProfileId: null,
+        employerMatchMonthlyCad: round2(employerMatchMonthlyCad),
+        debtAccounts: [],
+        balancesByAccountType,
+        registeredRooms: [],
+        scenarios,
+      };
+      res.json(response);
+      return;
+    }
+
+    const d = computeWorkspacePlannerDefaults(db, workspace, fxRate);
+    const weightedDebtApr =
+      d.weightedAprDenominator > 0 ? round2(d.weightedAprNumerator / d.weightedAprDenominator) : 0;
+    const province = resolveWorkspaceProvince(db, workspace, user?.id, d.salaryProvince);
 
     const fhsaEligible = resolveRouteFhsaEligibility(db, user?.id);
     const allRooms = listUnifiedRooms(db, workspace, { fhsaEligible, fxRate });
@@ -426,19 +576,20 @@ export function createPlannerRouter(db: DatabaseSync): Router {
 
     const response: PlannerDefaultsResponse = {
       activeWorkspace: toPublicWorkspace(workspace),
-      monthlyIncome,
-      monthlyExpenses,
-      monthlyContribution,
-      currentNetWorth,
-      currentInvested,
-      currentDebt,
+      scope: 'personal',
+      monthlyIncome: d.monthlyIncome,
+      monthlyExpenses: d.monthlyExpenses,
+      monthlyContribution: d.monthlyContribution,
+      currentNetWorth: d.currentNetWorth,
+      currentInvested: d.currentInvested,
+      currentDebt: d.currentDebt,
       weightedDebtApr,
-      monthlyDebtPayment,
+      monthlyDebtPayment: d.monthlyDebtPayment,
       province,
-      salaryProfileId,
-      employerMatchMonthlyCad,
-      debtAccounts,
-      balancesByAccountType,
+      salaryProfileId: d.salaryProfileId,
+      employerMatchMonthlyCad: d.employerMatchMonthlyCad,
+      debtAccounts: d.debtAccounts,
+      balancesByAccountType: d.balancesByAccountType,
       registeredRooms,
       scenarios,
     };
@@ -447,7 +598,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
   });
 
   router.get('/post-retirement', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
+    const { workspace } = resolvePlannerWorkspace(db, req);
     const row = normalizeRow<{ value: string; updated_at: string }>(
       db
         .prepare(`SELECT value, updated_at FROM app_settings WHERE key = ?`)
@@ -474,7 +625,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
   });
 
   router.put('/post-retirement', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
+    const { workspace } = resolvePlannerWorkspace(db, req);
     const parsed = postRetirementConfigSchema.parse(req.body);
     const nowIso = new Date().toISOString();
     const config: PostRetirementConfig = {
@@ -493,7 +644,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
   });
 
   router.post('/scenarios', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
+    const { workspace } = resolvePlannerWorkspace(db, req);
     const body = createScenarioSchema.parse(req.body);
 
     const id = crypto.randomUUID();
@@ -551,7 +702,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
   });
 
   router.patch('/scenarios/:id', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
+    const { workspace } = resolvePlannerWorkspace(db, req);
     const { id } = req.params;
     const body = updateScenarioSchema.parse(req.body);
 
@@ -635,7 +786,7 @@ export function createPlannerRouter(db: DatabaseSync): Router {
   });
 
   router.delete('/scenarios/:id', (req, res) => {
-    const workspace = resolveWorkspace(db, req);
+    const { workspace } = resolvePlannerWorkspace(db, req);
     const { id } = req.params;
 
     const result = db

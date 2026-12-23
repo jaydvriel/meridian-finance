@@ -28,6 +28,7 @@ import {
   type SpendingPhase,
   type WithdrawalOrder,
 } from '@shared/simulation/postRetirement';
+import type { PlannerScope } from '@shared/types/api';
 import type { PostRetirementConfig, ProvinceCode, Workspace } from '@shared/types/finance';
 import { api } from '../../api/client';
 import { RetirementRiskCard } from './RetirementRiskCard';
@@ -103,6 +104,7 @@ type LockedFieldKey = 'startingBalances' | 'retirementAge' | 'monthlySpendingCad
 
 export interface PostRetirementViewProps {
   workspace: Workspace;
+  scope?: PlannerScope;
   defaultProvince: ProvinceCode;
   defaultBuckets: PostRetirementBuckets;
   defaultRetirementAge: number;
@@ -364,6 +366,7 @@ function IncomeMixTooltip({
 
 export function PostRetirementView({
   workspace,
+  scope = 'personal',
   defaultProvince,
   defaultBuckets,
   defaultRetirementAge,
@@ -377,7 +380,10 @@ export function PostRetirementView({
   onReturnToRetirement,
   initialFocus,
 }: PostRetirementViewProps) {
-  const storageKey = `meridian-post-retirement:${workspace}`;
+  const storageKey =
+    scope === 'household'
+      ? `meridian-post-retirement:${workspace}:household`
+      : `meridian-post-retirement:${workspace}`;
 
   const computedDefaults = useMemo(
     () =>
@@ -430,7 +436,7 @@ export function PostRetirementView({
           lockedFields: nextLockedFields,
           valuationMode: nextMode,
         };
-        void api.planner.savePostRetirement(payload).catch(() => {
+        void api.planner.savePostRetirement(payload, scope).catch(() => {
           // Non-blocking fallback: cache locally too
           try {
             window.localStorage.setItem(storageKey, JSON.stringify(nextInputs));
@@ -440,7 +446,7 @@ export function PostRetirementView({
         });
       }, 450);
     },
-    [storageKey],
+    [storageKey, scope],
   );
 
   useEffect(
@@ -462,7 +468,7 @@ export function PostRetirementView({
 
     void (async () => {
       try {
-        const res = await api.planner.getPostRetirement();
+        const res = await api.planner.getPostRetirement(scope);
         if (seq !== loadSeqRef.current) return;
 
         if (res.config) {
@@ -516,12 +522,15 @@ export function PostRetirementView({
             setInputs(migrated);
             setLockedFields(allLocked);
             void api.planner
-              .savePostRetirement({
-                inputs: migrated,
-                locked: true,
-                lockedFields: allLocked,
-                valuationMode,
-              })
+              .savePostRetirement(
+                {
+                  inputs: migrated,
+                  locked: true,
+                  lockedFields: allLocked,
+                  valuationMode,
+                },
+                scope,
+              )
               .then(() => {
                 try {
                   window.localStorage.removeItem(storageKey);
@@ -563,9 +572,9 @@ export function PostRetirementView({
         }
       }
     })();
-    // Only re-hydrate when workspace changes
+    // Only re-hydrate when workspace or scope changes
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [workspace]);
+  }, [workspace, scope]);
 
   // Auto-sync unlocked fields whenever Retirement projection defaults update
   useEffect(() => {

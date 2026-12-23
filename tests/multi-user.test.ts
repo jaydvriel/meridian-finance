@@ -1266,6 +1266,236 @@ describe('Multi-user profiles, username login, and data isolation', () => {
       .set('Cookie', demoCookie)
       .expect(403);
   });
+
+  it('persists household-scoped planner scenarios and post-retirement config shared across members and isolated from personal and other households', async () => {
+    const app = createApp(db);
+
+    const regMom = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'planmom', displayName: 'Mom', password: 'password-1234' })
+      .expect(201);
+    const momCookie = (regMom.headers['set-cookie'] as string[])[0];
+
+    const regDad = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'plandad', displayName: 'Dad', password: 'password-1234' })
+      .expect(201);
+    const dadCookie = (regDad.headers['set-cookie'] as string[])[0];
+
+    const regJay = await request(app)
+      .post('/api/system/auth/register')
+      .send({ username: 'planjay', displayName: 'Jay', password: 'password-1234' })
+      .expect(201);
+    const jayCookie = (regJay.headers['set-cookie'] as string[])[0];
+
+    // Before joining a household, scope=household returns 403 HOUSEHOLD_REQUIRED
+    const noHh = await request(app)
+      .get('/api/planner?scope=household')
+      .set('Cookie', momCookie)
+      .expect(403);
+    expect(noHh.body.error).toBe('HOUSEHOLD_REQUIRED');
+
+    // Create Mom & Dad household
+    const parentsHhRes = await request(app)
+      .post('/api/system/households')
+      .set('Cookie', momCookie)
+      .send({ name: 'Mom & Dad' })
+      .expect(201);
+    const parentsCode = parentsHhRes.body.household.inviteCode as string;
+    await request(app)
+      .post('/api/system/households/join')
+      .set('Cookie', dadCookie)
+      .send({ inviteCode: parentsCode })
+      .expect(200);
+
+    // Create separate household for Jay
+    await request(app)
+      .post('/api/system/households')
+      .set('Cookie', jayCookie)
+      .send({ name: 'Jay Only' })
+      .expect(201);
+
+    // Seed balances for Mom & Dad to verify combined defaults
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', momCookie)
+      .send({ institution: 'RBC', name: 'Mom RRSP', accountClass: 'investment', subtype: 'rrsp', currency: 'CAD', balance: 150000 })
+      .expect(201);
+    await request(app)
+      .post('/api/accounts')
+      .set('Cookie', dadCookie)
+      .send({ institution: 'TD', name: 'Dad TFSA', accountClass: 'investment', subtype: 'tfsa', currency: 'CAD', balance: 50000 })
+      .expect(201);
+
+    // Personal scenario for Mom stays separate from household scenario
+    const momPersonal = await request(app)
+      .post('/api/planner/scenarios')
+      .set('Cookie', momCookie)
+      .send({
+        name: 'Mom Personal Plan',
+        monthlyIncome: 4000,
+        monthlyExpenses: 2500,
+        monthlyContribution: 1000,
+        currentNetWorth: 150000,
+        currentInvested: 150000,
+        currentDebt: 0,
+        debtApr: 0,
+        monthlyDebtPayment: 0,
+        expectedReturnPct: 6,
+        inflationPct: 2,
+        horizonYears: 10,
+      })
+      .expect(201);
+
+    // Mom creates a shared household scenario
+    const hhCreate = await request(app)
+      .post('/api/planner/scenarios?scope=household')
+      .set('Cookie', momCookie)
+      .send({
+        name: 'Mom & Dad Retirement',
+        monthlyIncome: 8000,
+        monthlyExpenses: 5000,
+        monthlyContribution: 2000,
+        currentNetWorth: 200000,
+        currentInvested: 200000,
+        currentDebt: 0,
+        debtApr: 0,
+        monthlyDebtPayment: 0,
+        expectedReturnPct: 5.5,
+        inflationPct: 2.2,
+        horizonYears: 15,
+        retirementAge: 65,
+      })
+      .expect(201);
+    const hhScenarioId = hhCreate.body.scenario.id as string;
+
+    // Dad sees combined defaults AND Mom's saved household scenario
+    const dadHh = await request(app)
+      .get('/api/planner?scope=household')
+      .set('Cookie', dadCookie)
+      .expect(200);
+    expect(dadHh.body.scope).toBe('household');
+    expect(dadHh.body.currentInvested).toBe(200000);
+    expect(dadHh.body.balancesByAccountType.rrsp).toBe(150000);
+    expect(dadHh.body.balancesByAccountType.tfsa).toBe(50000);
+    expect(dadHh.body.scenarios.map((s: { name: string }) => s.name)).toEqual([
+      'Mom & Dad Retirement',
+    ]);
+
+    // Dad updates the shared household scenario; Mom sees the update
+    await request(app)
+      .patch(`/api/planner/scenarios/${hhScenarioId}?scope=household`)
+      .set('Cookie', dadCookie)
+      .send({ name: 'Mom & Dad Retirement v2', monthlyExpenses: 5500 })
+      .expect(200);
+
+    const momHh = await request(app)
+      .get('/api/planner?scope=household')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momHh.body.scenarios[0].name).toBe('Mom & Dad Retirement v2');
+    expect(momHh.body.scenarios[0].monthlyExpenses).toBe(5500);
+
+    // Personal plans remain untouched
+    const momPersList = await request(app)
+      .get('/api/planner')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momPersList.body.scenarios.map((s: { id: string }) => s.id)).toEqual([
+      momPersonal.body.scenario.id,
+    ]);
+
+    // Jay (different household) cannot see, edit, or delete Mom & Dad's household scenario
+    const jayHh = await request(app)
+      .get('/api/planner?scope=household')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(jayHh.body.scenarios).toHaveLength(0);
+    await request(app)
+      .patch(`/api/planner/scenarios/${hhScenarioId}?scope=household`)
+      .set('Cookie', jayCookie)
+      .send({ name: 'Hacked' })
+      .expect(404);
+    await request(app)
+      .delete(`/api/planner/scenarios/${hhScenarioId}?scope=household`)
+      .set('Cookie', jayCookie)
+      .expect(404);
+
+    // Post-retirement config shared within household and isolated from personal + other household
+    const postConfig = {
+      locked: false,
+      inputs: {
+        startingBalances: { tfsa: 50000, rrsp: 150000, nonReg: 0, cash: 10000 },
+        retirementAge: 65,
+        planUntilAge: 95,
+        monthlySpendingCad: 6000,
+        slowGoAge: 75,
+        slowGoPct: 85,
+        noGoAge: 85,
+        noGoPct: 75,
+        noGoHealthcareMonthly: 500,
+        qppMonthly: 1800,
+        qppStartAge: 65,
+        oasMonthly: 1400,
+        oasStartAge: 65,
+        pensionMonthly: 0,
+        pensionStartAge: 65,
+        expectedReturnPct: 5,
+        cashReturnPct: 2,
+        inflationPct: 2.2,
+        withdrawalOrder: 'rrsp_first',
+        taxMode: 'quebec_auto',
+        customTaxRatePct: 20,
+        nonRegInclusionPct: 50,
+      },
+    };
+    await request(app)
+      .put('/api/planner/post-retirement?scope=household')
+      .set('Cookie', momCookie)
+      .send(postConfig)
+      .expect(200);
+
+    const dadPost = await request(app)
+      .get('/api/planner/post-retirement?scope=household')
+      .set('Cookie', dadCookie)
+      .expect(200);
+    expect(dadPost.body.config?.inputs.monthlySpendingCad).toBe(6000);
+
+    const momPersonalPost = await request(app)
+      .get('/api/planner/post-retirement')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momPersonalPost.body.config).toBeNull();
+
+    const jayPost = await request(app)
+      .get('/api/planner/post-retirement?scope=household')
+      .set('Cookie', jayCookie)
+      .expect(200);
+    expect(jayPost.body.config).toBeNull();
+
+    // Dad can delete the shared household scenario
+    await request(app)
+      .delete(`/api/planner/scenarios/${hhScenarioId}?scope=household`)
+      .set('Cookie', dadCookie)
+      .expect(200);
+    const momHhAfter = await request(app)
+      .get('/api/planner?scope=household')
+      .set('Cookie', momCookie)
+      .expect(200);
+    expect(momHhAfter.body.scenarios).toHaveLength(0);
+
+    // Demo guest is blocked
+    const demoRes = await request(app).post('/api/system/auth/demo').expect(200);
+    const demoCookie = (demoRes.headers['set-cookie'] as string[])[0];
+    await request(app)
+      .get('/api/planner?scope=household')
+      .set('Cookie', demoCookie)
+      .expect(403);
+    await request(app)
+      .get('/api/planner/post-retirement?scope=household')
+      .set('Cookie', demoCookie)
+      .expect(403);
+  });
 });
 
 

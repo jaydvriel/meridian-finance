@@ -80,44 +80,6 @@ const SCOPE_OPTIONS: ReadonlyArray<SegmentedOption<InvestmentsScope>> = [
   { value: 'household', label: 'Household' },
 ];
 
-function buildHouseholdBalancesByAccountType(
-  fallback: PlannerDefaultsResponse['balancesByAccountType'],
-  investments: InvestmentsOverviewResponse | null,
-): PlannerDefaultsResponse['balancesByAccountType'] {
-  const slices = investments?.allocationByAccountType;
-  if (!slices || slices.length === 0) return fallback;
-  let tfsa = 0;
-  let rrsp = 0;
-  let fhsa = 0;
-  let nonReg = 0;
-  let cash = 0;
-  for (const slice of slices) {
-    const key = slice.key.toLowerCase();
-    const label = slice.label.toLowerCase();
-    const val = Math.max(0, slice.valueCad);
-    if (key.includes('tfsa') || label.includes('tfsa')) {
-      tfsa += val;
-    } else if (key.includes('rrsp') || label.includes('rrsp') || key.includes('rrif')) {
-      rrsp += val;
-    } else if (key.includes('fhsa') || label.includes('fhsa')) {
-      fhsa += val;
-    } else if (key.includes('cash') || label.includes('cash')) {
-      cash += val;
-    } else {
-      nonReg += val;
-    }
-  }
-  const sum = tfsa + rrsp + fhsa + nonReg + cash;
-  if (sum <= 0) return fallback;
-  return {
-    tfsa: round2(tfsa),
-    rrsp: round2(rrsp),
-    fhsa: round2(fhsa),
-    nonReg: round2(nonReg),
-    cash: round2(cash),
-  };
-}
-
 const RETURN_PRESETS = [
   { label: 'Conservative 5%', value: 5.0 },
   { label: 'Balanced 7%', value: 7.0 },
@@ -394,8 +356,6 @@ export function PlannerPage() {
     useState<InvestmentsOverviewResponse | null>(null);
   const [householdLoading, setHouseholdLoading] = useState<boolean>(false);
   const [householdError, setHouseholdError] = useState<string | null>(null);
-  const householdAppliedKeyRef = useRef<string>('');
-  const prevScopeRef = useRef<InvestmentsScope>('personal');
 
   const [inputs, setInputs] = useState<SimulationInputs | null>(null);
   const [returnDraft, setReturnDraft] = useState<string | null>(null);
@@ -496,7 +456,7 @@ export function PlannerPage() {
       setLoading((prev) => (preserveEdits ? prev : true));
       setError(null);
       try {
-        const res = await api.planner.defaults();
+        const res = await api.planner.defaults(activeScope);
         if (seq !== loadSeqRef.current) return;
         setDefaults(res);
 
@@ -588,7 +548,7 @@ export function PlannerPage() {
         }
       }
     },
-    [workspace, fhsaEligible, buildScenarioInputsWithBalanceMode],
+    [workspace, fhsaEligible, activeScope, buildScenarioInputsWithBalanceMode],
   );
 
   useEffect(() => {
@@ -640,47 +600,6 @@ export function PlannerPage() {
     });
   }, [hasHousehold, activeScope, refreshKey]);
 
-  const effectiveDefaults = useMemo<PlannerDefaultsResponse | null>(() => {
-    if (!defaults) return null;
-    if (activeScope !== 'household' || (!householdInvestments && !householdSummary)) {
-      return defaults;
-    }
-    const combinedDebt =
-      householdSummary?.combined !== null && householdSummary?.combined !== undefined
-        ? round2(householdSummary.combined.liabilitiesCad)
-        : defaults.currentDebt;
-    const combinedInvested = householdInvestments
-      ? round2(householdInvestments.totalMarketValueCad)
-      : defaults.currentInvested;
-    const combinedNetWorth =
-      householdSummary?.combined !== null && householdSummary?.combined !== undefined
-        ? round2(householdSummary.combined.netWorthCad)
-        : householdInvestments
-          ? round2(householdInvestments.totalPortfolioCad - combinedDebt)
-          : defaults.currentNetWorth;
-    const combinedIncome =
-      householdSummary?.combined !== null && householdSummary?.combined !== undefined
-        ? round2(householdSummary.combined.monthlyIncomeCad)
-        : defaults.monthlyIncome;
-    const combinedExpenses =
-      householdSummary?.combined && householdSummary.combined.monthlySpentCad > 0
-        ? round2(householdSummary.combined.monthlySpentCad)
-        : defaults.monthlyExpenses;
-
-    return {
-      ...defaults,
-      currentNetWorth: combinedNetWorth,
-      currentInvested: combinedInvested,
-      currentDebt: combinedDebt,
-      monthlyIncome: combinedIncome,
-      monthlyExpenses: combinedExpenses,
-      balancesByAccountType: buildHouseholdBalancesByAccountType(
-        defaults.balancesByAccountType,
-        householdInvestments,
-      ),
-    };
-  }, [defaults, activeScope, householdInvestments, householdSummary]);
-
   const householdName =
     householdInvestments?.household?.name ??
     householdSummary?.household?.name ??
@@ -731,54 +650,6 @@ export function PlannerPage() {
 
     return Array.from(map.values());
   }, [householdInvestments, householdSummary]);
-
-  // Apply household or personal baseline whenever scope switches (or household data first arrives)
-  useEffect(() => {
-    if (!defaults || !effectiveDefaults) return;
-    const prevScope = prevScopeRef.current;
-
-    if (activeScope === 'household') {
-      if (householdLoading) return;
-      if (!householdInvestments && !householdSummary) return;
-      const appliedKey = `${refreshKey}|${effectiveDefaults.currentNetWorth}|${effectiveDefaults.currentInvested}|${effectiveDefaults.currentDebt}|${effectiveDefaults.monthlyIncome}`;
-      if (prevScope !== 'household' || householdAppliedKeyRef.current !== appliedKey) {
-        const nextInputs = defaultsToSimulationInputs(effectiveDefaults, workspace, fhsaEligible);
-        setInputs(nextInputs);
-        setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
-        setRetirementSpendingSynced(true);
-        setActiveScenarioId(null);
-        setUseSnapshotBalances(false);
-        setShowExtraSavingsField(false);
-        setIsDirty(false);
-        householdAppliedKeyRef.current = appliedKey;
-        prevScopeRef.current = 'household';
-      }
-      return;
-    }
-
-    if (prevScope === 'household') {
-      const nextInputs = defaultsToSimulationInputs(defaults, workspace, fhsaEligible);
-      setInputs(nextInputs);
-      setAnnualRetirementSpending(Math.round(nextInputs.monthlyExpenses * 12));
-      setRetirementSpendingSynced(true);
-      setActiveScenarioId(null);
-      setUseSnapshotBalances(false);
-      setShowExtraSavingsField(false);
-      setIsDirty(false);
-      householdAppliedKeyRef.current = '';
-      prevScopeRef.current = 'personal';
-    }
-  }, [
-    activeScope,
-    defaults,
-    effectiveDefaults,
-    householdLoading,
-    householdInvestments,
-    householdSummary,
-    refreshKey,
-    workspace,
-    fhsaEligible,
-  ]);
 
   // React to incoming URL query updates (e.g., extraSavings, extraDebt, horizon, scenario, compare) after initial load
   const lastQuerySyncKeyRef = useRef<string>('');
@@ -1070,9 +941,8 @@ export function PlannerPage() {
   };
 
   const handleResetToDefaults = () => {
-    const baseline = activeScope === 'household' ? effectiveDefaults : defaults;
-    if (!baseline) return;
-    const baseInputs = defaultsToSimulationInputs(baseline, workspace, fhsaEligible);
+    if (!defaults) return;
+    const baseInputs = defaultsToSimulationInputs(defaults, workspace, fhsaEligible);
     setInputs(baseInputs);
     setAnnualRetirementSpending(Math.round(baseInputs.monthlyExpenses * 12));
     setRetirementSpendingSynced(true);
@@ -1151,10 +1021,6 @@ export function PlannerPage() {
   };
 
   const handleSaveActiveScenario = async () => {
-    if (activeScope === 'household') {
-      notify('Switch to Me to save personal scenarios.', 'info');
-      return;
-    }
     if (!inputs || !defaults) return;
     const existing = activeScenarioId
       ? defaults.scenarios.find((s) => s.id === activeScenarioId)
@@ -1170,7 +1036,7 @@ export function PlannerPage() {
     setSavingScenario(true);
     try {
       const payload = buildScenarioRequest(existing.name, existing.description);
-      const res = await api.planner.updateScenario(existing.id, payload);
+      const res = await api.planner.updateScenario(existing.id, payload, activeScope);
       setDefaults((prev) =>
         prev
           ? {
@@ -1190,10 +1056,6 @@ export function PlannerPage() {
   };
 
   const openSaveAsNewModal = () => {
-    if (activeScope === 'household') {
-      notify('Switch to Me to save personal scenarios.', 'info');
-      return;
-    }
     const active = activeScenarioId
       ? defaults?.scenarios.find((s) => s.id === activeScenarioId)
       : null;
@@ -1215,6 +1077,7 @@ export function PlannerPage() {
     try {
       const res = await api.planner.createScenario(
         buildScenarioRequest(trimmedName, saveDescription.trim()),
+        activeScope,
       );
       setDefaults((prev) =>
         prev
@@ -1240,7 +1103,7 @@ export function PlannerPage() {
     if (!deleteTarget) return;
     setDeletingScenario(true);
     try {
-      await api.planner.deleteScenario(deleteTarget.id);
+      await api.planner.deleteScenario(deleteTarget.id, activeScope);
       const deletedId = deleteTarget.id;
       setDefaults((prev) =>
         prev
@@ -1302,10 +1165,9 @@ export function PlannerPage() {
   );
 
   const expensesDeltaPct = useMemo(() => {
-    const base = activeScope === 'household' ? (effectiveDefaults ?? defaults) : defaults;
-    if (!base || !inputs || base.monthlyExpenses <= 0) return null;
-    return ((inputs.monthlyExpenses - base.monthlyExpenses) / base.monthlyExpenses) * 100;
-  }, [activeScope, effectiveDefaults, defaults, inputs]);
+    if (!defaults || !inputs || defaults.monthlyExpenses <= 0) return null;
+    return ((inputs.monthlyExpenses - defaults.monthlyExpenses) / defaults.monthlyExpenses) * 100;
+  }, [defaults, inputs]);
 
   // Compound summary metrics
   const compoundSummary = useMemo(() => {
@@ -1395,14 +1257,13 @@ export function PlannerPage() {
 
   // Live investable + liquid cash bucket proportions (excludes non-investable property/asset accounts)
   const { liveBucketProportions, postRetirementDefaultTotal } = useMemo(() => {
-    const sourceDefaults = activeScope === 'household' ? effectiveDefaults : defaults;
-    if (!sourceDefaults || !primaryResult || !inputs) {
+    if (!defaults || !primaryResult || !inputs) {
       return {
         liveBucketProportions: { tfsa: 0, rrsp: 0, nonReg: 0, cash: 0 } as PostRetirementBuckets,
         postRetirementDefaultTotal: primaryResult?.finalRealNetWorthCad ?? 0,
       };
     }
-    const b = sourceDefaults.balancesByAccountType;
+    const b = defaults.balancesByAccountType;
     if (!b) {
       return {
         liveBucketProportions: { tfsa: 0, rrsp: 0, nonReg: 0, cash: 0 } as PostRetirementBuckets,
@@ -1416,10 +1277,10 @@ export function PlannerPage() {
       cash: Math.max(0, b.cash),
     };
     const liveInvestableAndCash = b.tfsa + b.rrsp + b.fhsa + b.nonReg + b.cash;
-    const livePureNetWorth = liveInvestableAndCash - sourceDefaults.currentDebt;
+    const livePureNetWorth = liveInvestableAndCash - defaults.currentDebt;
     const nonInvestableAssetCad = Math.max(
       0,
-      round2(sourceDefaults.currentNetWorth - livePureNetWorth),
+      round2(defaults.currentNetWorth - livePureNetWorth),
     );
     const lastPt = primaryResult.points[primaryResult.points.length - 1];
     const inflationFactor = Math.pow(1 + inputs.inflationPct / 100, inputs.horizonYears);
@@ -1438,15 +1299,14 @@ export function PlannerPage() {
       liveBucketProportions: proportions,
       postRetirementDefaultTotal: investableAtEnd,
     };
-  }, [activeScope, effectiveDefaults, defaults, primaryResult, inputs, fhsaEligible]);
+  }, [defaults, primaryResult, inputs, fhsaEligible]);
 
   const startCalendarYear = useMemo(() => {
     const parsed = Number((inputs?.startDate ?? '').slice(0, 4));
     return Number.isFinite(parsed) && parsed > 1900 ? parsed : new Date().getFullYear();
   }, [inputs?.startDate]);
 
-  const baselineDefaults =
-    activeScope === 'household' ? (effectiveDefaults ?? defaults) : defaults;
+  const baselineDefaults = defaults;
 
   const effectiveProvince: ProvinceCode = (defaults?.province ?? appProvince) as ProvinceCode;
 
@@ -1521,7 +1381,7 @@ export function PlannerPage() {
                 <Users size={15} />
               </span>
               <strong>{householdName}</strong>
-              <StatusBadge tone="benchmark" label="Read-only combined baseline" />
+              <StatusBadge tone="benchmark" label="Unified shared plan" />
             </div>
             {baselineDefaults && !householdLoading && !householdError ? (
               <div className="planner-household-totals">
@@ -1613,6 +1473,7 @@ export function PlannerPage() {
           <div key="post-retirement" className="planner-phase-panel">
             <PostRetirementView
               workspace={workspace}
+              scope={activeScope}
               defaultProvince={effectiveProvince}
               defaultBuckets={splitTotalByProportions(
                 postRetirementDefaultTotal,
@@ -1621,7 +1482,9 @@ export function PlannerPage() {
               defaultRetirementAge={inputs.retirementAge ?? 60}
               defaultMonthlySpendingCad={
                 retirementSpendingSynced
-                  ? inputs.monthlyExpenses
+                  ? inputs.monthlyExpenses > 0
+                    ? inputs.monthlyExpenses
+                    : defaults.monthlyExpenses
                   : Math.round(annualRetirementSpending / 12)
               }
               defaultInflationPct={inputs.inflationPct}
@@ -1645,16 +1508,16 @@ export function PlannerPage() {
                   tone="neutral"
                   label={`${comparedIds.length + 1}/4 on chart`}
                 />
-                {activeScope === 'household' ? (
-                  <StatusBadge dot tone="benchmark" label={`${householdName} Baseline`} />
-                ) : isDirty ? (
+                {isDirty ? (
                   <StatusBadge dot tone="warning" label="Unsaved slider tweaks" />
                 ) : activeScenario ? (
                   <StatusBadge dot tone="positive" label={`Loaded: ${activeScenario.name}`} />
+                ) : activeScope === 'household' ? (
+                  <StatusBadge dot tone="benchmark" label={`${householdName} Baseline`} />
                 ) : (
                   <StatusBadge dot tone="benchmark" label="Live Workspace Baseline" />
                 )}
-                {activeScenario && activeScope === 'personal' ? (
+                {activeScenario ? (
                   <label
                     className="planner-snapshot-toggle"
                     title="When unchecked, saved scenario assumptions project onto today's live account balances."
@@ -1687,12 +1550,7 @@ export function PlannerPage() {
                   <button
                     type="button"
                     className="btn btn-secondary btn-sm"
-                    disabled={savingScenario || activeScope === 'household'}
-                    title={
-                      activeScope === 'household'
-                        ? 'Switch to Me to save personal scenarios'
-                        : undefined
-                    }
+                    disabled={savingScenario}
                     onClick={() => {
                       void handleSaveActiveScenario();
                     }}
@@ -1705,12 +1563,6 @@ export function PlannerPage() {
                 <button
                   type="button"
                   className="btn btn-primary btn-sm"
-                  disabled={activeScope === 'household'}
-                  title={
-                    activeScope === 'household'
-                      ? 'Switch to Me to save personal scenarios'
-                      : undefined
-                  }
                   onClick={openSaveAsNewModal}
                 >
                   <BookmarkPlus size={14} />
@@ -1721,12 +1573,6 @@ export function PlannerPage() {
                   <button
                     type="button"
                     className="btn btn-danger btn-sm"
-                    disabled={activeScope === 'household'}
-                    title={
-                      activeScope === 'household'
-                        ? 'Switch to Me to manage personal scenarios'
-                        : undefined
-                    }
                     onClick={() => setDeleteTarget(activeScenario)}
                   >
                     <Trash2 size={14} />
@@ -1785,14 +1631,9 @@ export function PlannerPage() {
                       <button
                         type="button"
                         className="scenario-chip-delete"
-                        disabled={activeScope === 'household'}
                         onClick={() => setDeleteTarget(scen)}
                         aria-label={`Delete ${scen.name}`}
-                        title={
-                          activeScope === 'household'
-                            ? 'Switch to Me to manage personal scenarios'
-                            : `Delete ${scen.name}`
-                        }
+                        title={`Delete ${scen.name}`}
                       >
                         <Trash2 size={12} />
                       </button>

@@ -67,6 +67,7 @@ import type {
   PlaidLinkTokenRequest,
   PlaidLinkTokenResponse,
   PlannerDefaultsResponse,
+  PlannerScope,
   PlanningScenarioResponse,
   PostRetirementConfigResponse,
   RebalanceCalculateRequest,
@@ -901,31 +902,45 @@ export const api = {
   },
 
   planner: {
-    defaults: () => request<PlannerDefaultsResponse>('/api/planner'),
-    createScenario: (req: CreatePlanningScenarioRequest) =>
-      request<PlanningScenarioResponse>('/api/planner/scenarios', {
-        method: 'POST',
-        body: JSON.stringify(req),
-      }),
-    updateScenario: (id: string, req: UpdatePlanningScenarioRequest) =>
+    defaults: (scope?: PlannerScope) =>
+      request<PlannerDefaultsResponse>(
+        `/api/planner${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+      ),
+    createScenario: (req: CreatePlanningScenarioRequest, scope?: PlannerScope) =>
       request<PlanningScenarioResponse>(
-        `/api/planner/scenarios/${encodeURIComponent(id)}`,
+        `/api/planner/scenarios${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+        {
+          method: 'POST',
+          body: JSON.stringify(req),
+        },
+      ),
+    updateScenario: (id: string, req: UpdatePlanningScenarioRequest, scope?: PlannerScope) =>
+      request<PlanningScenarioResponse>(
+        `/api/planner/scenarios/${encodeURIComponent(id)}${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
         {
           method: 'PATCH',
           body: JSON.stringify(req),
         },
       ),
-    deleteScenario: (id: string) =>
-      request<{ ok?: boolean }>(`/api/planner/scenarios/${encodeURIComponent(id)}`, {
-        method: 'DELETE',
-      }),
-    getPostRetirement: () =>
-      request<PostRetirementConfigResponse>('/api/planner/post-retirement'),
-    savePostRetirement: (config: PostRetirementConfig) =>
-      request<PostRetirementConfigResponse>('/api/planner/post-retirement', {
-        method: 'PUT',
-        body: JSON.stringify(config),
-      }),
+    deleteScenario: (id: string, scope?: PlannerScope) =>
+      request<{ ok?: boolean }>(
+        `/api/planner/scenarios/${encodeURIComponent(id)}${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+        {
+          method: 'DELETE',
+        },
+      ),
+    getPostRetirement: (scope?: PlannerScope) =>
+      request<PostRetirementConfigResponse>(
+        `/api/planner/post-retirement${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+      ),
+    savePostRetirement: (config: PostRetirementConfig, scope?: PlannerScope) =>
+      request<PostRetirementConfigResponse>(
+        `/api/planner/post-retirement${buildQuery({ scope: scope && scope !== 'personal' ? scope : undefined })}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify(config),
+        },
+      ),
   },
 
   connections: {

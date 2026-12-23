@@ -992,8 +992,11 @@ export interface UpdateTargetWeightsRequest {
 // /api/planner
 // ---------------------------------------------------------------------------
 
+export type PlannerScope = 'personal' | 'household';
+
 export interface PlannerDefaultsResponse {
   activeWorkspace: Workspace;
+  scope?: PlannerScope;
   monthlyIncome: number;
   monthlyExpenses: number;
   monthlyContribution: number;
