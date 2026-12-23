@@ -1,15 +1,15 @@
 .settings-workspace-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--space-3);
+  gap: 10px;
 }
 
 .settings-workspace-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 6px;
-  padding: 16px 18px;
+  gap: 4px;
+  padding: 12px 14px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-hairline);
   background-color: var(--bg-subtle);
@@ -28,14 +28,23 @@
 
 .settings-workspace-title {
   font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 0.9rem;
+  line-height: 1.3;
   color: var(--text-primary);
 }
 
 .settings-workspace-desc {
-  font-size: 0.8125rem;
+  font-size: 0.8rem;
   color: var(--text-secondary);
-  line-height: 1.45;
+  line-height: 1.35;
+}
+
+#section-workspace .card-body {
+  gap: 12px;
+}
+
+#section-workspace .section-divider {
+  margin: 0;
 }
 
 .settings-toggle-row {
@@ -565,6 +574,27 @@
   .settings-remote-status-grid,
   .settings-install-grid {
     grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 768px) {
+  .settings-workspace-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .settings-workspace-card {
+    padding: 10px 12px;
+    gap: 3px;
+  }
+
+  .settings-workspace-desc {
+    font-size: 0.78rem;
+    line-height: 1.35;
+  }
+
+  #section-workspace .card-body {
+    gap: 10px;
   }
 }
 
