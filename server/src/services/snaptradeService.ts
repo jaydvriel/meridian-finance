@@ -907,6 +907,22 @@ export async function syncSnapTradeAccount(
         connIdToInstitution.set(a.id, name);
       }
     }
+
+    // Trigger a live brokerage refresh on each authorization so SnapTrade pulls
+    // newly executed trades instead of returning only its cached daily snapshot.
+    await Promise.allSettled(
+      authList
+        .filter((a): a is SnapTradeAuthorizationPayload & { id: string } => Boolean(a.id))
+        .map((a) =>
+          callSnapTrade<unknown>(
+            'POST',
+            `/authorizations/${encodeURIComponent(a.id)}/refresh`,
+            clientId,
+            consumerKey,
+            resolvedAuth.authQuery,
+          ).catch(() => null),
+        ),
+    );
   } catch {
     // Non-fatal: institution name falls back to account fields or default
   }
