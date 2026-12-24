@@ -36,6 +36,8 @@ export interface AdditionalPension {
   endAge?: number;
   /** When false, monthly amount stays flat in nominal dollars and erodes with inflation. Defaults to true. */
   indexed?: boolean;
+  /** Percentage of inflation applied to this pension (e.g. 0 = fixed, 50 = 50% of CPI, 100 = full CPI). */
+  indexingPct?: number;
 }
 
 export interface PostRetirementInputs {
@@ -317,7 +319,14 @@ export function runPostRetirementSimulation(
         if (age < p.startAge) continue;
         if (p.endAge != null && Number.isFinite(p.endAge) && age > p.endAge) continue;
         const annual = Math.max(0, p.monthlyAmount) * 12;
-        additionalPensionReal += p.indexed === false ? annual / inflFactor : annual;
+        const indexRatio =
+          p.indexingPct !== undefined && Number.isFinite(p.indexingPct)
+            ? Math.max(0, Math.min(200, p.indexingPct)) / 100
+            : p.indexed === false
+              ? 0
+              : 1;
+        const nominalFactor = Math.pow(1 + (Math.max(0, inputs.inflationPct) / 100) * indexRatio, y);
+        additionalPensionReal += (annual * nominalFactor) / inflFactor;
       }
     }
     const pensionReal = legacyPensionReal + additionalPensionReal;

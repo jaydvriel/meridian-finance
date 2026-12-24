@@ -1038,6 +1038,10 @@ export function PostRetirementView({
 
   const result = useMemo(() => runPostRetirementSimulation(simInputs), [simInputs]);
 
+  const [partnerAgeOverrides, setPartnerAgeOverrides] = useState<
+    Record<string, { retirementAge?: number }>
+  >({});
+
   const householdDualResult = useMemo(() => {
     if (scope !== 'household' || householdMembers.length < 2) {
       return null;
@@ -1047,9 +1051,10 @@ export function PostRetirementView({
       const saved = member.postRetirementConfig?.inputs;
       const memberAge = computeAgeFromDob(member.dateOfBirth) ?? member.currentAge;
       const memberRetireAge =
+        partnerAgeOverrides[member.id]?.retirementAge ??
         saved?.retirementAge ??
         member.retirementAge ??
-        (memberAge !== null ? Math.min(80, Math.max(30, memberAge + 3)) : simInputs.retirementAge);
+        (memberAge !== null ? Math.min(80, Math.max(30, memberAge)) : simInputs.retirementAge);
 
       const memberBuckets: PostRetirementBuckets = saved?.startingBalances ?? {
         tfsa: Math.round(member.balancesByAccountType.tfsa + member.balancesByAccountType.fhsa),
@@ -1078,7 +1083,7 @@ export function PostRetirementView({
     });
 
     return simulateHouseholdPostRetirement(partnerInputs);
-  }, [scope, householdMembers, simInputs, defaultProvince]);
+  }, [scope, householdMembers, simInputs, defaultProvince, partnerAgeOverrides]);
 
   const crashResult = useMemo(() => {
     if (!showCrashOverlay) return null;
@@ -2044,13 +2049,43 @@ export function PostRetirementView({
                             <label className="pr-pension-indexed">
                               <input
                                 type="checkbox"
-                                checked={pension.indexed !== false}
+                                checked={(pension.indexingPct ?? (pension.indexed === false ? 0 : 100)) > 0}
                                 onChange={(e) =>
-                                  updatePension(pension.id, { indexed: e.target.checked })
+                                  updatePension(pension.id, {
+                                    indexed: e.target.checked,
+                                    indexingPct: e.target.checked
+                                      ? (pension.indexingPct && pension.indexingPct > 0
+                                          ? pension.indexingPct
+                                          : 100)
+                                      : 0,
+                                  })
                                 }
                               />
-                              <span>Indexed to inflation</span>
+                              <span>Indexed</span>
                             </label>
+                            <div className="row-sm" style={{ gap: 4, alignItems: 'center' }}>
+                              <input
+                                type="number"
+                                min={0}
+                                max={200}
+                                step={5}
+                                aria-label="Inflation indexing percentage"
+                                className="input input-sm tabular-nums"
+                                style={{ width: 64, padding: '2px 6px', height: 26 }}
+                                value={pension.indexingPct ?? (pension.indexed === false ? 0 : 100)}
+                                onChange={(e) => {
+                                  const raw = Number(e.target.value);
+                                  const pct = Number.isFinite(raw) ? Math.min(200, Math.max(0, raw)) : 0;
+                                  updatePension(pension.id, {
+                                    indexed: pct > 0,
+                                    indexingPct: pct,
+                                  });
+                                }}
+                              />
+                              <span className="text-secondary" style={{ fontSize: '0.75rem' }}>
+                                % of inflation
+                              </span>
+                            </div>
                           </div>
                         </div>
                       ))}
@@ -2292,11 +2327,33 @@ export function PostRetirementView({
                         gap: 6,
                       }}
                     >
-                      <div className="row-between">
+                      <div className="row-between" style={{ gap: 8 }}>
                         <strong style={{ fontSize: '0.92rem' }}>{p.name}</strong>
-                        <span className="text-secondary" style={{ fontSize: '0.78rem' }}>
-                          Retires Age {p.retirementAge}
-                        </span>
+                        <label
+                          className="row-sm"
+                          style={{ gap: 4, fontSize: '0.75rem', color: 'var(--text-secondary)' }}
+                        >
+                          <span>Retire Age</span>
+                          <input
+                            type="number"
+                            min={30}
+                            max={90}
+                            className="input input-sm tabular-nums"
+                            style={{ width: 58, height: 26, padding: '2px 6px' }}
+                            value={p.retirementAge}
+                            onChange={(e) => {
+                              const v = Number(e.target.value);
+                              if (!Number.isFinite(v)) return;
+                              setPartnerAgeOverrides((prev) => ({
+                                ...prev,
+                                [p.id]: {
+                                  ...prev[p.id],
+                                  retirementAge: Math.min(90, Math.max(30, Math.round(v))),
+                                },
+                              }));
+                            }}
+                          />
+                        </label>
                       </div>
                       <div className="row-between" style={{ fontSize: '0.82rem' }}>
                         <span className="text-secondary">Starting Buckets</span>

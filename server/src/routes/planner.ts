@@ -113,7 +113,7 @@ const createScenarioSchema = z.object({
   monthlyDebtPayment: z.number().finite().min(0),
   expectedReturnPct: z.number().finite().min(-50).max(50),
   inflationPct: z.number().finite().min(0).max(30),
-  horizonYears: z.number().int().min(1).max(60),
+  horizonYears: z.number().int().min(0).max(60),
   extraMonthlySavings: z.number().finite().min(0).optional().default(0),
   extraDebtPayment: z.number().finite().min(0).optional().default(0),
   tfsaAnnualContribution: z.number().finite().min(0).optional().default(0),
@@ -142,6 +142,7 @@ const additionalPensionSchema = z.object({
     .optional()
     .transform((v) => (v === null ? undefined : v)),
   indexed: z.boolean().optional(),
+  indexingPct: z.number().finite().min(0).max(200).optional(),
 });
 
 const postRetirementInputsSchema = z.object({

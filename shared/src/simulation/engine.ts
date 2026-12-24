@@ -121,7 +121,7 @@ function clampHorizonYears(years: number): number {
   if (!Number.isFinite(years)) {
     return 20;
   }
-  return Math.min(40, Math.max(1, Math.round(years)));
+  return Math.min(40, Math.max(0, Math.round(years)));
 }
 
 export function normalizeInputs(inputs: SimulationInputs): SimulationInputs {

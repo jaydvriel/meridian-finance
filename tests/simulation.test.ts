@@ -291,8 +291,9 @@ describe('Simulation Engine', () => {
     expect(sim.points[0].netWorthCad).toBeCloseTo(140795.58, 2);
     expect(sim.points).toHaveLength(241);
 
-    // Clamp horizonYears 1..40
-    expect(runSimulation(makeInputs({ horizonYears: 0 })).points).toHaveLength(13);
+    // Clamp horizonYears 0..40
+    expect(runSimulation(makeInputs({ horizonYears: 0 })).points).toHaveLength(1);
+    expect(runSimulation(makeInputs({ horizonYears: -5 })).points).toHaveLength(1);
     expect(runSimulation(makeInputs({ horizonYears: 99 })).points).toHaveLength(481);
   });
 });

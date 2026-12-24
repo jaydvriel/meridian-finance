@@ -268,6 +268,9 @@ export function PlannerPage() {
     () => computeAgeFromDob(currentUser?.dateOfBirth),
     [currentUser?.dateOfBirth],
   );
+  const [memberAgeOverrides, setMemberAgeOverrides] = useState<
+    Record<string, { currentAge?: number; retirementAge?: number }>
+  >({});
   const activeScope: InvestmentsScope =
     hasHousehold && rawScopeParam === 'household' ? 'household' : 'personal';
 
@@ -480,7 +483,7 @@ export function PlannerPage() {
           if (urlHorizonRef.current && Number.isFinite(horizonVal)) {
             nextInputs = {
               ...nextInputs,
-              horizonYears: Math.min(40, Math.max(1, Math.round(horizonVal))),
+              horizonYears: Math.min(40, Math.max(0, Math.round(horizonVal))),
             };
           }
           const extraDebtVal = Number(urlExtraDebtRef.current);
@@ -690,7 +693,7 @@ export function PlannerPage() {
     if (urlHorizonParam) {
       const h = Number(urlHorizonParam);
       if (Number.isFinite(h)) {
-        const clamped = Math.min(40, Math.max(1, Math.round(h)));
+        const clamped = Math.min(40, Math.max(0, Math.round(h)));
         if (clamped !== inputs.horizonYears) {
           setInputs((prev) => (prev ? { ...prev, horizonYears: clamped } : prev));
         }
@@ -2143,7 +2146,7 @@ export function PlannerPage() {
                       <input
                         id="ctrl-horizon"
                         type="number"
-                        min={1}
+                        min={0}
                         max={40}
                         step={1}
                         className="input input-sm"
@@ -2151,7 +2154,7 @@ export function PlannerPage() {
                         onChange={(e) =>
                           updateInput(
                             'horizonYears',
-                            Math.min(40, Math.max(1, Math.round(Number(e.target.value) || 1))),
+                            Math.min(40, Math.max(0, Math.round(Number(e.target.value) || 0))),
                           )
                         }
                       />
@@ -2162,14 +2165,14 @@ export function PlannerPage() {
                     type="range"
                     aria-label="Time Horizon slider"
                     className="planner-range"
-                    min={1}
+                    min={0}
                     max={40}
                     step={1}
                     value={inputs.horizonYears}
                     onChange={(e) => updateInput('horizonYears', Number(e.target.value))}
                   />
                   <div className="control-meta-row">
-                    <span>1 yr</span>
+                    <span>0 yrs</span>
                     <span>
                       Target year: {startCalendarYear + inputs.horizonYears}
                       {inputs.currentAge ? ` (Age ${inputs.currentAge + inputs.horizonYears})` : ''}
@@ -2371,13 +2374,13 @@ export function PlannerPage() {
                 {(() => {
                   const baseAge = inputs.currentAge ?? dobAge ?? 31;
                   const targetAge = inputs.retirementAge ?? 60;
-                  const yearsToRetire = Math.min(40, Math.max(1, Math.round(targetAge - baseAge)));
+                  const yearsToRetire = Math.min(40, Math.max(0, Math.round(targetAge - baseAge)));
                   const retirementDateFromDob = computeDateAtAge(
                     currentUser?.dateOfBirth,
                     baseAge + yearsToRetire,
                   );
                   const applyYearsToRetire = (rawYears: number) => {
-                    const clamped = Math.min(40, Math.max(1, Math.round(rawYears || 1)));
+                    const clamped = Math.min(40, Math.max(0, Math.round(Number.isFinite(rawYears) ? rawYears : 0)));
                     updateInput('retirementAge', Math.min(100, baseAge + clamped));
                     updateInput('horizonYears', clamped);
                   };
@@ -2389,14 +2392,14 @@ export function PlannerPage() {
                           <InfoTooltip
                             ariaLabel="About Time to Retirement"
                             title="Time to Retirement"
-                            description="Years remaining until retirement. Adjusting this updates Target Retire Age and sets the projection horizon so Post-Retirement uses this exact timeline."
+                            description="Years remaining until retirement (0 = retiring now). Adjusting this updates Target Retire Age and sets the projection horizon so Post-Retirement uses this exact timeline."
                           />
                         </label>
                         <div className="input-group control-inline-input control-inline-input--narrow">
                           <input
                             id="ctrl-time-to-retire"
                             type="number"
-                            min={1}
+                            min={0}
                             max={40}
                             step={1}
                             className="input input-sm tabular-nums"
@@ -2410,14 +2413,14 @@ export function PlannerPage() {
                         type="range"
                         aria-label="Time to Retirement slider"
                         className="planner-range"
-                        min={1}
+                        min={0}
                         max={40}
                         step={1}
                         value={yearsToRetire}
                         onChange={(e) => applyYearsToRetire(Number(e.target.value))}
                       />
                       <div className="control-meta-row">
-                        <span>1 yr</span>
+                        <span>0 yrs</span>
                         <span>
                           Retires{' '}
                           {retirementDateFromDob
@@ -2489,7 +2492,7 @@ export function PlannerPage() {
                               ? Number(next.slice('retire:'.length))
                               : Number(next);
                             if (Number.isFinite(years)) {
-                              updateInput('horizonYears', Math.min(40, Math.max(1, years)));
+                              updateInput('horizonYears', Math.min(40, Math.max(0, years)));
                             }
                           }}
                         />
@@ -2928,15 +2931,19 @@ export function PlannerPage() {
                     >
                       {defaults.householdMembers.map((member) => {
                         const memberAge =
+                          memberAgeOverrides[member.id]?.currentAge ??
                           computeAgeFromDob(member.dateOfBirth) ??
                           member.currentAge ??
                           inputs.currentAge ??
                           31;
                         const memberRetireAge =
-                          member.retirementAge ?? inputs.retirementAge ?? 60;
+                          memberAgeOverrides[member.id]?.retirementAge ??
+                          member.retirementAge ??
+                          inputs.retirementAge ??
+                          60;
                         const memberHorizon = Math.min(
                           40,
-                          Math.max(1, inputs.horizonYears),
+                          Math.max(0, memberRetireAge - memberAge),
                         );
                         const memberSim = runSimulation({
                           ...inputs,
@@ -2972,8 +2979,62 @@ export function PlannerPage() {
                             <div className="row-between">
                               <strong style={{ fontSize: '0.92rem' }}>{member.displayName}</strong>
                               <span className="text-secondary" style={{ fontSize: '0.78rem' }}>
-                                Age {memberAge} → {memberAge + memberHorizon}
+                                {memberHorizon === 0
+                                  ? `Age ${memberAge} (Now)`
+                                  : `Age ${memberAge} → ${memberRetireAge} (${memberHorizon}Y)`}
                               </span>
+                            </div>
+                            <div className="row-sm" style={{ gap: 8 }}>
+                              <label
+                                className="field"
+                                style={{ flex: 1, fontSize: '0.72rem', color: 'var(--text-secondary)' }}
+                              >
+                                <span>Age</span>
+                                <input
+                                  type="number"
+                                  min={18}
+                                  max={95}
+                                  className="input input-sm tabular-nums"
+                                  style={{ height: 26, padding: '2px 6px' }}
+                                  value={memberAge}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    setMemberAgeOverrides((prev) => ({
+                                      ...prev,
+                                      [member.id]: {
+                                        ...prev[member.id],
+                                        currentAge: Math.min(95, Math.max(18, Math.round(v))),
+                                      },
+                                    }));
+                                  }}
+                                />
+                              </label>
+                              <label
+                                className="field"
+                                style={{ flex: 1, fontSize: '0.72rem', color: 'var(--text-secondary)' }}
+                              >
+                                <span>Retire Age</span>
+                                <input
+                                  type="number"
+                                  min={18}
+                                  max={100}
+                                  className="input input-sm tabular-nums"
+                                  style={{ height: 26, padding: '2px 6px' }}
+                                  value={memberRetireAge}
+                                  onChange={(e) => {
+                                    const v = Number(e.target.value);
+                                    if (!Number.isFinite(v)) return;
+                                    setMemberAgeOverrides((prev) => ({
+                                      ...prev,
+                                      [member.id]: {
+                                        ...prev[member.id],
+                                        retirementAge: Math.min(100, Math.max(18, Math.round(v))),
+                                      },
+                                    }));
+                                  }}
+                                />
+                              </label>
                             </div>
                             <div className="row-between" style={{ fontSize: '0.82rem' }}>
                               <span className="text-secondary">Starting</span>
