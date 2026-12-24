@@ -35,6 +35,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Columns3,
   Edit3,
   Plus,
   RefreshCw,
@@ -117,6 +118,81 @@ import './InvestmentsPage.css';
 type PerformanceMode = 'value' | 'benchmark';
 type AllocationAngle = 'account' | 'currency' | 'asset' | 'sector' | 'holdings';
 type RebalanceMode = 'buy_only' | 'full';
+type ToggleableHoldingColumnId =
+  | 'security'
+  | 'shares'
+  | 'avgCost'
+  | 'livePrice'
+  | 'dayChange'
+  | 'marketValue'
+  | 'unrealizedGl'
+  | 'weightTarget';
+
+const HOLDINGS_COLUMNS: ReadonlyArray<{ id: ToggleableHoldingColumnId; label: string }> = [
+  { id: 'security', label: 'Security & Account' },
+  { id: 'shares', label: 'Shares' },
+  { id: 'avgCost', label: 'Avg Cost' },
+  { id: 'livePrice', label: 'Live Price' },
+  { id: 'dayChange', label: "Day's Change" },
+  { id: 'marketValue', label: 'Market Value' },
+  { id: 'unrealizedGl', label: 'Unrealized G/L' },
+  { id: 'weightTarget', label: 'Weight / Target' },
+];
+
+const DEFAULT_VISIBLE_HOLDING_COLUMNS: Record<ToggleableHoldingColumnId, boolean> = {
+  security: true,
+  shares: true,
+  avgCost: true,
+  livePrice: true,
+  dayChange: true,
+  marketValue: true,
+  unrealizedGl: true,
+  weightTarget: true,
+};
+
+const HOLDING_COLUMNS_STORAGE_KEY = 'meridian.investments.holdingColumns.v1';
+const LIVE_FEED_STORAGE_KEY = 'meridian.investments.liveFeedEnabled';
+
+function readStoredHoldingColumns(): Record<ToggleableHoldingColumnId, boolean> {
+  try {
+    const raw = window.localStorage.getItem(HOLDING_COLUMNS_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_VISIBLE_HOLDING_COLUMNS };
+    const parsed = JSON.parse(raw) as Partial<Record<ToggleableHoldingColumnId, unknown>>;
+    const next = { ...DEFAULT_VISIBLE_HOLDING_COLUMNS };
+    for (const col of HOLDINGS_COLUMNS) {
+      if (typeof parsed[col.id] === 'boolean') {
+        next[col.id] = parsed[col.id] as boolean;
+      }
+    }
+    return next;
+  } catch {
+    return { ...DEFAULT_VISIBLE_HOLDING_COLUMNS };
+  }
+}
+
+function readStoredLiveFeedEnabled(): boolean {
+  try {
+    return window.localStorage.getItem(LIVE_FEED_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+function formatRelativeAge(iso: string | null, nowMs: number): string {
+  if (!iso) return '—';
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return '—';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 10) return 'just now';
+  if (diffSec < 60) return `${diffSec}s ago`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m ago`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h ago`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `${diffDays}d ago`;
+}
+
 type HoldingsSortKey =
   | 'symbol'
   | 'quantity'
@@ -571,6 +647,14 @@ export function InvestmentsPage() {
   const [fetchingRange, setFetchingRange] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [refreshingQuotes, setRefreshingQuotes] = useState<boolean>(false);
+  const [liveFeedEnabled, setLiveFeedEnabled] = useState<boolean>(() => readStoredLiveFeedEnabled());
+  const [lastBrokerSyncAt, setLastBrokerSyncAt] = useState<string | null>(null);
+  const [nowTickMs, setNowTickMs] = useState<number>(() => Date.now());
+  const [visibleHoldingColumns, setVisibleHoldingColumns] = useState<
+    Record<ToggleableHoldingColumnId, boolean>
+  >(() => readStoredHoldingColumns());
+  const [columnMenuOpen, setColumnMenuOpen] = useState<boolean>(false);
+  const columnMenuRef = useRef<HTMLDivElement | null>(null);
   const [plansBySymbol, setPlansBySymbol] = useState<Record<string, StockPlanDto>>({});
   const [alertsBySymbol, setAlertsBySymbol] = useState<Record<string, StockAlertDto[]>>({});
 
@@ -1992,26 +2076,152 @@ export function InvestmentsPage() {
     }
   };
 
-  // Automatically refresh stale quotes (> 2 min old) on load and every 5 min while visible
+  // Automatically refresh stale quotes (> 2 min old) on load, every 5 min while visible,
+  // or every 60s when Live 60s mode is enabled.
   const autoRefreshInFlightRef = useRef(false);
   const lastAutoRefreshAtRef = useRef(0);
-  const autoRefreshQuotesQuietly = useCallback(async () => {
-    if (demoGuest || autoRefreshInFlightRef.current) return;
-    const now = Date.now();
-    if (now - lastAutoRefreshAtRef.current < 2 * 60 * 1000) return;
-    autoRefreshInFlightRef.current = true;
-    lastAutoRefreshAtRef.current = now;
-    setRefreshingQuotes(true);
+  const autoRefreshQuotesQuietly = useCallback(
+    async (minIntervalMs = 2 * 60 * 1000) => {
+      if (demoGuest || autoRefreshInFlightRef.current) return;
+      const now = Date.now();
+      if (now - lastAutoRefreshAtRef.current < minIntervalMs) return;
+      autoRefreshInFlightRef.current = true;
+      lastAutoRefreshAtRef.current = now;
+      setRefreshingQuotes(true);
+      try {
+        await api.investments.refreshQuotes();
+        await loadOverview(range, false);
+        setNowTickMs(Date.now());
+      } catch {
+        // Non-blocking background refresh
+      } finally {
+        autoRefreshInFlightRef.current = false;
+        setRefreshingQuotes(false);
+      }
+    },
+    [demoGuest, loadOverview, range],
+  );
+
+  const toggleLiveFeed = useCallback(() => {
+    setLiveFeedEnabled((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(LIVE_FEED_STORAGE_KEY, String(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      if (next) {
+        void autoRefreshQuotesQuietly(0);
+      }
+      return next;
+    });
+  }, [autoRefreshQuotesQuietly]);
+
+  const toggleHoldingColumn = useCallback((colId: ToggleableHoldingColumnId) => {
+    setVisibleHoldingColumns((prev) => {
+      const next = { ...prev, [colId]: !prev[colId] };
+      try {
+        window.localStorage.setItem(HOLDING_COLUMNS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  const resetHoldingColumns = useCallback(() => {
+    const next = { ...DEFAULT_VISIBLE_HOLDING_COLUMNS };
+    setVisibleHoldingColumns(next);
     try {
-      await api.investments.refreshQuotes();
-      await loadOverview(range, false);
+      window.localStorage.setItem(HOLDING_COLUMNS_STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // Non-blocking background refresh
-    } finally {
-      autoRefreshInFlightRef.current = false;
-      setRefreshingQuotes(false);
+      // Ignore storage quota errors
     }
-  }, [demoGuest, loadOverview, range]);
+  }, []);
+
+  useEffect(() => {
+    if (!columnMenuOpen) return undefined;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (columnMenuRef.current && !columnMenuRef.current.contains(e.target as Node)) {
+        setColumnMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setColumnMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [columnMenuOpen]);
+
+  useEffect(() => {
+    if (demoGuest || isHouseholdView) return undefined;
+    let cancelled = false;
+    api.connections
+      .list()
+      .then((res) => {
+        if (cancelled) return;
+        const brokerageSyncs = res.connections
+          .filter((c) => c.provider === 'snaptrade' && c.lastSyncAt)
+          .map((c) => c.lastSyncAt as string);
+        const fallbackSyncs = res.connections
+          .filter((c) => c.lastSyncAt)
+          .map((c) => c.lastSyncAt as string);
+        const candidates = brokerageSyncs.length > 0 ? brokerageSyncs : fallbackSyncs;
+        if (candidates.length === 0) {
+          setLastBrokerSyncAt(null);
+          return;
+        }
+        candidates.sort((a, b) => Date.parse(b) - Date.parse(a));
+        setLastBrokerSyncAt(candidates[0] ?? null);
+      })
+      .catch(() => {
+        // Non-blocking metadata lookup
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [demoGuest, isHouseholdView]);
+
+  const lastQuoteAt = useMemo(() => {
+    if (!data || data.quotes.length === 0) return null;
+    let latestMs = -1;
+    let latestIso: string | null = null;
+    for (const q of data.quotes) {
+      if (!q.fetchedAt) continue;
+      const ts = Date.parse(q.fetchedAt);
+      if (Number.isFinite(ts) && ts > latestMs) {
+        latestMs = ts;
+        latestIso = q.fetchedAt;
+      }
+    }
+    return latestIso;
+  }, [data]);
+
+  const visibleColumnCount = useMemo(() => {
+    let count = 2; // Symbol + Actions are always visible
+    for (const col of HOLDINGS_COLUMNS) {
+      if (visibleHoldingColumns[col.id]) count += 1;
+    }
+    return count;
+  }, [visibleHoldingColumns]);
+
+  const leadingTotalColSpan = useMemo(() => {
+    let count = 1; // Symbol
+    if (visibleHoldingColumns.security) count += 1;
+    if (visibleHoldingColumns.shares) count += 1;
+    if (visibleHoldingColumns.avgCost) count += 1;
+    if (visibleHoldingColumns.livePrice) count += 1;
+    return count;
+  }, [visibleHoldingColumns]);
+
+  const hasHiddenHoldingColumns = useMemo(
+    () => HOLDINGS_COLUMNS.some((col) => !visibleHoldingColumns[col.id]),
+    [visibleHoldingColumns],
+  );
 
   useEffect(() => {
     if (demoGuest || !data || data.holdings.length === 0) return;
@@ -2031,22 +2241,32 @@ export function InvestmentsPage() {
 
   useEffect(() => {
     if (demoGuest) return undefined;
+    const refreshPeriodMs = liveFeedEnabled ? 60 * 1000 : 5 * 60 * 1000;
+    const minIntervalMs = liveFeedEnabled ? 55 * 1000 : 2 * 60 * 1000;
     const intervalId = window.setInterval(() => {
+      setNowTickMs(Date.now());
       if (document.visibilityState === 'visible') {
-        void autoRefreshQuotesQuietly();
+        void autoRefreshQuotesQuietly(minIntervalMs);
       }
-    }, 5 * 60 * 1000);
+    }, refreshPeriodMs);
+    const tickId = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        setNowTickMs(Date.now());
+      }
+    }, liveFeedEnabled ? 15 * 1000 : 60 * 1000);
     const handleVisibility = () => {
       if (document.visibilityState === 'visible') {
-        void autoRefreshQuotesQuietly();
+        setNowTickMs(Date.now());
+        void autoRefreshQuotesQuietly(minIntervalMs);
       }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       window.clearInterval(intervalId);
+      window.clearInterval(tickId);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [autoRefreshQuotesQuietly, demoGuest]);
+  }, [autoRefreshQuotesQuietly, demoGuest, liveFeedEnabled]);
 
   const openAddHoldingModal = (acctOverride?: { id: string; currency: Currency }) => {
     const accounts = data?.investmentAccounts ?? [];
@@ -2444,6 +2664,23 @@ export function InvestmentsPage() {
             <RefreshCw size={15} className={refreshingQuotes ? 'spin' : undefined} />
             <span>{refreshingQuotes ? 'Refreshing…' : 'Refresh Live Prices'}</span>
           </button>
+
+          {!demoGuest ? (
+            <button
+              type="button"
+              className={`btn btn-secondary btn-sm live-feed-pill${liveFeedEnabled ? ' is-active' : ''}`}
+              onClick={toggleLiveFeed}
+              aria-pressed={liveFeedEnabled}
+              title={
+                liveFeedEnabled
+                  ? 'Live quote feed ON — refreshes market prices every 60s while visible'
+                  : 'Turn on auto-refreshing market prices every 60s while visible'
+              }
+            >
+              <span className={`live-feed-dot${liveFeedEnabled ? ' is-active' : ''}`} aria-hidden="true" />
+              <span>Live 60s</span>
+            </button>
+          ) : null}
 
           <InstitutionLinkButton
             links={resolveInstitutionLinks(data?.investmentAccounts ?? [], 'brokerage')}
@@ -3740,6 +3977,26 @@ export function InvestmentsPage() {
                       >
                         <MoneyText amount={data.totalCashCad} currency="CAD" /> uninvested cash
                       </button>
+                      {!demoGuest ? (
+                        <span className="holdings-freshness-meta">
+                          {' '}·{' '}
+                          <span title={lastQuoteAt ? `Quotes fetched at ${new Date(lastQuoteAt).toLocaleString()}` : 'No quote timestamp yet'}>
+                            Quotes {formatRelativeAge(lastQuoteAt, nowTickMs)}
+                          </span>
+                          {' '}·{' '}
+                          <Link
+                            to={buildAccountsHref({ tab: 'sync' })}
+                            className="inline-jump-link"
+                            title={
+                              lastBrokerSyncAt
+                                ? `Last brokerage sync: ${new Date(lastBrokerSyncAt).toLocaleString()}`
+                                : 'Open Accounts & Sync to refresh brokerage positions'
+                            }
+                          >
+                            Sync {formatRelativeAge(lastBrokerSyncAt, nowTickMs)} ↗
+                          </Link>
+                        </span>
+                      ) : null}
                     </span>
                   )}
                 </p>
@@ -3767,6 +4024,57 @@ export function InvestmentsPage() {
                     ))}
                   </select>
                 ) : null}
+
+                <div className="holdings-columns-wrap" ref={columnMenuRef}>
+                  <button
+                    type="button"
+                    className={`btn btn-secondary btn-sm${hasHiddenHoldingColumns ? ' is-filtered' : ''}`}
+                    aria-haspopup="menu"
+                    aria-expanded={columnMenuOpen}
+                    onClick={() => setColumnMenuOpen((prev) => !prev)}
+                  >
+                    <Columns3 size={14} aria-hidden="true" />
+                    <span>Columns</span>
+                  </button>
+                  {columnMenuOpen ? (
+                    <div
+                      className="holdings-columns-menu"
+                      role="menu"
+                      aria-label="Choose visible holdings columns"
+                    >
+                      <div className="holdings-columns-menu-header">
+                        <span className="micro-label">Visible Columns</span>
+                        {hasHiddenHoldingColumns ? (
+                          <button
+                            type="button"
+                            className="inline-jump-link"
+                            onClick={resetHoldingColumns}
+                          >
+                            Reset
+                          </button>
+                        ) : null}
+                      </div>
+                      <label className="holdings-column-option is-locked">
+                        <input type="checkbox" checked disabled />
+                        <span>Symbol (always on)</span>
+                      </label>
+                      {HOLDINGS_COLUMNS.map((col) => (
+                        <label key={col.id} className="holdings-column-option">
+                          <input
+                            type="checkbox"
+                            checked={visibleHoldingColumns[col.id]}
+                            onChange={() => toggleHoldingColumn(col.id)}
+                          />
+                          <span>{col.label}</span>
+                        </label>
+                      ))}
+                      <label className="holdings-column-option is-locked">
+                        <input type="checkbox" checked disabled />
+                        <span>Actions (always on)</span>
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
 
                 {!isHouseholdView ? (
                   <button
@@ -3879,85 +4187,99 @@ export function InvestmentsPage() {
                         {renderSortIcon('symbol')}
                       </button>
                     </th>
-                    <th>Security &amp; Account</th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('quantity')}
-                      >
-                        <span>Shares</span>
-                        {renderSortIcon('quantity')}
-                      </button>
-                    </th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('avgCost')}
-                      >
-                        <span>Avg Cost</span>
-                        {renderSortIcon('avgCost')}
-                      </button>
-                    </th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('currentPrice')}
-                      >
-                        <span>Live Price</span>
-                        {renderSortIcon('currentPrice')}
-                      </button>
-                    </th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('dayChangeCad')}
-                        title="Sort by today's dollar change"
-                      >
-                        <span>Day&apos;s Change</span>
-                        {renderSortIcon('dayChangeCad')}
-                      </button>
-                    </th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('marketValueCad')}
-                      >
-                        <span>Market Value</span>
-                        {renderSortIcon('marketValueCad')}
-                      </button>
-                    </th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('unrealizedGainCad')}
-                      >
-                        <span>Unrealized G/L</span>
-                        {renderSortIcon('unrealizedGainCad')}
-                      </button>
-                    </th>
-                    <th className="num">
-                      <button
-                        type="button"
-                        className="sortable-th-btn sortable-th-btn--num"
-                        onClick={() => toggleHoldingsSort('actualWeight')}
-                      >
-                        <span>Weight / Target</span>
-                        {renderSortIcon('actualWeight')}
-                      </button>
-                    </th>
+                    {visibleHoldingColumns.security ? <th>Security &amp; Account</th> : null}
+                    {visibleHoldingColumns.shares ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('quantity')}
+                        >
+                          <span>Shares</span>
+                          {renderSortIcon('quantity')}
+                        </button>
+                      </th>
+                    ) : null}
+                    {visibleHoldingColumns.avgCost ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('avgCost')}
+                        >
+                          <span>Avg Cost</span>
+                          {renderSortIcon('avgCost')}
+                        </button>
+                      </th>
+                    ) : null}
+                    {visibleHoldingColumns.livePrice ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('currentPrice')}
+                        >
+                          <span>Live Price</span>
+                          {renderSortIcon('currentPrice')}
+                        </button>
+                      </th>
+                    ) : null}
+                    {visibleHoldingColumns.dayChange ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('dayChangeCad')}
+                          title="Sort by today's dollar change"
+                        >
+                          <span>Day&apos;s Change</span>
+                          {renderSortIcon('dayChangeCad')}
+                        </button>
+                      </th>
+                    ) : null}
+                    {visibleHoldingColumns.marketValue ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('marketValueCad')}
+                        >
+                          <span>Market Value</span>
+                          {renderSortIcon('marketValueCad')}
+                        </button>
+                      </th>
+                    ) : null}
+                    {visibleHoldingColumns.unrealizedGl ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('unrealizedGainCad')}
+                        >
+                          <span>Unrealized G/L</span>
+                          {renderSortIcon('unrealizedGainCad')}
+                        </button>
+                      </th>
+                    ) : null}
+                    {visibleHoldingColumns.weightTarget ? (
+                      <th className="num">
+                        <button
+                          type="button"
+                          className="sortable-th-btn sortable-th-btn--num"
+                          onClick={() => toggleHoldingsSort('actualWeight')}
+                        >
+                          <span>Weight / Target</span>
+                          {renderSortIcon('actualWeight')}
+                        </button>
+                      </th>
+                    ) : null}
                     <th className="num">Actions</th>
                   </tr>
                 </thead>
                 <tbody>
                   {filteredHoldings.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="text-center text-secondary" style={{ padding: 24 }}>
+                      <td colSpan={visibleColumnCount} className="text-center text-secondary" style={{ padding: 24 }}>
                         <span>No holdings match the active filter view. </span>
                         {hasActiveHoldingFilters ? (
                           <button
@@ -4081,152 +4403,168 @@ export function InvestmentsPage() {
                                 </span>
                               </div>
                             </td>
-                            <td>
-                              <div className="holding-name-cell">
-                                <span className="holding-name">{h.name}</span>
-                                <span className="holding-sub">
-                                  <button
-                                    type="button"
-                                    className="holding-filter-link"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      toggleHoldingFilter('accountId', h.accountId);
-                                    }}
-                                    title={`Filter holdings in ${h.accountName}`}
-                                  >
-                                    {h.accountName}
-                                  </button>
-                                  <Link
-                                    to={buildAccountsHref({ accountId: h.accountId })}
-                                    className="inline-jump-icon"
-                                    onClick={(e) => e.stopPropagation()}
-                                    aria-label={`Open ${h.accountName} in Accounts`}
-                                    title={`Open ${h.accountName} in Accounts`}
-                                  >
-                                    <ArrowUpRight size={11} aria-hidden="true" />
-                                  </Link>
-                                  <span> · </span>
-                                  <button
-                                    type="button"
-                                    className="holding-filter-link"
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      toggleHoldingFilter('currency', h.currency);
-                                    }}
-                                    title={`Filter by ${h.currency} holdings`}
-                                  >
-                                    {h.currency}
-                                  </button>
-                                </span>
-                              </div>
-                            </td>
-                            <td className="num">
-                              {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
-                            </td>
-                            <td className="num">
-                              <MoneyText amount={h.avgCost} currency={h.currency} />
-                            </td>
-                            <td className="num">
-                              <MoneyText amount={h.currentPrice} currency={h.currency} />
-                            </td>
-                            <td className="num">
-                              <div className="holding-stack-num">
-                                <MoneyText
-                                  amount={dayChangeTotalCad}
-                                  currency="CAD"
-                                  signed
-                                  colorize
-                                />
-                                <span className={`holding-sub-num tabular-nums ${dayTone}`}>
-                                  {formatPct(h.dayChangePct, true, 2)}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="num">
-                              <div className="holding-stack-num">
-                                <MoneyText amount={h.marketValueCad} currency="CAD" />
-                                {h.currency === 'USD' ? (
-                                  <span className="holding-sub-num">
-                                    <MoneyText
-                                      amount={h.marketValue}
-                                      currency="USD"
-                                      showCurrencyCode
-                                    />
-                                  </span>
-                                ) : null}
-                              </div>
-                            </td>
-                            <td className="num">
-                              <div className="holding-stack-num">
-                                <MoneyText
-                                  amount={h.unrealizedGainCad}
-                                  currency="CAD"
-                                  signed
-                                  colorize
-                                />
-                                <span className={`holding-sub-num tabular-nums ${glTone}`}>
-                                  {formatPct(h.unrealizedGainPct, true, 2)}
-                                </span>
-                              </div>
-                            </td>
-                            <td className="num">
-                              <div className="holding-stack-num">
-                                <span className="tabular-nums">
-                                  {formatPct(h.actualWeight, false, 1)}
-                                </span>
-                                {isEditingTarget ? (
-                                  <div
-                                    className="inline-target-edit"
-                                    onClick={(e) => e.stopPropagation()}
-                                  >
-                                    <input
-                                      type="number"
-                                      min="0"
-                                      max="100"
-                                      step="0.1"
-                                      className="input input-sm tabular-nums inline-target-input"
-                                      aria-label={`Target weight for ${h.symbol}`}
-                                      value={inlineTargetValue}
-                                      autoFocus
-                                      onChange={(e) => setInlineTargetValue(e.target.value)}
-                                      onKeyDown={(e) => {
-                                        if (e.key === 'Enter') {
-                                          void handleInlineTargetSave(h.id);
-                                        } else if (e.key === 'Escape') {
-                                          setInlineTargetId(null);
-                                        }
-                                      }}
-                                    />
+                            {visibleHoldingColumns.security ? (
+                              <td>
+                                <div className="holding-name-cell">
+                                  <span className="holding-name">{h.name}</span>
+                                  <span className="holding-sub">
                                     <button
                                       type="button"
-                                      className="btn btn-ghost btn-icon btn-sm"
-                                      aria-label={`Save target weight for ${h.symbol}`}
-                                      disabled={savingInlineTarget}
-                                      onClick={() => void handleInlineTargetSave(h.id)}
+                                      className="holding-filter-link"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleHoldingFilter('accountId', h.accountId);
+                                      }}
+                                      title={`Filter holdings in ${h.accountName}`}
                                     >
-                                      <Check size={13} />
+                                      {h.accountName}
                                     </button>
-                                  </div>
-                                ) : isHouseholdView ? (
-                                  <span className={`holding-sub-num tabular-nums ${driftTone}`}>
-                                    Target {formatPct(h.targetWeight, false, 1)}
+                                    <Link
+                                      to={buildAccountsHref({ accountId: h.accountId })}
+                                      className="inline-jump-icon"
+                                      onClick={(e) => e.stopPropagation()}
+                                      aria-label={`Open ${h.accountName} in Accounts`}
+                                      title={`Open ${h.accountName} in Accounts`}
+                                    >
+                                      <ArrowUpRight size={11} aria-hidden="true" />
+                                    </Link>
+                                    <span> · </span>
+                                    <button
+                                      type="button"
+                                      className="holding-filter-link"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        toggleHoldingFilter('currency', h.currency);
+                                      }}
+                                      title={`Filter by ${h.currency} holdings`}
+                                    >
+                                      {h.currency}
+                                    </button>
                                   </span>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    className={`holding-target-edit-btn holding-sub-num tabular-nums ${driftTone}`}
-                                    title={`Click to edit ${h.symbol} target weight`}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      setInlineTargetId(h.id);
-                                      setInlineTargetValue(String(Math.round(h.targetWeight * 100) / 100));
-                                    }}
-                                  >
-                                    Target {formatPct(h.targetWeight, false, 1)}
-                                  </button>
-                                )}
-                              </div>
-                            </td>
+                                </div>
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.shares ? (
+                              <td className="num">
+                                {formatNumber(h.quantity, h.quantity % 1 === 0 ? 0 : 4)}
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.avgCost ? (
+                              <td className="num">
+                                <MoneyText amount={h.avgCost} currency={h.currency} />
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.livePrice ? (
+                              <td className="num">
+                                <MoneyText amount={h.currentPrice} currency={h.currency} />
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.dayChange ? (
+                              <td className="num">
+                                <div className="holding-stack-num">
+                                  <MoneyText
+                                    amount={dayChangeTotalCad}
+                                    currency="CAD"
+                                    signed
+                                    colorize
+                                  />
+                                  <span className={`holding-sub-num tabular-nums ${dayTone}`}>
+                                    {formatPct(h.dayChangePct, true, 2)}
+                                  </span>
+                                </div>
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.marketValue ? (
+                              <td className="num">
+                                <div className="holding-stack-num">
+                                  <MoneyText amount={h.marketValueCad} currency="CAD" />
+                                  {h.currency === 'USD' ? (
+                                    <span className="holding-sub-num">
+                                      <MoneyText
+                                        amount={h.marketValue}
+                                        currency="USD"
+                                        showCurrencyCode
+                                      />
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.unrealizedGl ? (
+                              <td className="num">
+                                <div className="holding-stack-num">
+                                  <MoneyText
+                                    amount={h.unrealizedGainCad}
+                                    currency="CAD"
+                                    signed
+                                    colorize
+                                  />
+                                  <span className={`holding-sub-num tabular-nums ${glTone}`}>
+                                    {formatPct(h.unrealizedGainPct, true, 2)}
+                                  </span>
+                                </div>
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.weightTarget ? (
+                              <td className="num">
+                                <div className="holding-stack-num">
+                                  <span className="tabular-nums">
+                                    {formatPct(h.actualWeight, false, 1)}
+                                  </span>
+                                  {isEditingTarget ? (
+                                    <div
+                                      className="inline-target-edit"
+                                      onClick={(e) => e.stopPropagation()}
+                                    >
+                                      <input
+                                        type="number"
+                                        min="0"
+                                        max="100"
+                                        step="0.1"
+                                        className="input input-sm tabular-nums inline-target-input"
+                                        aria-label={`Target weight for ${h.symbol}`}
+                                        value={inlineTargetValue}
+                                        autoFocus
+                                        onChange={(e) => setInlineTargetValue(e.target.value)}
+                                        onKeyDown={(e) => {
+                                          if (e.key === 'Enter') {
+                                            void handleInlineTargetSave(h.id);
+                                          } else if (e.key === 'Escape') {
+                                            setInlineTargetId(null);
+                                          }
+                                        }}
+                                      />
+                                      <button
+                                        type="button"
+                                        className="btn btn-ghost btn-icon btn-sm"
+                                        aria-label={`Save target weight for ${h.symbol}`}
+                                        disabled={savingInlineTarget}
+                                        onClick={() => void handleInlineTargetSave(h.id)}
+                                      >
+                                        <Check size={13} />
+                                      </button>
+                                    </div>
+                                  ) : isHouseholdView ? (
+                                    <span className={`holding-sub-num tabular-nums ${driftTone}`}>
+                                      Target {formatPct(h.targetWeight, false, 1)}
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      className={`holding-target-edit-btn holding-sub-num tabular-nums ${driftTone}`}
+                                      title={`Click to edit ${h.symbol} target weight`}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setInlineTargetId(h.id);
+                                        setInlineTargetValue(String(Math.round(h.targetWeight * 100) / 100));
+                                      }}
+                                    >
+                                      Target {formatPct(h.targetWeight, false, 1)}
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            ) : null}
                             <td className="num">
                               {!isHouseholdView ? (
                                 <div className="table-row-actions">
@@ -4262,7 +4600,7 @@ export function InvestmentsPage() {
                           </tr>
                           {isExpanded ? (
                             <tr className="holding-detail-row">
-                              <td colSpan={10}>
+                              <td colSpan={visibleColumnCount}>
                                 <div className="holding-detail-panel">
                                   <div className="holding-detail-stat">
                                     <span className="holding-detail-label">Previous Close</span>
@@ -4359,7 +4697,7 @@ export function InvestmentsPage() {
                   {filteredCashAccounts.length > 0 ? (
                     <>
                       <tr id="cash-balances-section" className="cash-section-divider-row">
-                        <td colSpan={10}>Uninvested Cash Balances</td>
+                        <td colSpan={visibleColumnCount}>Uninvested Cash Balances</td>
                       </tr>
                       {filteredCashAccounts.map((acct) => {
                         const weightPct =
@@ -4371,65 +4709,81 @@ export function InvestmentsPage() {
                             <td>
                               <span className="holding-ticker">CASH</span>
                             </td>
-                            <td>
-                              <div className="holding-name-cell">
-                                <Link
-                                  to={buildAccountsHref({ accountId: acct.id })}
-                                  className="holding-name holding-ticker-link"
-                                  title={`Open ${acct.name} in Accounts`}
-                                >
-                                  {acct.name}
-                                </Link>
-                                <span className="holding-sub">
-                                  <span>
-                                    {getSubtypeLabel(acct.subtype)} · {acct.currency} cash ·{' '}
-                                  </span>
+                            {visibleHoldingColumns.security ? (
+                              <td>
+                                <div className="holding-name-cell">
                                   <Link
-                                    to={buildTransactionsHref({ accountId: acct.id })}
-                                    className="inline-jump-link"
-                                    title={`View transactions in ${acct.name}`}
+                                    to={buildAccountsHref({ accountId: acct.id })}
+                                    className="holding-name holding-ticker-link"
+                                    title={`Open ${acct.name} in Accounts`}
                                   >
-                                    Transactions ↗
+                                    {acct.name}
                                   </Link>
-                                </span>
-                              </div>
-                            </td>
-                            <td className="num text-muted">—</td>
-                            <td className="num text-muted">—</td>
-                            <td className="num text-muted">
-                              {acct.currency === 'USD' ? (
-                                <Link
-                                  to={buildSettingsHref({ section: 'fx' })}
-                                  className="inline-jump-link"
-                                  title="Adjust FX rate in Settings"
-                                >
-                                  FX {data.fxRate.toFixed(4)} ↗
-                                </Link>
-                              ) : (
-                                '1.00'
-                              )}
-                            </td>
-                            <td className="num text-muted">—</td>
-                            <td className="num">
-                              <div className="holding-stack-num">
-                                <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
-                                {acct.currency === 'USD' ? (
-                                  <span className="holding-sub-num">
-                                    <MoneyText
-                                      amount={acct.balance}
-                                      currency="USD"
-                                      showCurrencyCode
-                                    />
+                                  <span className="holding-sub">
+                                    <span>
+                                      {getSubtypeLabel(acct.subtype)} · {acct.currency} cash ·{' '}
+                                    </span>
+                                    <Link
+                                      to={buildTransactionsHref({ accountId: acct.id })}
+                                      className="inline-jump-link"
+                                      title={`View transactions in ${acct.name}`}
+                                    >
+                                      Transactions ↗
+                                    </Link>
                                   </span>
-                                ) : null}
-                              </div>
-                            </td>
-                            <td className="num text-muted">—</td>
-                            <td className="num">
-                              <span className="tabular-nums text-secondary">
-                                {formatPct(weightPct, false, 1)}
-                              </span>
-                            </td>
+                                </div>
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.shares ? (
+                              <td className="num text-muted">—</td>
+                            ) : null}
+                            {visibleHoldingColumns.avgCost ? (
+                              <td className="num text-muted">—</td>
+                            ) : null}
+                            {visibleHoldingColumns.livePrice ? (
+                              <td className="num text-muted">
+                                {acct.currency === 'USD' ? (
+                                  <Link
+                                    to={buildSettingsHref({ section: 'fx' })}
+                                    className="inline-jump-link"
+                                    title="Adjust FX rate in Settings"
+                                  >
+                                    FX {data.fxRate.toFixed(4)} ↗
+                                  </Link>
+                                ) : (
+                                  '1.00'
+                                )}
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.dayChange ? (
+                              <td className="num text-muted">—</td>
+                            ) : null}
+                            {visibleHoldingColumns.marketValue ? (
+                              <td className="num">
+                                <div className="holding-stack-num">
+                                  <MoneyText amount={acct.cashBalanceCad} currency="CAD" />
+                                  {acct.currency === 'USD' ? (
+                                    <span className="holding-sub-num">
+                                      <MoneyText
+                                        amount={acct.balance}
+                                        currency="USD"
+                                        showCurrencyCode
+                                      />
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </td>
+                            ) : null}
+                            {visibleHoldingColumns.unrealizedGl ? (
+                              <td className="num text-muted">—</td>
+                            ) : null}
+                            {visibleHoldingColumns.weightTarget ? (
+                              <td className="num">
+                                <span className="tabular-nums text-secondary">
+                                  {formatPct(weightPct, false, 1)}
+                                </span>
+                              </td>
+                            ) : null}
                             <td className="num">
                               {!isHouseholdView ? (
                                 <div className="table-row-actions">
@@ -4467,55 +4821,63 @@ export function InvestmentsPage() {
                   ) : null}
 
                   <tr className="portfolio-total-row">
-                    <td colSpan={5}>
+                    <td colSpan={leadingTotalColSpan}>
                       {!hasActiveHoldingFilters
                         ? 'Total Portfolio (Holdings + Cash)'
                         : 'Filtered Holdings Total'}
                     </td>
-                    <td className="num">
-                      <MoneyText
-                        amount={filteredHoldings.reduce(
-                          (s, h) => s + getHoldingDayChangeCad(h, data.fxRate),
-                          0,
-                        )}
-                        currency="CAD"
-                        signed
-                        colorize
-                      />
-                    </td>
-                    <td className="num">
-                      <MoneyText
-                        amount={
-                          !hasActiveHoldingFilters
-                            ? data.totalPortfolioCad
-                            : filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
-                              filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)
-                        }
-                        currency="CAD"
-                      />
-                    </td>
-                    <td className="num">
-                      <MoneyText
-                        amount={filteredHoldings.reduce((s, h) => s + h.unrealizedGainCad, 0)}
-                        currency="CAD"
-                        signed
-                        colorize
-                      />
-                    </td>
-                    <td className="num tabular-nums">
-                      {!hasActiveHoldingFilters
-                        ? '100.0%'
-                        : formatPct(
-                            data.totalPortfolioCad > 0
-                              ? ((filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
-                                  filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)) /
-                                  data.totalPortfolioCad) *
-                                  100
-                              : 0,
-                            false,
-                            1,
+                    {visibleHoldingColumns.dayChange ? (
+                      <td className="num">
+                        <MoneyText
+                          amount={filteredHoldings.reduce(
+                            (s, h) => s + getHoldingDayChangeCad(h, data.fxRate),
+                            0,
                           )}
-                    </td>
+                          currency="CAD"
+                          signed
+                          colorize
+                        />
+                      </td>
+                    ) : null}
+                    {visibleHoldingColumns.marketValue ? (
+                      <td className="num">
+                        <MoneyText
+                          amount={
+                            !hasActiveHoldingFilters
+                              ? data.totalPortfolioCad
+                              : filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
+                                filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)
+                          }
+                          currency="CAD"
+                        />
+                      </td>
+                    ) : null}
+                    {visibleHoldingColumns.unrealizedGl ? (
+                      <td className="num">
+                        <MoneyText
+                          amount={filteredHoldings.reduce((s, h) => s + h.unrealizedGainCad, 0)}
+                          currency="CAD"
+                          signed
+                          colorize
+                        />
+                      </td>
+                    ) : null}
+                    {visibleHoldingColumns.weightTarget ? (
+                      <td className="num tabular-nums">
+                        {!hasActiveHoldingFilters
+                          ? '100.0%'
+                          : formatPct(
+                              data.totalPortfolioCad > 0
+                                ? ((filteredHoldings.reduce((s, h) => s + h.marketValueCad, 0) +
+                                    filteredCashAccounts.reduce((s, a) => s + a.cashBalanceCad, 0)) /
+                                    data.totalPortfolioCad) *
+                                    100
+                                : 0,
+                              false,
+                              1,
+                            )}
+                      </td>
+                    ) : null}
                     <td />
                   </tr>
                 </tbody>
